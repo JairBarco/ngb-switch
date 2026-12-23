@@ -535,6 +535,36 @@ TEST(sys_clk_cap_is_announced_once_on_screen_and_in_the_log) {
     CHECK(fake.ext_present);                                  // never touched: no pause, no override
 }
 
+TEST(pause_sysclk_is_a_separate_opt_in_with_a_file_that_undoes_a_killed_run) {
+    const std::string path = temp_dir("oc-sysclk-pause") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".sysclk-paused").c_str());
+    std::remove((path + ".oc-crash-count").c_str());
+    {
+        FakeClockBackend fake;
+        fake.cpu_hz = 1020000000u; fake.gpu_hz = 460800000u;
+        fake.ext_present = true;
+        auto s = oc_session(path, &fake, OperationMode::Handheld);
+        s->menu().set_value(Field::Overclock, 3);               // Max alone never pauses sys-clk
+        s->update(16, PadFrame());
+        CHECK(fake.ext_pause_calls == 0 && !exists(path + ".sysclk-paused"));
+        s->menu().set_value(Field::Overclock, 0);
+        s->menu().set_value(Field::OverclockPauseSysclk, 1);    // the explicit opt-in
+        s->menu().set_value(Field::Overclock, 3);
+        s->update(16, PadFrame());
+        CHECK(fake.ext_paused && exists(path + ".sysclk-paused"));
+        s->menu().set_value(Field::Overclock, 0);
+        s->update(16, PadFrame());
+        CHECK(!fake.ext_paused && !exists(path + ".sysclk-paused"));
+    }
+    spit(path + ".sysclk-paused", "sys-clk paused\n");          // a run closed from HOME while sys-clk was paused
+    FakeClockBackend fake;
+    fake.ext_present = true;
+    fake.ext_paused = true;
+    auto s = oc_session(path, &fake, OperationMode::Handheld);
+    CHECK(!fake.ext_paused && !exists(path + ".sysclk-paused"));
+}
+
 TEST(oc3_revert_lines_reach_the_event_log) {
     const std::string path = temp_dir("oc3-revert") + "/settings.toml";
     std::remove(path.c_str());

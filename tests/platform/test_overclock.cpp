@@ -863,3 +863,70 @@ TEST(no_other_clock_manager_no_cap_text) {
     CHECK(st.ext_name.empty() && st.ext_cap_gpu() == 0);
     CHECK(overclock_status_text(st).find("sys-clk") == std::string::npos);
 }
+
+// Held for the supervisor (separate opt-in pause_sysclk, off by default): pausing sys-clk lets Max hold on battery.
+TEST(sys_clk_is_never_paused_without_the_opt_in) {
+    FakeClockBackend f;
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    f.ext_present = true;
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.ext_pause_calls == 0 && !f.ext_paused && !c.status().ext_paused);
+}
+
+TEST(opt_in_pauses_sys_clk_for_the_profile_and_resumes_it_on_every_way_back_to_stock) {
+    FakeClockBackend f;
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    f.ext_present = true;
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    c.set_ext_pause_allowed(true);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.ext_paused && c.status().ext_paused);
+    for (int i = 0; i < 5; ++i) { f.ext_tick(); c.advance(1000); c.verify(OpMode::Handheld); }
+    CHECK(f.gpu_hz == 921600000u && c.status().ext_cap_gpu() == 0);   // nothing pulls it down any more
+    CHECK(c.select(OverclockProfile::Off, OpMode::Handheld));
+    CHECK(!f.ext_paused && !c.status().ext_paused);                   // Off gives sys-clk back
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld) && f.ext_paused);
+    c.restore("focus-lost");                                           // HOME / sleep
+    CHECK(!f.ext_paused);
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld) && f.ext_paused);
+    c.on_exit("exit");
+    CHECK(!f.ext_paused);
+    bool paused_line = false, resumed_line = false;
+    for (const std::string& e : c.drain_events()) {
+        paused_line |= e.rfind("OC_EXTMGR action=pause name=sys-clk where=select rc=ok", 0) == 0;
+        resumed_line |= e.rfind("OC_EXTMGR action=resume name=sys-clk", 0) == 0;
+    }
+    CHECK(paused_line && resumed_line);
+}
+
+TEST(a_stale_sys_clk_pause_from_a_killed_run_is_resumed) {
+    FakeClockBackend f;
+    f.ext_present = true;
+    f.ext_paused = true;   // the last run paused it and was closed from HOME
+    OverclockController c(f);
+    c.resume_stale_ext_pause("boot-stale");
+    CHECK(!f.ext_paused && f.ext_pause_calls == 1);
+    FakeClockBackend g;    // no sys-clk: nothing to do
+    OverclockController d(g);
+    d.resume_stale_ext_pause("boot-stale");
+    CHECK(g.ext_pause_calls == 0);
+}
+
+TEST(a_failed_pause_leaves_the_cap_reported) {
+    FakeClockBackend f;
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    f.ext_present = true;
+    f.fail_ext_pause = true;
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    c.set_ext_pause_allowed(true);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(!c.status().ext_paused);
+    f.ext_tick();
+    c.advance(1000);
+    c.verify(OpMode::Handheld);
+    CHECK(c.status().ext_cap_gpu() == 614400000u);
+}

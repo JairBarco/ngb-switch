@@ -69,6 +69,7 @@ namespace ngb::overlay {
     X(OcBoosted, "Boosted", "Alto") \
     X(OcHigh, "Max (hottest, may crash)", "Máximo (más calor, puede fallar)") \
     X(OcRemember, "Remember my overclock choice", "Recordar mi elección de overclock") \
+    X(OcPauseSysclk, "Pause sys-clk while overclocked (lifts its battery cap, risky)", "Pausar sys-clk con overclock (quita su límite de batería, arriesgado)") \
     X(OcWarn1, "Warning: more heat, shorter battery, may be unstable", "Aviso: más calor, menos batería, puede ser inestable") \
     X(OcWarn2, "Starts only when you pick it. Stock on exit, crash, sleep", "Solo al elegirlo. De fábrica al salir, fallar o suspender") \
     X(OcRemembered, "Remembered: {0} (applied at launch; hold L+R+Minus to skip once)", "Recordado: {0} (se aplica al iniciar; mantén L+R+Menos para omitir)") \

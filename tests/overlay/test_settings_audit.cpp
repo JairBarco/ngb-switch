@@ -19,7 +19,7 @@ bool editable(const ItemView& i) {
     if (!i.focusable) return false;
     if (i.kind != ItemKind::Toggle && i.kind != ItemKind::Choice && i.kind != ItemKind::Number) return false;
     switch (i.field) {   // overclock needs a clock backend and its own confirmation; the page tests cover it
-        case Field::Overclock: case Field::OverclockRemember: case Field::OverclockStored: case Field::EditProfile:
+        case Field::Overclock: case Field::OverclockRemember: case Field::OverclockStored: case Field::OverclockPauseSysclk: case Field::EditProfile:
         case Field::Quality:   // a preset rewrites many fields at once; covered by the settings tests
             return false;
         default: return true;

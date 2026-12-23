@@ -34,6 +34,8 @@ public:
     // on every poll and caps the GPU at 614.4 MHz in handheld on battery on Mariko (GetMaxAllowedHz in its clock_manager.cpp),
     // so a profile above that is undone within a second. Detection only: the game reports the cap, it never overrides it.
     virtual bool ext_manager(struct ExtClockManager*) { return false; }   // false: none found or cannot tell
+    // Separate opt-in (Overclock settings, pause_sysclk, off by default): pause / resume the other manager. False = failed.
+    virtual bool ext_manager_pause(bool /*pause*/) { return false; }
     // The platform's possible rates for a domain (clkrst / pcv GetPossibleClockRates), ascending Hz. False when unknown: the
     // controller then uses the static table (CPU and GPU only, EMC untouched).
     virtual bool get_rates(ClockDomain, std::vector<uint32_t>*) { return false; }
@@ -106,8 +108,16 @@ public:
     // A sys-clk stand-in: while present, ext_tick() puts its own GPU rate back (what its poll does).
     bool ext_present = false;
     uint32_t ext_gpu_hz = 614400000u;
+    bool ext_paused = false, fail_ext_pause = false;
+    int ext_pause_calls = 0;
     bool ext_manager(ExtClockManager* m) override { if (!ext_present) return false; m->name = "sys-clk"; m->api = 4; return true; }
-    void ext_tick() { if (ext_present) gpu_hz = ext_gpu_hz; }
+    bool ext_manager_pause(bool pause) override {
+        if (!ext_present || fail_ext_pause) return false;
+        ++ext_pause_calls;
+        ext_paused = pause;
+        return true;
+    }
+    void ext_tick() { if (ext_present && !ext_paused) gpu_hz = ext_gpu_hz; }
 };
 
 // ---- the profile table -------------------------------------------------------------------------------------
@@ -177,6 +187,7 @@ struct OverclockStatus {
     int ext_api = -1;
     bool charging = false;                     // at the last sensor read (sys-clk's handheld cap depends on it)
     bool handheld = false;                     // the mode of the last select
+    bool ext_paused = false;                   // we paused it for the active profile (opt-in pause_sysclk)
     uint32_t ext_held_gpu = 0;                 // the GPU rate found in place of ours at the last revert, with a manager present
     // Another clock manager holds the GPU under the target (sys-clk's cap): the rate it puts back, 0 = not capped by it.
     uint32_t ext_cap_gpu() const { return !ext_name.empty() && profile != OverclockProfile::Off && ext_held_gpu != 0 && ext_held_gpu < target_gpu ? ext_held_gpu : 0; }
@@ -290,6 +301,10 @@ public:
     uint32_t stock_emc_hz() const { return d_[2].stock; }
     // Looks for another clock manager once (cached; also done by the first select). Its name shows in status() / OC_SAMPLE.
     void probe_ext_manager() { ext_detect(); }
+    // Opt-in (settings pause_sysclk): the next profile choice pauses the other manager until stock is back. Off by default.
+    void set_ext_pause_allowed(bool on) { ext_pause_allowed_ = on; }
+    // A previous run paused it and ended without resuming (HOME close, crash): resume it now. Logs OC_EXTMGR action=resume.
+    void resume_stale_ext_pause(const char* where);
 
 private:
     struct Dom {
@@ -322,6 +337,9 @@ private:
     bool ext_checked_ = false, ext_found_ = false;
     bool charging_ = false, handheld_ = false;
     uint32_t ext_held_gpu_ = 0;
+    bool ext_pause_allowed_ = false, ext_paused_ = false;
+    void ext_pause(const char* where);
+    void ext_resume(const char* where);
     void ext_detect();                    // once per controller; logs OC_EXTMGR
     bool os_fights() const;
     std::string guard(OpMode mode, ClockSensors* out);   // non-empty = a guard says no

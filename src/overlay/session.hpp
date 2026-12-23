@@ -123,6 +123,8 @@ private:
     void sync_marker();
     void refresh_oc_status(const char* event);
     void note_ext_cap();
+    std::string ext_pause_path_;          // <settings>.sysclk-paused: exists while we hold sys-clk paused (opt-in)
+    bool ext_pause_file_on_ = false;
     ngb::settings::OverclockProfile ext_cap_noted_ = ngb::settings::OverclockProfile::Off;   // profile whose sys-clk cap was announced
     bool oc_was_active_ = false;
     std::string boot_path_, boot_crash_path_;

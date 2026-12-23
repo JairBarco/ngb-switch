@@ -157,6 +157,18 @@ bool LibnxClockBackend::ext_manager(platform::ExtClockManager* m) {
     return true;
 }
 
+// sys-clk IPC SetEnabled (command 7, one u8): 0 stops it applying its targets (its next poll resets the clocks to stock once,
+// RefreshContext), 1 gives it back. In memory only: a reboot also re-enables it. Opt-in pause_sysclk only; never by default.
+bool LibnxClockBackend::ext_manager_pause(bool pause) {
+    Service srv;
+    if (R_FAILED(smGetService(&srv, "sys:clk"))) return false;
+    const u8 enabled = pause ? 0 : 1;
+    const Result rc = serviceDispatchIn(&srv, 7, enabled);
+    serviceClose(&srv);
+    if (R_FAILED(rc)) { last_error_ = "sys-clk SetEnabled rc=" + rc_str(rc); return false; }
+    return true;
+}
+
 bool LibnxClockBackend::read_sensors(platform::ClockSensors* s) {
     if (!s) return false;
     bool any = false;

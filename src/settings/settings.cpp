@@ -734,6 +734,7 @@ LoadResult load_from_string(const std::string& text) {
     r.boolean("audio", "room_reverb", s.audio.room_reverb);
     r.boolean("overclock", "remember", s.overclock.remember);
     r.enumeration("overclock", "profile", s.overclock.profile, kOverclockProfiles);
+    r.boolean("overclock", "pause_sysclk", s.overclock.pause_sysclk);
     if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
     read_profile(r, "docked", s.docked);
     read_profile(r, "handheld", s.handheld);
@@ -953,7 +954,10 @@ std::string to_toml(const Settings& s) {
       << "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept\n"
       << "# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted, high) is read only when remember = true.\n"
       << "remember = " << (s.overclock.remember ? "true" : "false") << "\n"
-      << "profile = " << toml_lite::quote(to_string(s.overclock.remember ? s.overclock.profile : OverclockProfile::Off)) << "\n\n";
+      << "profile = " << toml_lite::quote(to_string(s.overclock.remember ? s.overclock.profile : OverclockProfile::Off)) << "\n"
+      << "# pause_sysclk: off by default. While a profile is active, pause sys-clk (if installed) so it stops capping the clocks; it is\n"
+      << "# resumed when the profile ends. sys-clk's cap (Mariko handheld on battery: GPU 614 MHz) protects the battery: at your own risk.\n"
+      << "pause_sysclk = " << (s.overclock.pause_sysclk ? "true" : "false") << "\n\n";
     write_profile(o, "docked", s.docked, "Used when the console is docked (TV).", true);
     write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.", false);
     return o.str();

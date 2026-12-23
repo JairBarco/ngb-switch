@@ -30,6 +30,7 @@ Meta meta_of(Field f) {
         case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
         case Field::Overclock: return {ItemKind::Choice, 0, 3, 1};
         case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::OverclockPauseSysclk: return {ItemKind::Toggle, 0, 1, 1};
         case Field::OverclockStored: return {ItemKind::Info, 0, 3, 1};   // hidden: carries the remembered profile for change tracking
         case Field::Quality: return {ItemKind::Choice, 0, 4, 1};
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
@@ -81,6 +82,7 @@ Str label_of(Field f) {
         case Field::FrameHud: return Str::FrameHud;
         case Field::Overclock: return Str::Overclock;
         case Field::OverclockRemember: return Str::OcRemember;
+        case Field::OverclockPauseSysclk: return Str::OcPauseSysclk;
         case Field::Quality: return Str::Quality;
         case Field::ActResetCustom: return Str::ActResetCustom;
         case Field::DeadzoneLeft: return Str::DeadzoneLeft;
@@ -158,7 +160,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
-                        Field::OverclockRemember, Field::OverclockStored})
+                        Field::OverclockRemember, Field::OverclockStored, Field::OverclockPauseSysclk})
             r.push_back({f, 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
@@ -201,6 +203,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         case Field::Layout: return static_cast<int>(s.input.layout_preset);
         case Field::FrameHud: return s.general.frame_time_hud;
         case Field::OverclockRemember: return s.overclock.remember;
+        case Field::OverclockPauseSysclk: return s.overclock.pause_sysclk;
         case Field::OverclockStored: return static_cast<int>(s.overclock.profile);
         case Field::DeadzoneLeft: return round100(s.input.deadzone_left);
         case Field::DeadzoneRight: return round100(s.input.deadzone_right);
@@ -251,6 +254,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             break;
         case Field::FrameHud: s.general.frame_time_hud = v != 0; break;
         case Field::OverclockRemember: s.overclock.remember = v != 0; if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off; break;
+        case Field::OverclockPauseSysclk: s.overclock.pause_sysclk = v != 0; break;
         case Field::OverclockStored: s.overclock.profile = static_cast<OverclockProfile>(std::clamp(v, 0, 3)); break;
         case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
         case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
@@ -556,7 +560,8 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         }
         case Page::Performance: {
             std::vector<Field> v = {Field::EditProfile, Field::FpsMode, Field::VSync, Field::PerfOverlay, Field::FrameHud,
-                                    Field::Overclock, Field::OcDesc, Field::OcWarn1, Field::OcWarn2, Field::OverclockRemember};
+                                    Field::Overclock, Field::OcDesc, Field::OcWarn1, Field::OcWarn2, Field::OverclockRemember,
+                                    Field::OverclockPauseSysclk};
             if (working_.overclock.remember && working_.overclock.profile != OverclockProfile::Off) v.push_back(Field::OcNote);
             return v;
         }

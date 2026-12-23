@@ -211,6 +211,7 @@ bool OverclockController::restore(const char* where, bool full) {
         for (Dom& d : d_) { d.target = 0; d.applied = 0; d.clamp = 0; }
         read_back();   // the status (OC_APPLY profile=off ...) shows what the system holds now, not the last profile's rates
     }
+    ext_resume(where);   // also after a failed restore: sys-clk resets the clocks itself once resumed
     return ok;
 }
 
@@ -226,6 +227,27 @@ void OverclockController::ext_detect() {
     ext_checked_ = true;
     ext_found_ = be_.ext_manager(&ext_);
     if (ext_found_) events_.push_back("OC_EXTMGR name=" + ext_.name + " api=" + std::to_string(ext_.api));   // none: OC_BOOT says extmgr=none
+}
+
+void OverclockController::ext_pause(const char* where) {
+    if (!ext_pause_allowed_ || !ext_found_ || ext_paused_) return;
+    const bool ok = be_.ext_manager_pause(true);
+    ext_paused_ = ok;
+    events_.push_back("OC_EXTMGR action=pause name=" + ext_.name + " where=" + (where ? where : "?") + " rc=" + (ok ? "ok" : "fail"));
+}
+
+void OverclockController::ext_resume(const char* where) {
+    if (!ext_paused_) return;
+    const bool ok = be_.ext_manager_pause(false);
+    if (ok) ext_paused_ = false;
+    events_.push_back("OC_EXTMGR action=resume name=" + ext_.name + " where=" + (where ? where : "?") + " rc=" + (ok ? "ok" : "fail"));
+}
+
+void OverclockController::resume_stale_ext_pause(const char* where) {
+    ext_detect();
+    if (!ext_found_) return;
+    ext_paused_ = true;
+    ext_resume(where);
 }
 
 bool OverclockController::apply(int i, uint32_t want) {
@@ -300,6 +322,8 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
     have_hw_ = be_.hardware(&hw_);
     for (Dom& d : d_) { d.clamp = 0; d.clamp_logged = false; }
     ext_held_gpu_ = 0;
+    // Opt-in only: sys-clk resets to stock once on the pause (its next poll), the verify pass then puts the target back.
+    ext_pause("select");
     uint32_t t[kClockDomains];
     plan(p, mode, t);
     bool failed = false;
@@ -459,6 +483,7 @@ OverclockStatus OverclockController::status() const {
     if (ext_found_) { s.ext_name = ext_.name; s.ext_api = ext_.api; }
     s.charging = charging_;
     s.ext_held_gpu = ext_held_gpu_;
+    s.ext_paused = ext_paused_;
     s.handheld = handheld_;
     return s;
 }
@@ -541,7 +566,7 @@ std::string oc_sample_line(uint64_t t_ms, const OverclockStatus& st, const uint3
            " target_gpu_mhz=" + (on && st.target_gpu ? mhz(st.target_gpu) : "-") + " apm_mode=" + num(sn.apm_mode) + " apm_conf=" + apm_conf +
            " temp_c=" + (have_sn && sn.skin_mc >= 0 ? std::to_string(sn.skin_mc / 1000) : "?") + " battery_pct=" + num(sn.battery_pct) +
            " charging=" + (have_sn ? (sn.charging ? "1" : "0") : "?") + " reasserts=" + std::to_string(st.reasserts) +
-           set_part("cpu", 0) + set_part("gpu", 1) + " extmgr=" + (st.ext_name.empty() ? std::string("none") : st.ext_name + " extmgr_api=" + std::to_string(st.ext_api)) +
+           set_part("cpu", 0) + set_part("gpu", 1) + " extmgr=" + (st.ext_name.empty() ? std::string("none") : st.ext_name + " extmgr_api=" + std::to_string(st.ext_api) + (st.ext_paused ? " extmgr_paused=1" : "")) +
            (st.ext_cap_gpu() ? " capped_by=" + st.ext_name : std::string());
 }
 

@@ -123,6 +123,13 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         oc_ = std::make_unique<ngb::platform::OverclockController>(*cfg.clock_backend);
         ngb::platform::overclock_set_emergency(oc_.get());
         oc_->probe_ext_manager();   // sys-clk: named in OC_BOOT / OC_SAMPLE even with the overclock off
+        ext_pause_path_ = path_ + ".sysclk-paused";
+        if (std::FILE* f = std::fopen(ext_pause_path_.c_str(), "rb")) {
+            // The last run paused sys-clk (opt-in pause_sysclk) and ended without resuming it: give the user's tool back now.
+            std::fclose(f);
+            oc_->resume_stale_ext_pause("boot-stale");
+            std::remove(ext_pause_path_.c_str());
+        }
         std::snprintf(g_marker_path, sizeof g_marker_path, "%s", marker_path_.c_str());
         ngb::platform::overclock_set_crash_note(&note_crash_in_marker);
     }
@@ -149,6 +156,7 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
                                    " detail=\"" + std::to_string(oc_crashes_) + " sessions in a row crashed with a profile active; Mild only until a clean exit with a profile\"");
             return false;
         }
+        oc_->set_ext_pause_allowed(ctl_->menu.working().overclock.pause_sysclk);   // separate opt-in, never implied by a profile
         const bool ok = oc_->select(p, mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld, err);
         sync_marker();
         refresh_oc_status(ok ? "OC_APPLY" : "OC_FAIL");
@@ -199,6 +207,13 @@ Session::~Session() {
 // The marker exists exactly while a profile is applied and the restore has not happened. Writing it before the clocks move
 // would be safer against a crash in between, but a failed apply then needs the removal; the controller restores on failure.
 void Session::sync_marker() {
+    // The sys-clk pause file exists exactly while we hold sys-clk paused: a run that ends without resuming it is undone next launch.
+    const bool paused = oc_ && oc_->status().ext_paused;
+    if (paused != ext_pause_file_on_ && !ext_pause_path_.empty()) {
+        if (paused) { if (std::FILE* f = std::fopen(ext_pause_path_.c_str(), "wb")) { std::fputs("sys-clk paused\n", f); std::fclose(f); } }
+        else std::remove(ext_pause_path_.c_str());
+        ext_pause_file_on_ = paused;
+    }
     const bool want = oc_ && oc_->changed();
     if (want) oc_was_active_ = true;
     if (want == marker_on_) return;

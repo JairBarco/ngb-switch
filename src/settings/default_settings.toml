@@ -85,6 +85,9 @@ room_reverb = false
 # and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted, high) is read only when remember = true.
 remember = false
 profile = "off"
+# pause_sysclk: off by default. While a profile is active, pause sys-clk (if installed) so it stops capping the clocks; it is
+# resumed when the profile ends. sys-clk's cap (Mariko handheld on battery: GPU 614 MHz) protects the battery: at your own risk.
+pause_sysclk = false
 
 [docked]
 # Used when the console is docked (TV).

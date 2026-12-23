@@ -168,6 +168,9 @@ struct Audio {
 struct Overclock {
     bool remember = false;
     OverclockProfile profile = OverclockProfile::Off;
+    // Separate opt-in, off by default: while a profile is active, pause sys-clk (its handheld GPU cap protects the battery and
+    // power chip; Mariko 614.4 MHz on battery) and resume it when the profile ends. Choosing High/Max never implies it.
+    bool pause_sysclk = false;
 };
 
 struct Settings {

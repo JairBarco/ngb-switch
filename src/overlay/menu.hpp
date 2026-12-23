@@ -45,7 +45,7 @@ enum class Field : int {
     Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
     Hud, MasterVolume, RoomReverb, CameraSens, InvertY, FrameHud,
     // optional overclock (ADR2-Q6): the profile for this session, whether the file remembers it, the remembered profile (hidden)
-    Overclock, OverclockRemember, OverclockStored,
+    Overclock, OverclockRemember, OverclockStored, OverclockPauseSysclk,
     // custom controls: the Switch button that drives each Xbox input (settings::XboxInput order), shown only for layout Custom
     MapA, MapB, MapX, MapY, MapBlack, MapWhite, MapStart, MapBack, MapLT, MapRT, MapLThumb, MapRThumb,
     // per profile
