@@ -29,7 +29,7 @@ TEST(page_layout_and_defaults) {
     CHECK(find_item(g, Field::ResScale)->value == "2.00x (960p)");
     CHECK(m.items(Page::Performance).size() == 10);
     CHECK(m.items(Page::Input).size() == 9);
-    CHECK(m.items(Page::General).size() == 7);  // + Room reverb (ADR 0047)
+    CHECK(m.items(Page::General).size() == 8);  // + Room reverb (ADR 0047), + Profiler (RC12)
     CHECK(m.items(Page::Save).size() == 5);
     CHECK(find_item(m.items(Page::Input), Field::DeadzoneLeft)->value == "15%");
     CHECK(!m.dirty() && m.pending_count() == 0);
@@ -521,6 +521,20 @@ TEST(game_language_row_is_a_restart_setting_with_help) {
     m.handle(Nav::Right);  // wraps to auto
     CHECK(m.working().general.game_language == ngb::settings::GameLanguage::Auto);
     CHECK(m.working().general.language == "auto");  // the overlay's own language is a separate row
+}
+
+TEST(profiler_row_turns_the_sampler_on_after_a_restart) {
+    // RC12: a settings.toml carried over from an older build keeps profile = false (an update copies only the NRO), so the
+    // profiler is switchable from the menu: [general] profile, read at launch, saved with the rest.
+    Menu m = make();
+    m.set_page(Page::General);
+    CHECK(focus_field(m, Field::Profiler));
+    const auto items = m.items();
+    const ItemView* it = find_item(items, Field::Profiler);
+    CHECK(it->label == "Profiler in logs" && it->value == "Off" && it->policy == ApplyPolicy::Later);
+    m.handle(Nav::Right);
+    CHECK(m.working().general.profile && m.pending_count() == 1);
+    CHECK(ngb::settings::to_toml(m.working()).find("profile = true") != std::string::npos);
 }
 
 TEST(language_switch_is_immediate_for_the_overlay_only) {

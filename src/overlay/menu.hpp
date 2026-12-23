@@ -44,6 +44,8 @@ enum class Field : int {
     // global
     Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
     Hud, MasterVolume, RoomReverb, CameraSens, InvertY, FrameHud,
+    // [general] profile: the sampling profiler's PROF/HOT lines in the diag log (read at launch)
+    Profiler,
     // optional overclock (ADR2-Q6): the profile for this session, whether the file remembers it, the remembered profile (hidden)
     Overclock, OverclockRemember, OverclockStored,
     // custom controls: the Switch button that drives each Xbox input (settings::XboxInput order), shown only for layout Custom

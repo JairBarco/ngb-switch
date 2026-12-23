@@ -73,7 +73,10 @@ what moved since the previous presented frame. rc11b adds `with_gpu= with_render
 "unexplained". Order of the causes: render-thread compile, draw wait, drain / new target, file IO, render split, GPU (the
 GPU work finished in the frame is at least half of it), render thread (consumer busy at least half), worker compile, texture
 upload, guest code (the guest waited on flips, vblanks, the split and file reads for less than a quarter of the frame),
-pacer reanchor, unexplained. `scripts/diag-summary` prints per-scene
+pacer reanchor, unexplained. rc12: `PRESENTS total= unique= dup= unique_pct= dup_run_max= dup_runs_ge3=` (cumulative, GPU present path) separates
+presents that showed a new game frame from presents that repeated the previous one; `FRAMES` counts both, so a frozen
+image reads there as a steady rate. `dup_run_max` is the longest run of repeats in presents, `dup_runs_ge3` the runs of
+three or more. `scripts/diag-summary` prints per-scene
 (60 s block) hitch and compile deltas, the compile totals and the prefetch counters.
 
 ## 4. Loading and stutter
