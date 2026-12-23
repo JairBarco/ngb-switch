@@ -17,7 +17,7 @@ VK_INC := $(shell pkg-config --cflags vulkan 2>/dev/null || (test -d /opt/homebr
 HAVE_VK := $(shell echo '\#include <vulkan/vulkan.h>' | $(CXX) $(VK_INC) -E -x c++ - >/dev/null 2>&1 && echo yes)
 INC := -I$(BUILD)/gen $(VK_INC) -I../platform/mem
 GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp render_scale.cpp nv_vertex_program.cpp \
-           nv_texture.cpp nv_renderer.cpp kelvin.cpp cache_fs.cpp pipeline_cache.cpp)
+           nv_texture.cpp nv_renderer.cpp kelvin.cpp nv_capture.cpp cache_fs.cpp pipeline_cache.cpp)
 HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) $(D)/nv2a.hpp $(T)/../gfx/nv_streams.hpp
 
 O := ../overlay
