@@ -60,6 +60,9 @@ struct Config {
     void (*device_wait)(void* device_user, int64_t max_wall_ns) = nullptr;
     uint64_t (*device_progress)(void* device_user) = nullptr;  // optional: a counter that changes on device progress
     void* device_user = nullptr;
+    // < 0: never give up while the device is busy (progress only). Deterministic captures use it: a wall-clock give-up
+    // fires when the host is loaded (the pusher thread starved for 2 s) and moves guest time, so the capture would
+    // depend on the host. The console keeps the 2 s budget (a hung device must not hang the game).
     int64_t device_wait_budget_ns = 2'000'000'000;
     // rc11c hold cap (NGB_SCHED_DEVICE_HOLD_MS, off by default = -1): at most this much wall time of device waits at one
     // guest time. A device that keeps making progress (a pusher draining frame after frame behind a slow GPU) never
