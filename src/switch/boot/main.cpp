@@ -1887,6 +1887,10 @@ int main(int argc, char** argv) {
                           "device_wait_timeouts=%lld hold_releases=%lld",
                           gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
             diag_note(b);
+            {   // RC12 diagnostic, NGB_ENTRY_GAPS=1 only: lifted-code stretches the guest clock never saw (cumulative)
+                char eg[1200];
+                if (ngb_boot_entry_gaps(eg, sizeof eg)) diag_note(eg);
+            }
             // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
             std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],

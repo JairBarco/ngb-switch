@@ -280,6 +280,9 @@ std::string end_name(sched::RunResult r) {
 
 }  // namespace
 
+// Any thread (racy reads, diagnostics): empty unless NGB_ENTRY_GAPS=1.
+std::string entry_gaps_summary() { return g_gaps.on ? entry_gaps_line() : std::string(); }
+
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -702,8 +705,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     ngb_rt_spin_hook = on_spin;
     g_entry_probe = opt.entry_probe;
     if (opt.entry_checkpoints) ngb_rt_set_entry_hook(on_entry, kEntryEvery);
+    g_gaps = EntryGaps();   // every boot starts off (a harness may boot twice in one process)
     if (const char* eg = std::getenv("NGB_ENTRY_GAPS"); eg && eg[0] == '1' && eg[1] == '\0') {
-        g_gaps = EntryGaps();
         g_gaps.on = true;
         rt->log("[boot] NGB_ENTRY_GAPS=1: timing lifted-code stretches between entry checkpoints (diagnostic)");
     }

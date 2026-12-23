@@ -211,3 +211,46 @@ TEST(z_boot_to_first_unimplemented) {
     CHECK(r.perf.empty());  // counters off by default
 #endif
 }
+
+TEST(z_entry_gaps_is_a_diagnostic_off_by_default) {
+    // RC12 NGB_ENTRY_GAPS=1: logs one ENTRY_GAPS line and reports it to the console diag; off (unset or not "1") it
+    // logs nothing and the run reports the same as before.
+    auto boot_once = [](const char* env, std::vector<std::string>& log, std::string& gaps) {
+        if (env) ::setenv("NGB_ENTRY_GAPS", env, 1);
+        else ::unsetenv("NGB_ENTRY_GAPS");
+        const std::string d = temp_dir();
+        ::mkdir((d + "/game").c_str(), 0755);
+        write_file(d + "/game/default.xbe", synthetic_xbe(126, 25));
+        boot::BootOptions o;
+        o.xbe_path = d + "/game/default.xbe";
+        o.root = d;
+        o.time_limit_ns = 1'000'000'000;
+        o.window = 16u << 20;
+        o.fault_handler = false;
+        o.log = [&](const std::string& m) { log.push_back(m); };
+        boot::BootReport r;
+        CHECK(boot::run(o, r) == 0);
+        gaps = boot::entry_gaps_summary();
+        ::unsetenv("NGB_ENTRY_GAPS");
+        return r.end + " " + std::to_string(r.kernel_calls) + " " + r.first_unimplemented;
+    };
+    auto has = [](const std::vector<std::string>& log, const char* what) {
+        for (const auto& l : log)
+            if (l.find(what) != std::string::npos) return true;
+        return false;
+    };
+    std::vector<std::string> off_log, odd_log, on_log;
+    std::string off_gaps, odd_gaps, on_gaps;
+    const std::string off = boot_once(nullptr, off_log, off_gaps);
+    const std::string odd = boot_once("yes", odd_log, odd_gaps);
+    const std::string on = boot_once("1", on_log, on_gaps);
+    std::vector<std::string> after_log;
+    std::string after_gaps;
+    boot_once(nullptr, after_log, after_gaps);   // a later boot without it is off again
+    CHECK(!has(after_log, "ENTRY_GAPS") && after_gaps.empty());
+    CHECK(!has(off_log, "ENTRY_GAPS") && off_gaps.empty());
+    CHECK(!has(odd_log, "ENTRY_GAPS") && odd_gaps.empty());
+    CHECK(has(on_log, "NGB_ENTRY_GAPS=1") && has(on_log, "ENTRY_GAPS pure="));
+    CHECK(on_gaps.rfind("ENTRY_GAPS pure=", 0) == 0);
+    CHECK(off == on && off == odd);
+}
