@@ -400,30 +400,112 @@ TEST(oc3_high_profile_applies_and_the_menu_says_what_it_does) {
     CHECK(desc);
 }
 
-TEST(oc3_two_unclean_sessions_in_a_row_lock_boosted_and_high_until_a_clean_exit) {
+TEST(oc3_two_crashed_sessions_in_a_row_lock_boosted_and_high_until_a_clean_exit) {
     const std::string path = temp_dir("oc3-loop") + "/settings.toml";
     std::remove(path.c_str());
-    std::remove((path + ".oc-crashes").c_str());
+    std::remove((path + ".oc-crash-count").c_str());
     for (int i = 0; i < 2; ++i) {
-        spit(path + ".oc-active", "overclock active\n");   // what a crash leaves behind
+        spit(path + ".oc-active", "overclock active\ncrash\n");   // what a crash leaves behind (the crash path adds the note)
         FakeClockBackend fake;
         auto s = oc_session(path, &fake);
         CHECK(s->crash_loop() == (i == 1));
+        CHECK(s->overclock_marker_crash());
     }
-    spit(path + ".oc-active", "x");
+    spit(path + ".oc-active", "x");                         // ended from outside: neither counted nor clearing the loop
     FakeClockBackend fake;
     auto s = oc_session(path, &fake);
-    CHECK(s->crash_loop());
+    CHECK(s->crash_loop() && s->overclock_crashes() == 2 && !s->overclock_marker_crash());
+    std::vector<std::string> log;
+    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
     s->menu().set_value(Field::Overclock, 3);
-    CHECK(s->menu().overclock_active() == st::OverclockProfile::Off && s->menu().status().find("repeated crashes") != std::string::npos);
+    CHECK(s->menu().overclock_active() == st::OverclockProfile::Off && s->menu().status().find("Mild only after 2 crashes") != std::string::npos);
+    CHECK(fake.calls.empty());                              // refused before any clock call
+    bool logged = false;
+    for (const std::string& l : log) logged |= l.rfind("OC_FAIL profile=", 0) == 0 && l.find("reason=crash_loop crashes=2") != std::string::npos;
+    CHECK(logged);                                          // the reason reaches Export logs
     s->menu().set_value(Field::Overclock, 2);
     CHECK(s->menu().overclock_active() == st::OverclockProfile::Off);
     s->menu().set_value(Field::Overclock, 1);               // Mild stays available
     CHECK(s->menu().overclock_active() == st::OverclockProfile::Mild);
     s.reset();                                              // clean exit with a profile: the loop ends
-    CHECK(!exists(path + ".oc-crashes"));
+    CHECK(!exists(path + ".oc-crash-count"));
     auto t = oc_session(path, &fake);
     CHECK(!t->crash_loop());
+}
+
+// rc11 console (founder 2026-12-23): Boosted and Max always said "Overclock failed" and only Mild worked. Every session had been
+// closed from HOME with a profile active; the old counter took each of those for a crash, reached 2 and never came back down.
+TEST(oc3_sessions_closed_from_home_with_a_profile_never_lock_boosted_or_max) {
+    const std::string path = temp_dir("oc3-home") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-crash-count").c_str());
+    spit(path + ".oc-crashes", "5\n");                      // the pre-fix counter on the founder's SD card
+    for (int i = 0; i < 4; ++i) {
+        spit(path + ".oc-active", "overclock active\n");    // HOME close while suspended: the marker stays, no crash note
+        FakeClockBackend fake;
+        auto s = oc_session(path, &fake, OperationMode::Handheld);
+        CHECK(!s->crash_loop() && s->overclock_crashes() == 0 && !exists(path + ".oc-crashes"));
+        s->menu().set_value(Field::Overclock, 3);
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::High);
+        CHECK(fake.gpu_hz == 921600000u);                    // Max: GPU at the top of the 12-rung table
+        s->menu().set_value(Field::Overclock, 2);
+        CHECK(s->menu().overclock_active() == st::OverclockProfile::Boosted);
+        CHECK(fake.gpu_hz > 460800000u && fake.gpu_hz < 921600000u);   // a rung between stock and Max
+    }
+}
+
+TEST(oc3_only_the_crash_paths_mark_the_overclock_marker) {
+    const std::string path = temp_dir("oc3-note") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-active").c_str());
+    std::remove((path + ".oc-crash-count").c_str());
+    FakeClockBackend fake;
+    auto s = oc_session(path, &fake, OperationMode::Handheld);
+    s->menu().set_value(Field::Overclock, 1);
+    CHECK(exists(path + ".oc-active"));
+    ngb::platform::overclock_emergency_restore("applet-exit");
+    ngb::platform::overclock_emergency_restore("focus-lost");
+    CHECK(!ngb::overlay::overclock_marker_says_crash(slurp(path + ".oc-active")));
+    ngb::platform::overclock_emergency_restore("crash");
+    CHECK(ngb::overlay::overclock_marker_says_crash(slurp(path + ".oc-active")));
+    s.reset();
+    std::remove((path + ".oc-active").c_str());
+    std::remove((path + ".oc-crash-count").c_str());
+    ngb::platform::overclock_emergency_restore("crash");    // no session registered: nothing written
+    CHECK(!exists(path + ".oc-active"));
+}
+
+TEST(a_long_overclock_failure_wraps_onto_two_footer_lines_instead_of_being_cut) {
+    const std::string path = temp_dir("oc3-wrap") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-crash-count").c_str());
+    spit(path + ".oc-crash-count", "2\n");
+    FakeClockBackend fake;
+    ngb::overlay::SessionConfig c;
+    c.settings_path = path;
+    c.mode = OperationMode::Handheld;
+    c.clock_backend = &fake;
+    c.build_id = "ngb-switch 0.9.0-rc11 (64204385)";
+    auto s = std::make_unique<ngb::overlay::Session>(c);
+    s->menu().open();
+    s->menu().set_value(Field::Overclock, 3);
+    const std::string st = s->menu().status();
+    CHECK(st.find("Mild only after 2 crashes") != std::string::npos);
+    DrawList dl;
+    s->draw(dl);
+    // The status is on screen word for word (wrapped onto a second line at most), not shortened with "...".
+    std::vector<std::string> texts;
+    std::string tmp;
+    for (const auto& cmd : dl.cmds)
+        if (cmd.type == CmdType::Text) texts.push_back(dl.string_of(cmd, &tmp));
+    std::string first;
+    for (const std::string& t : texts) if (t.rfind("Overclock failed:", 0) == 0) first = t;
+    CHECK(!first.empty() && st.rfind(first, 0) == 0 && first.find("...") == std::string::npos);
+    bool whole = first == st;
+    if (!whole && first.size() + 1 < st.size())
+        for (const std::string& t : texts) whole |= t == st.substr(first.size() + 1);
+    CHECK(whole);
+    std::remove((path + ".oc-crash-count").c_str());
 }
 
 TEST(oc3_revert_lines_reach_the_event_log) {

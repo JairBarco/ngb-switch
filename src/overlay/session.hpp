@@ -94,8 +94,12 @@ public:
     std::function<void(const std::string&)> on_overclock_event;
     ngb::platform::OverclockStatus overclock_status() const { return oc_ ? oc_->status() : ngb::platform::OverclockStatus(); }
     bool overclock_skipped() const { return boot_skip_; }
-    // OC-3: two or more unclean sessions with a profile active in a row: Boosted and High are refused until a clean exit.
+    // OC-3: two or more sessions in a row crashed with a profile active: Boosted and High are refused until a clean exit with a
+    // profile. A session ended from outside (HOME close, power off) is not a crash and does not count (rc11 console fix).
     bool crash_loop() const { return oc_crashes_ >= 2; }
+    int overclock_crashes() const { return oc_crashes_; }
+    // The previous session left its marker with the crash note (it crashed with a profile active). For the OC_BOOT line.
+    bool overclock_marker_crash() const { return oc_marker_crash_; }
     bool overclock_safe_mode() const { return safe_mode_; }
     // Crash loop before the first game frame: two launches in a row ended (crash, kill, power loss) before game_frame_seen().
     // The graphics profiles and the overclock went back to the defaults (file rewritten, the old one kept as <settings>.crashed).
@@ -123,7 +127,8 @@ private:
     int boot_crashes_ = 0;        // launches that ended before the first game frame, counted across launches
     bool boot_marker_on_ = false;
     bool safe_boot_ = false;
-    int oc_crashes_ = 0;          // unclean sessions with a profile active, counted across launches (OC-3 crash-loop safe mode)
+    int oc_crashes_ = 0;          // sessions that crashed with a profile active, counted across launches (OC-3 crash-loop safe mode)
+    bool oc_marker_crash_ = false;
     std::string crash_path_;
     std::string path_;
     OperationMode mode_;
@@ -141,5 +146,9 @@ private:
     std::unique_ptr<ngb::platform::OverclockController> oc_;  // before ctl_: the menu hook calls it
     std::unique_ptr<OverlayController> ctl_;
 };
+
+// The text of the <settings>.oc-active marker left by the previous session says it crashed (the crash path appended the note),
+// as opposed to a process ended from outside with a profile active. Only crashes count towards Session::crash_loop().
+bool overclock_marker_says_crash(const std::string& marker_text);
 
 }  // namespace ngb::overlay
