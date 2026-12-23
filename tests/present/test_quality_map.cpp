@@ -56,6 +56,13 @@ TEST(dyn_res_plan_per_preset) {
         CHECK(d.floor <= d.start && d.start <= d.ceiling);
         const gfx::DynResPlan l = gfx::dyn_res_plan_for(g, gfx::kDynResGpuKneeMs, true);
         CHECK(std::abs(l.start - l.ceiling) < 1e-9 && l.floor == 1.0 && std::abs(l.budget_ms - 1000.0 / g.profile.fps_cap()) < 1e-9);
+        // rc11c: headroom at a 60 fps target only (at 30 the knee is the headroom), the panic step at both; headroom off
+        // and legacy are the rc11b thresholds.
+        CHECK(std::abs(d.down_at - (g.profile.fps_cap() >= 60 ? gfx::kDynResDownAt60 : gfx::kDynResDownAt)) < 1e-9);
+        CHECK(std::abs(d.panic_at - gfx::kDynResPanicAt) < 1e-9);
+        const gfx::DynResPlan o = gfx::dyn_res_plan_for(g, gfx::kDynResGpuKneeMs, false, false);
+        CHECK(std::abs(o.down_at - gfx::kDynResDownAt) < 1e-9 && o.panic_at == 0 && std::abs(o.budget_ms - d.budget_ms) < 1e-9);
+        CHECK(std::abs(l.down_at - gfx::kDynResDownAt) < 1e-9 && l.panic_at == 0);
     }
 }
 

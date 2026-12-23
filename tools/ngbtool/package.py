@@ -351,7 +351,9 @@ def overclock_in_build(settings_dir: Optional[str] = None) -> bool:
 PROFILE_OFF_LINE = b"profile = false"
 PROFILE_ON_LINE = b"profile = true"
 PROFILE_NOTE = ("Profiling is ON in this test build (profile = true in settings.toml): the PROF/HOT/WORST lines in\n"
-                "logs/diag-NNN.txt are what we need. It adds a small sampling cost; send the whole diag file.")
+                "logs/diag-NNN.txt are what we need. It adds a small sampling cost; send the whole diag file.\n"
+                "If you copied only the .nro, your old settings.toml is kept and may say profile = false: turn on\n"
+                "Settings > General > Profiler in logs, save, and restart the game.")
 PROFILE_NOTE_OFF = "Profiling is off in this build (profile = false in settings.toml)."
 
 

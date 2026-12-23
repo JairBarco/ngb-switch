@@ -215,7 +215,11 @@ RunResult Scheduler::run() {
             if (device_wait_step()) continue;  // a busy device on its own thread: wait in host time, guest time stays
             if (d == kInf) { res = RunResult::Deadlock; break; }
             if (cfg_.time_limit_ns >= 0) d = std::min(d, cfg_.time_limit_ns);
-            if (d > now_) { stats_.idle_ns += d - now_; now_ = d; }
+            if (d > now_) {
+                stats_.idle_ns += d - now_;
+                live_idle_ns_.fetch_add(d - now_, std::memory_order_relaxed);
+                now_ = d;
+            }
             continue;
         }
         // Host clock: sleep until the next deadline or an interrupt.
@@ -230,6 +234,7 @@ RunResult Scheduler::run() {
         }
         now_ = std::max(now_, host_now_ns() - host_t0_);
         stats_.idle_ns += now_ - t_before;
+        live_idle_ns_.fetch_add(now_ - t_before, std::memory_order_relaxed);
         if (no_deadline && deliverable_irqs() == 0 && !stop_requested_.load() && now_ >= wake) {
             res = RunResult::Deadlock;
             break;
@@ -1646,13 +1651,29 @@ bool Scheduler::device_wait_step() {
         dev_stall_since_ = now;
     }
     if (dev_gave_up_) return false;
+    if (cfg_.device_hold_ns >= 0) {   // hold cap: guest time stands still for at most device_hold_ns of wall time
+        if (dev_hold_at_ != now_) {
+            dev_hold_at_ = now_;
+            dev_hold_since_ = now;
+        }
+        // Only with somewhere to move on to: with no timer pending the guest waits for the device itself, so keep
+        // waiting (moving on would read as a deadlock).
+        if (now - dev_hold_since_ >= cfg_.device_hold_ns && next_deadline() != kInf) {
+            ++stats_.device_hold_releases;
+            live_device_holds_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
     if (now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
         ++stats_.device_wait_timeouts;
+        live_device_timeouts_.fetch_add(1, std::memory_order_relaxed);
         dev_gave_up_ = true;
         return false;
     }
     ++stats_.device_waits;
+    live_device_waits_.fetch_add(1, std::memory_order_relaxed);
     cfg_.device_wait(cfg_.device_user, 1'000'000);
+    live_device_wait_ns_.fetch_add(host_now_ns() - now, std::memory_order_relaxed);
     const bool still_busy = cfg_.device_busy(cfg_.device_user);
     const uint64_t after = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
                                                 : stats_.isrs + stats_.dpcs + stats_.timers_fired;
@@ -1662,6 +1683,16 @@ bool Scheduler::device_wait_step() {
         complete_wait(spin_waiter_, NGB_STATUS_SUCCESS, 0);
     }
     return true;
+}
+
+Scheduler::LiveClock Scheduler::live_clock() const {
+    LiveClock c;
+    c.idle_ns = live_idle_ns_.load(std::memory_order_relaxed);
+    c.device_wait_ns = live_device_wait_ns_.load(std::memory_order_relaxed);
+    c.device_waits = live_device_waits_.load(std::memory_order_relaxed);
+    c.device_wait_timeouts = live_device_timeouts_.load(std::memory_order_relaxed);
+    c.device_hold_releases = live_device_holds_.load(std::memory_order_relaxed);
+    return c;
 }
 
 void Scheduler::raise_interrupt(uint32_t vector) {
