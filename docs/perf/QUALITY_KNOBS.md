@@ -181,6 +181,13 @@ performance. rc10.1 (`gfx::dyn_res_plan_for`, `src/gfx/quality_map.hpp`):
   - Panic step. One window over 1.5 x budget steps at once instead of after two (the 2 s cooldown still spaces changes).
   `NGB_DYN_RES_HEADROOM=0` restores the rc11b thresholds; `NGB_DYN_RES_LEGACY=1` turns all three off with the rest.
   Not console-tested: the host harness has no dynamic resolution, so the proof is the next console log.
+- rc12 (default on; `NGB_PGRAPH_MOVIE_SCALE_CAP=0` turns it off): no supersampling while a movie plays
+  (`gfx::MovieCap`). A movie frame is 720x480; above the panel's size it is rendered large and scaled down again. While
+  at least a third of the flips of two half-second windows bring a new movie frame, the render scale is at most the
+  panel's (1.5 on the 720-line screen, 2.25 docked); it is lifted after two windows without. The movie upscaler still
+  has the whole panel to upscale to, so the cap is at the panel's size and not at 1.0. Dynamic resolution is not fed
+  while the cap sets the scale. `MOVIE_SCALE_CAP on|off scale= panel_lines= changes=` in the diag. Each change
+  re-creates the render targets once. Not run on a console; the movie-frame counter on the console side is new.
 - `RENDER_SCALE` gains `floor=`, `budget_ms=` and `time_s=` (seconds at each scale over the session); `scripts/diag-summary`
   prints them as "render scale ... time at scale".
 - Shadows stay on in every preset (the lit fallback looked wrong on the console). Cost per level: Low compares once,
