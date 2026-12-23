@@ -34,6 +34,7 @@ ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     if (opt_.scalar_mixer) mixer_->set_simd(false);
     if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
     mixer_->set_interp(opt_.interp);
+    mixer_->set_declick(opt_.declick);
     mixer_->set_reverb(opt_.reverb);
     reverb_want_ = opt_.reverb;
     lookahead_ = mixer_->lookahead();
@@ -211,7 +212,7 @@ size_t ApuAudio::drain() {
         std::fill(std::begin(acc), std::end(acc), 0.0f);
         mixer_->begin_frame();
         for (uint32_t i = 0; i < n; ++i) mixer_->mix_voice(ring_[(t + 1 + i) & mask_].f, acc);
-        mixer_->end_frame();
+        mixer_->end_frame(acc);
         mixer_->apply_reverb(acc);
         t += 1 + n;
         tail_.store(t, std::memory_order_release);  // the slots are free once mixed
@@ -230,6 +231,7 @@ size_t ApuAudio::drain() {
     gain_steps_.store(mixer_->gain_steps(), std::memory_order_relaxed);
     hard_starts_.store(mixer_->hard_starts(), std::memory_order_relaxed);
     hard_stops_.store(mixer_->hard_stops(), std::memory_order_relaxed);
+    declicks_.store(mixer_->declicks(), std::memory_order_relaxed);
     return frames;
 }
 
@@ -276,6 +278,7 @@ ApuAudio::Stats ApuAudio::stats() const {
     s.gain_steps = gain_steps_.load();
     s.hard_starts = hard_starts_.load();
     s.hard_stops = hard_stops_.load();
+    s.declicks = declicks_.load();
     return s;
 }
 

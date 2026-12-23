@@ -34,6 +34,11 @@
 //                        and a reset to its settled value after a restart or an overflow cut (audio_pacer.hpp drift_v2).
 //   NGB_APU_DRIFT=off    isolation switch: no adaptive resampling at all (ratio 1.0; the fill is then only kept by the
 //                        underrun / overflow handling). For finding a fault, not for shipping.
+//   NGB_APU_DECLICK=1    (RC12, default off) per-voice gain changes ramp over kRampFrames VP frames (2.7 ms) instead of
+//                        stepping at a frame edge, a voice that starts at a high level fades in over one frame (0.67 ms)
+//                        and one that stops at a high level decays over one frame instead of cutting: the gain_steps /
+//                        hard_starts / hard_stops events of the APU_MIX counters no longer click. Off: the mix is bit for
+//                        bit the shipped one.
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -62,10 +67,11 @@ struct ApuAbFlags {
     bool conceal_fade = false;  // NGB_APU_CONCEAL=fade
     bool drift_v2 = false;   // NGB_APU_DRIFT=v2
     bool drift_off = false;  // NGB_APU_DRIFT=off
+    bool declick = false;    // NGB_APU_DECLICK=1
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade || drift_v2 || drift_off;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade || drift_v2 || drift_off || declick;
     }
     std::string describe() const {
         std::string s;
@@ -85,6 +91,7 @@ struct ApuAbFlags {
         if (conceal_fade) s += " NGB_APU_CONCEAL=fade";
         if (drift_v2) s += " NGB_APU_DRIFT=v2";
         if (drift_off) s += " NGB_APU_DRIFT=off";
+        if (declick) s += " NGB_APU_DECLICK=1";
         return s.empty() ? s : s.substr(1);
     }
 
@@ -148,6 +155,10 @@ struct ApuAbFlags {
             if (is(v, "v2")) f.drift_v2 = true;
             else if (is(v, "off")) f.drift_off = true;
             else if (*v && !is(v, "v1")) f.warn += " NGB_APU_DRIFT=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_DECLICK")) {
+            if (is(v, "1")) f.declick = true;
+            else if (*v && !is(v, "0")) f.warn += " NGB_APU_DECLICK=" + std::string(v);
         }
         if (!f.warn.empty()) f.warn = f.warn.substr(1);
         return f;

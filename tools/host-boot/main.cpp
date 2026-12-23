@@ -266,10 +266,10 @@ struct HostAudio {
                         double(f[10]) * 2 / 3, double(f[11]) * 2 / 3, (unsigned long long)f[12]);
             const auto st = engine->stats();
             std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu gain_steps=%llu hard_starts=%llu "
-                        "hard_stops=%llu\n",
+                        "hard_stops=%llu declicks=%llu\n",
                         (unsigned long long)st.clipped_samples, (unsigned long long)st.clipped_blocks,
                         (unsigned long long)st.adpcm_rewrites, (unsigned long long)st.gain_steps,
-                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops);
+                        (unsigned long long)st.hard_starts, (unsigned long long)st.hard_stops, (unsigned long long)st.declicks);
         }
         engine->stop();
         ngb::dev::set_apu_voice_tap(nullptr);

@@ -48,7 +48,9 @@ public:
         // The reverb follows the title's I3DL2 listener calls (I3dl2ListenerBox, apu_reverb.hpp); false
         // (NGB_APU_REVERB_SCENE=0) keeps the default environment. Nothing is heard of it while the reverb is off.
         bool reverb_scene = true;
+        bool declick = false;  // NGB_APU_DECLICK: gain ramps and start/stop de-click ramps (ApuMixer::set_declick)
         void apply(const ApuAbFlags& f) {
+            declick = f.declick;
             scalar_mixer = f.scalar;
             front_bins_only = f.bins_front;
             interp = f.src;
@@ -106,6 +108,7 @@ public:
         uint64_t effect_only = 0, adpcm_rewrites = 0, unsupported = 0, clipped_samples = 0, clipped_blocks = 0;
         // Discontinuities (ApuMixer): voice gain steps over 1 dB between frames, starts and stops at a high level.
         uint64_t gain_steps = 0, hard_starts = 0, hard_stops = 0;
+        uint64_t declicks = 0;  // NGB_APU_DECLICK: frames shaped by a gain ramp, a fade-in or a stop decay
     };
     Stats stats() const;
     // Per guest second (from the VP frames' clock): output frames and non-silent frames. Read after stop().
@@ -157,7 +160,7 @@ private:
     std::atomic<int64_t> last_guest_ns_{-1};
     std::atomic<uint64_t> frames_in_{0}, frames_dropped_{0}, frames_mixed_{0}, voice_records_{0}, out_frames_{0},
         nonsilent_{0}, blocks_{0}, mix_ns_{0}, max_block_ns_{0}, max_voices_{0}, effect_only_{0}, adpcm_rewrites_{0},
-        unsupported_{0}, clipped_samples_{0}, clipped_blocks_{0}, gain_steps_{0}, hard_starts_{0}, hard_stops_{0};
+        unsupported_{0}, clipped_samples_{0}, clipped_blocks_{0}, gain_steps_{0}, hard_starts_{0}, hard_stops_{0}, declicks_{0};
 };
 
 }  // namespace ngb::dev
