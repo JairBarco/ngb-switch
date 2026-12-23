@@ -258,3 +258,35 @@ TEST(rc11c_fence_wait_steps_down_when_the_gpu_time_alone_does_not) {
     CHECK(g.scale() < 2.0);
     CHECK_EQ(g.fence_downs(), 0);
 }
+
+TEST(rc11c_panic_window_steps_at_once_and_headroom_steps_earlier) {
+    DynResController c;
+    c.reset(2.25, 1.0, 2.25);
+    double t = 0;
+    CHECK(!c.feed(30.0, t += 500));        // rc11b: the first window over never steps
+    CHECK(c.feed(30.0, t += 500));
+    DynResController p;
+    p.reset(2.25, 1.0, 2.25);
+    p.set_panic_at(kDynResPanicAt);
+    double u = 0;
+    CHECK(p.feed(30.0, u += 500));         // 1.8 x budget: at once
+    CHECK(p.scale() < 2.0);                // and the fit jump still applies
+    CHECK(!p.feed(30.0, u += 500));        // the cooldown spaces the next change
+    DynResController q;
+    q.reset(2.25, 1.0, 2.25);
+    q.set_panic_at(kDynResPanicAt);
+    double v = 0;
+    CHECK(!q.feed(20.0, v += 500));        // over, but under 1.5 x: two windows as before
+    CHECK(q.feed(20.0, v += 500));
+    // Headroom: 15 ms of 16.7 holds at 0.95 and steps at 0.85.
+    DynResController h;
+    h.reset(2.25, 1.0, 2.25);
+    h.set_down_at(kDynResDownAt60);
+    double w = 0;
+    h.feed(15.0, w += 500);
+    CHECK(h.feed(15.0, w += 500));
+    DynResController n;
+    n.reset(2.25, 1.0, 2.25);
+    double x = 0;
+    for (int i = 0; i < 20; ++i) CHECK(!n.feed(15.0, x += 500));
+}

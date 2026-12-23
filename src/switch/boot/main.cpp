@@ -1300,13 +1300,15 @@ int main(int argc, char** argv) {
     // rc10.1: per-preset floor and start, budget capped by the GPU knee (gfx::dyn_res_plan_for). NGB_DYN_RES_LEGACY=1 is the
     // rc10 controller (start at the ceiling, floor 1.0, 1000 / fps cap); NGB_DYN_RES_KNEE_MS moves the knee (0 = no cap).
     const bool dyn_res_legacy = [] { const char* e = std::getenv("NGB_DYN_RES_LEGACY"); return e && e[0] == '1'; }();
-    // rc11c, opt-in: NGB_DYN_RES_FENCE_MS=<ms> (suggested 4) also steps down while the render thread waits on the GPU
-    // fence that long per flip (gfx::DynResConfig::fence_at_ms). Unset or 0: off, the controller and its lines unchanged.
+    // rc11c (default on, supervisor 2026-12-23): dynamic resolution also steps down while the render thread waits on the
+    // GPU fence gfx::kDynResFenceMs per flip (gfx::DynResConfig::fence_at_ms). NGB_DYN_RES_FENCE_MS=<ms> moves it, =0 is
+    // off (rc11b). NGB_DYN_RES_HEADROOM=0 restores the rc11b thresholds (step down at 95 % of the budget, no panic step).
     const double dyn_res_fence = [] {
         const char* e = std::getenv("NGB_DYN_RES_FENCE_MS");
-        const double v = e ? std::atof(e) : 0.0;
+        const double v = e ? std::atof(e) : gfx::kDynResFenceMs;
         return v > 0 ? v : 0.0;
     }();
+    const bool dyn_res_headroom = [] { const char* e = std::getenv("NGB_DYN_RES_HEADROOM"); return !(e && e[0] == '0'); }();
     const double dyn_res_knee = [] {
         const char* e = std::getenv("NGB_DYN_RES_KNEE_MS");
         return e ? std::atof(e) : gfx::kDynResGpuKneeMs;
@@ -1356,10 +1358,12 @@ int main(int argc, char** argv) {
         }
         quality_base = q;
         if (dyn_res_on) {
-            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy);
+            const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy, dyn_res_headroom);
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
-            dyn_res.set_fence_at_ms(dyn_res_fence);
+            dyn_res.set_fence_at_ms(dyn_res_legacy ? 0.0 : dyn_res_fence);
+            dyn_res.set_down_at(plan.down_at);
+            dyn_res.set_panic_at(plan.panic_at);
             q.scale = dyn_res.scale();   // the starting step (Quality: native until the GPU shows headroom)
         }
         stable30_on = gfx::stable30_enabled(g.profile.stable30, stable30_env);

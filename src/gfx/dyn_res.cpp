@@ -66,6 +66,7 @@ bool DynResController::feed(double gpu_ms, double now_ms, double fence_ms) {
     const bool gpu_over = gpu_ms > budget * cfg_.down_at;
     const bool fence_over = cfg_.fence_at_ms > 0 && fence_ms >= cfg_.fence_at_ms;
     over_ = gpu_over || fence_over ? over_ + 1 : 0;
+    if (cfg_.panic_at > 0 && gpu_ms > budget * cfg_.panic_at && over_ < cfg_.down_windows) over_ = cfg_.down_windows;
     bool up_ok = false;
     if (idx_ > 0) {
         const double r = steps_[idx_ - 1] / steps_[idx_];
