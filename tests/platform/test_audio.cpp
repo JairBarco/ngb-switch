@@ -817,6 +817,28 @@ TEST(drift_v2_does_not_wind_up_in_a_stall_and_returns_to_its_settled_value) {
     CHECK(underruns[1] <= underruns[0]);
 }
 
+// The rc12 console defaults together (ApuAbFlags::apply_pacer with nothing set): v2 and the fade recovery.
+TEST(rc12_default_pacer_config_holds_the_target_and_recovers_from_a_starvation_without_repeating_audio) {
+    PacerConfig c;
+    c.drift_v2 = true;
+    c.hold_frames = 0;
+    PaceSim s(c);
+    s.run(120, 0.997, 33.3);
+    const auto a = s.pacer.stats();
+    CHECK(a.underruns == 0 && a.dropped_frames == 0 && s.clicks == 0);
+    s.run(3, 0.2, 33.3, false);   // the producer nearly stops for 3 s: the ring runs dry
+    s.run(60, 0.997, 33.3, false);
+    const auto b = s.pacer.stats();
+    CHECK(b.underruns >= 1);
+    CHECK(b.replayed_frames == 0);                                // nothing repeated
+    CHECK(b.synthesized_frames > 0 && b.silence_frames > 0);      // a short decay, then silence
+    CHECK(b.replayed_frames + b.synthesized_frames + b.silence_frames == b.concealed_frames);
+    s.run(120, 0.997, 33.3);
+    const auto d = s.pacer.stats();
+    CHECK(d.underruns == b.underruns && s.clicks == 0);           // steady again, no click
+    CHECK(std::llabs(d.ratio_ppm + 3000) < 600);                  // and back on the clocks' mismatch
+}
+
 TEST(drift_off_is_ratio_one) {
     PacerConfig c;
     c.max_ppm = 0;

@@ -53,6 +53,14 @@ Tests
                         check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
                         Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
+New in rc12: sound (on by default)
+---------------------------------------------------------------------
+  - Volume changes glide and sounds no longer start or stop with a jump (NGB_APU_DECLICK=0 = rc11 mix).
+  - Sound clock correction is slower and does not overshoot after a hitch (NGB_APU_DRIFT=v1 = rc11 correction).
+  - A sound break is a short fade to silence, not a replay of the last 20 ms (NGB_APU_CONCEAL=replay = rc11 way).
+  Listen for: clicks in a busy fight, pitch wobble after a hitch, stutter-echo at a break. In the diag: AUDIO line
+  replayed_ms (should stay 0), synth_ms, silence_ms; AUDIO_DEV dry_polls (should stay 0); APU_RT vp_late_max_us.
+
 New in this final rc11 build (since the early rc11 build, 8bdf1c17)
 ---------------------------------------------------------------------
   - Movie upscaling (FSR 1) on by default in every preset (Graphics > Movie upscaling; NGB_PGRAPH_FSR_MOVIE=0 off).
@@ -123,6 +131,9 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
   NGB_APU_REVERB_SCENE=0    with room reverb on: one fixed room instead of the game's room per area (cave, hall).
   NGB_APU_TRAP=0            sound chip stops at each voice end (rc11 way; default on = keeps playing): do breaks come back?
   NGB_APU_STALL_MS=50       music/voice fade out after a 50 ms hitch (rc11 way; default 200 ms): more fades?
+  NGB_APU_DECLICK=0         rc11 mix (volume jumps, hard starts/stops; default 1 = glide): more clicks in fights?
+  NGB_APU_DRIFT=v1          rc11 sound clock correction (default v2): pitch wobble after a hitch? AUDIO drift_ppm
+  NGB_APU_CONCEAL=replay    rc11 cover for a sound break (replay 20 ms; default fade): echo at a break? AUDIO replayed_ms
                             Not active yet: this build always uses the fixed room; skip this one
   NGB_PREWARM_PHASE=0       no "Preparing shaders" screen; shaders build while you play (delete cache/pipelines first)
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" without the game's core (one thread less): PREWARM ms longer?

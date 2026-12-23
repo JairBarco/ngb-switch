@@ -72,6 +72,19 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
+New in rc12: sound (on by default, each with a switch back)
+---------------------------------------------------------------------
+  - Smoother volume changes: a sound's volume now glides to a new level in about 3 ms, and a sound that starts or is cut
+    off in the middle fades over under 1 ms, instead of jumping (fewer clicks in busy fights).
+    NGB_APU_DECLICK=0 in ngb-env.txt gives the rc11 mix back.
+  - Steadier pitch after a hitch: the correction that keeps sound and console clocks together now moves slowly, does
+    not overshoot while the game is stalled, and starts again from what it had learned.
+    NGB_APU_DRIFT=v1 gives the rc11 correction back (NGB_APU_DRIFT=off: no correction at all, for tests only).
+  - No repeated sound when the sound runs dry: a very short fade to silence instead of replaying the last 20 ms.
+    NGB_APU_CONCEAL=replay gives the rc11 replay back.
+  The diag AUDIO line now ends with replayed_ms / synth_ms / silence_ms (what a break was made of), and two new lines,
+  AUDIO_DEV (the console's sound queue) and APU_RT (sound thread timing), come with every block.
+
 New in this final rc11 build (since the early rc11 build, 8bdf1c17)
 ---------------------------------------------------------------------
 The build line at the top of this file (and on the Settings menu footer) says which build you have. Install it over
@@ -151,6 +164,9 @@ on the Settings > Lab page)
   NGB_APU_REVERB_SCENE=0  room reverb keeps one fixed room instead of the game's room per area (caves, halls).
   NGB_APU_TRAP=0          sound chip stops at each voice end again (rc11 way; the default keeps it playing)
   NGB_APU_STALL_MS=50     music/voice pause after a 50 ms game hitch again (rc11 way; default 200 ms)
+  NGB_APU_DECLICK=0       rc11 mix: volume changes and sound starts/stops jump instead of gliding (default 1 = glide)
+  NGB_APU_DRIFT=v1        rc11 clock correction for the sound output (default v2; =off: none, tests only)
+  NGB_APU_CONCEAL=replay  rc11 way to cover a sound break: replay the last 20 ms (default fade = short fade, silence)
                           Not active yet: this build always uses the fixed room (no APU_I3DL2 lines in diag)
   NGB_PREWARM_PHASE=0     no "Preparing shaders" screen; shaders build while you play
   NGB_PREWARM_GUEST_CORE=0  "Preparing shaders" leaves the game's core alone (one thread less)

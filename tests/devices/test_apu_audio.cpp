@@ -422,16 +422,32 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_PACE", "wall").feed_hold_off && one("NGB_APU_PACE", "wall").describe() == "NGB_APU_PACE=wall");
     CHECK(one("NGB_APU_PACE", "fast").warn == "NGB_APU_PACE=fast" && !one("NGB_APU_PACE", "fast").any());
     CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
-    CHECK(one("NGB_APU_CONCEAL", "fade").conceal_fade && one("NGB_APU_CONCEAL", "fade").describe() == "NGB_APU_CONCEAL=fade");
-    CHECK(!one("NGB_APU_CONCEAL", "replay").any() && one("NGB_APU_CONCEAL", "x").warn == "NGB_APU_CONCEAL=x");
-    CHECK(one("NGB_APU_DRIFT", "v2").drift_v2 && one("NGB_APU_DRIFT", "v2").describe() == "NGB_APU_DRIFT=v2");
-    CHECK(one("NGB_APU_DRIFT", "off").drift_off && !one("NGB_APU_DRIFT", "v1").any() && one("NGB_APU_DRIFT", "x").warn == "NGB_APU_DRIFT=x");
+    // rc12 defaults: fade concealment, drift controller v2, de-click; each kill switch gives the rc11b behaviour back.
+    CHECK(d.conceal_fade && d.drift_v2 && !d.drift_off && d.declick);
+    CHECK(!one("NGB_APU_CONCEAL", "fade").any() && one("NGB_APU_CONCEAL", "x").warn == "NGB_APU_CONCEAL=x");
+    CHECK(!one("NGB_APU_CONCEAL", "replay").conceal_fade && one("NGB_APU_CONCEAL", "replay").describe() == "NGB_APU_CONCEAL=replay");
+    CHECK(!one("NGB_APU_DRIFT", "v2").any() && one("NGB_APU_DRIFT", "x").warn == "NGB_APU_DRIFT=x");
+    CHECK(!one("NGB_APU_DRIFT", "v1").drift_v2 && one("NGB_APU_DRIFT", "v1").describe() == "NGB_APU_DRIFT=v1");
+    CHECK(one("NGB_APU_DRIFT", "off").drift_off && one("NGB_APU_DRIFT", "off").describe() == "NGB_APU_DRIFT=off");
+    CHECK(!one("NGB_APU_DECLICK", "1").any() && one("NGB_APU_DECLICK", "x").warn == "NGB_APU_DECLICK=x");
+    CHECK(!one("NGB_APU_DECLICK", "0").declick && one("NGB_APU_DECLICK", "0").describe() == "NGB_APU_DECLICK=0");
     {
         platform::PacerConfig pc;
-        one("NGB_APU_DRIFT", "v2").apply_pacer(pc);
-        CHECK(pc.drift_v2 && pc.max_ppm == 5000 && pc.interp == platform::Interp::Sinc);
+        d.apply_pacer(pc);  // the defaults: no replay, v2, the usual bound, sinc
+        CHECK(pc.drift_v2 && pc.hold_frames == 0 && pc.max_ppm == 5000 && pc.interp == platform::Interp::Sinc);
+        platform::PacerConfig old;
+        one("NGB_APU_DRIFT", "v1").apply_pacer(old);
+        CHECK(!old.drift_v2 && old.hold_frames == 0);
+        platform::PacerConfig rep;
+        one("NGB_APU_CONCEAL", "replay").apply_pacer(rep);
+        CHECK(rep.hold_frames == platform::PacerConfig().hold_frames && rep.drift_v2);
         one("NGB_APU_DRIFT", "off").apply_pacer(pc);
         CHECK(pc.max_ppm == 0);
+        dev::ApuAudio::Options o;
+        o.apply(d);
+        CHECK(o.declick);
+        o.apply(one("NGB_APU_DECLICK", "0"));
+        CHECK(!o.declick);
     }
     // rc10: the windowed sinc is the default; NGB_APU_SRC=linear is the rc9 path.
     CHECK(d.src == platform::Interp::Sinc && one("NGB_APU_SRC", "sinc").src == platform::Interp::Sinc);
@@ -459,9 +475,11 @@ TEST(ab_flags_default_off_and_parse) {
 TEST(linear_path_is_bit_identical_to_the_golden_with_every_other_flag_off) {
     // The golden checksum of golden_wav_checksum_of_a_synthetic_voice_set was recorded before these flags existed; with
     // NGB_APU_SRC=linear (the rc9 default) and nothing else set, the whole path (VP lists, mixer, s16 conversion) must
-    // still produce exactly it.
-    const dev::ApuAbFlags f =
-        dev::ApuAbFlags::parse([](const char* k) -> const char* { return std::strcmp(k, "NGB_APU_SRC") ? nullptr : "linear"; });
+    // still produce exactly it. Since rc12 the de-click ramps are on by default: NGB_APU_DECLICK=0 is part of "the rc9
+    // path", and this test is what holds that kill switch to the old bits.
+    const dev::ApuAbFlags f = dev::ApuAbFlags::parse([](const char* k) -> const char* {
+        return !std::strcmp(k, "NGB_APU_SRC") ? "linear" : !std::strcmp(k, "NGB_APU_DECLICK") ? "0" : nullptr;
+    });
     dev::ApuAudio::Options o;
     o.apply(f);
     CHECK(!o.scalar_mixer && !o.front_bins_only);
@@ -676,7 +694,8 @@ TEST(listener_changes_are_reported_once_each) {
 TEST(scalar_flag_selects_the_scalar_mixer_and_gives_the_same_bits) {
     dev::ApuAudio::Options o;
     o.apply(dev::ApuAbFlags::parse([](const char* k) -> const char* {
-        return !std::strcmp(k, "NGB_APU_SCALAR") ? "1" : !std::strcmp(k, "NGB_APU_SRC") ? "linear" : nullptr;
+        return !std::strcmp(k, "NGB_APU_SCALAR") ? "1" : !std::strcmp(k, "NGB_APU_SRC") ? "linear" :
+               !std::strcmp(k, "NGB_APU_DECLICK") ? "0" : nullptr;
     }));
     Capture cap;
     Rig r(&cap, o);

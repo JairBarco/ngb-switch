@@ -496,13 +496,17 @@ TEST(declick_ramps_gain_changes_and_fades_hard_starts_and_stops) {
     CHECK(stops == 1 && shaped == 2);
     CHECK(c.size() == 640 && c[319] == 16384 && c[320] == 15872 && c[351] == 0 && max_step(c, 319, 640) <= 513);
     // The flag.
-    const auto f = dev::ApuAbFlags::parse([](const char* k) -> const char* { return std::strcmp(k, "NGB_APU_DECLICK") == 0 ? "1" : nullptr; });
-    CHECK(f.declick && f.any() && f.describe() == "NGB_APU_DECLICK=1");
+    // The flag: on by default since rc12, NGB_APU_DECLICK=0 is the kill switch. Options (the library default) stays off.
+    const auto kill = dev::ApuAbFlags::parse([](const char* k) -> const char* { return std::strcmp(k, "NGB_APU_DECLICK") == 0 ? "0" : nullptr; });
+    const auto def = dev::ApuAbFlags::parse([](const char*) -> const char* { return nullptr; });
+    CHECK(def.declick && !def.any());
+    CHECK(!kill.declick && kill.any() && kill.describe() == "NGB_APU_DECLICK=0");
     dev::ApuAudio::Options o;
     CHECK(!o.declick);
-    o.apply(f);
+    o.apply(def);
     CHECK(o.declick);
-    CHECK(!dev::ApuAbFlags::parse([](const char*) -> const char* { return nullptr; }).declick);
+    o.apply(kill);
+    CHECK(!o.declick);
 }
 
 TEST(pacer_kernel_cost) {
