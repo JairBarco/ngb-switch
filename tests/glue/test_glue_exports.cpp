@@ -358,6 +358,38 @@ TEST(semaphores_mutants_and_critical_sections_across_threads) {
     }
 }
 
+TEST(a_thread_that_exits_holding_a_mutant_abandons_it) {
+    // RC12 3.2 (wait status, lost wakes): NT abandons the mutants of an exiting thread. Before, the owner record
+    // stayed and a waiter (here main, blocked before the exit) waited forever on a thread that was gone.
+    FOR_EACH_BACKEND(b) {
+        Env e(b);
+        LeakGuard lg(e);
+        const uint32_t m = e.buf(0x20);
+        const uint32_t worker = e.g.add([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, 0) == st::WAIT_0);
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, 0) == st::WAIT_0);  // recursive: depth 2
+            e.k.KeDelayExecutionThread(0, 0, e.i64(-ms100(2)));             // main blocks on it meanwhile
+            return 0u;                                                       // exits still owning it
+        });
+        const RunResult r = e.boot([&](ngb_guest_ctx&, const uint32_t*, uint32_t) {
+            e.k.KeInitializeMutant(m, 0);
+            const uint32_t h = e.thread(worker);
+            e.k.KeDelayExecutionThread(0, 0, e.i64(-ms100(1)));
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, e.i64(-ms100(50))) == st::ABANDONED_WAIT_0);
+            CHECK(e.k.mem.rd32(m + 0x18) == e.k.KeGetCurrentThread());  // main owns it now
+            CHECK(e.k.KeReleaseMutant(m, 0, 0, 0) == 0);
+            // Abandoned is reported once: the next acquisition is a plain WAIT_0.
+            CHECK(e.k.KeWaitForSingleObject(m, 0, 0, 0, e.i64(0)) == st::WAIT_0);
+            CHECK(e.k.KeReleaseMutant(m, 0, 0, 0) == 0);
+            CHECK(e.k.NtWaitForSingleObject(h, 0, 0) == st::WAIT_0);
+            e.k.NtClose(h);
+            return 0u;
+        });
+        CHECK(r == RunResult::AllExited);
+        lg.check();
+    }
+}
+
 TEST(delay_stall_and_yield) {
     cover({"KeDelayExecutionThread", "KeStallExecutionProcessor", "NtYieldExecution"});
     FOR_EACH_BACKEND(b) {
