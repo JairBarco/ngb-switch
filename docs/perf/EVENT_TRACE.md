@@ -34,6 +34,7 @@ the sampler's clock.
 | aux | `prof::AuxScope`: I/O worker read, read-ahead decode, pipeline compile, urgent compile | span |
 | dev_hold | `Scheduler::device_wait_step`: guest time held while the NV2A is busy (ADR 0033) | span, plus a flag the watchdog samples |
 | kernel_wait | a guest kernel wait call (KeWait\*, NtWaitFor\*, KeDelayExecution, NtYield) returned | ordinal, NTSTATUS, span |
+| wait_arm | a guest thread blocks in the scheduler | object type and slot, mutant owner, requested timeout, computed deadline (guest ns) |
 | audio | an audio ring underrun | missing frames, frames available |
 | present, guest_flip | a frame presented, or a guest flip seen by the tap | count |
 | reanchor | the real-time vblank anchor re-anchored (the guest fell behind the wall clock) | count, guest time |
@@ -70,12 +71,13 @@ Every tick in a stall gets a class, and the classes are tried in this order:
 | zone lifted, shim, pusher, isr or dpc | execution |
 | zone mmio or lock | device_sync |
 | zone flip or ring (the guest waits for the renderer), by the record thread's phase (or the decoding thread's when the record thread is idle): pipewait / texture or texdecode / wait or drain / parse, state, vertex, record or submit / idle | pipeline_creation / upload / present_wait / execution / device_sync |
-| zone object, vblank, idle, gamespeed or sched (all guest threads blocked) | guest_wait |
+| zone vblank (the runtime's real-time pacer sleep) | present_wait |
+| zone object, idle, gamespeed or sched (all guest threads blocked) | guest_wait |
 | anything else | unknown |
 
 Two notes on the table. The `vblank` zone is the runtime's real-time pacer sleep (glue/vblank.cpp), not a guest kernel
-wait. A stall made mostly of it is the pacer holding the guest to the wall clock, and `reanchors` / `ends_in_reanchor` say
-whether the anchor then gave up. On the host, time the `--cpu-slow` model kept the guest stopped is the model's own and is
+wait, so it counts as present_wait. A stall made mostly of it is the pacer holding the guest to the wall clock, and
+`reanchors` / `ends_in_reanchor` say whether the anchor then gave up. On the host, time the `--cpu-slow` model kept the guest stopped is the model's own and is
 left out of the on-CPU share, so the model does not read as host starvation.
 
 The stall's cause is the class with the most ticks. If no class reaches 40 % of the ticks, the cause is `unknown`.
@@ -101,9 +103,9 @@ Output limits: 200 STALL_EVENT lines, 8 snapshots and 64 KiB per run. `STALL_SUM
 STALL_CFG v=1 stall_ms=100 refresh_ms=16.67 merge_ms=300 before_ms=3000 after_ms=2000 rings=16x16384 min_span_us=100
 STALL_EVENT n=.. host_monotonic_ns=.. t_s=.. dur_ms=.. trigger=guest+present cause=device_sync share=0.71 mix=device_sync:71,guest_wait:29
   state=.. zone=.. render=.. record=.. guest_thread_id=.. guest_pc_or_runtime_symbol=0x.. pc_samples=..
-  wait_object_type=kernel_ordinal wait_object_id=<ordinal> wait_owner_or_signaler=<thread> requested_timeout=na computed_deadline=na
-  actual_wait_ns=.. completion_status=0x.. fifo_get=0x.. fifo_put=0x.. pusher_busy=.. pending_interrupts=..
-  io_queue_depth=.. decompression_queue_depth=.. upload_queue_depth=.. gpu_wait_reason=.. renderer_queue_depth=na
+  wait_object_type=event|semaphore|mutant|timer|thread|delay|none wait_object_id=<slot> wait_owner_or_signaler=<thread>
+  requested_timeout=<guest ns|inf> computed_deadline=<guest ns|inf> kernel_ordinal=.. actual_wait_ns=.. completion_status=0x.. fifo_get=0x.. fifo_put=0x.. pusher_busy=.. pending_interrupts=..
+  io_queue_depth=.. decompression_queue_depth=.. upload_queue_depth=.. gpu_wait_reason=.. renderer_queue_depth=..
   audio_ring_fill_frames=.. audio_hardware_queue_depth=na scheduler_wake_latency_ns=.. dev_hold_ms=.. flips=.. presents=..
   underruns=.. guest_oncpu_pct=.. offcpu_zone=.. reanchors=.. ends_in_reanchor=0|1 coverage_ms=..
 STALL_SPANS n=.. role=guest kind=zone sub=vblank count=.. total_ms=.. max_ms=..
@@ -114,8 +116,11 @@ STALL_SUM stalls=.. emitted=.. suppressed=.. by_cause=.. ms_by_cause=.. present_
 
 (Each STALL_EVENT is a single line in the log. It is wrapped here for reading.)
 
-The `queue_depth` fields count spans in the stall, not instantaneous depths. The fields marked `na` (requested timeout,
-computed deadline, renderer queue depth, hardware audio queue depth) are not instrumented yet.
+The io/decompression/upload `queue_depth` fields count spans in the stall, not instantaneous depths.
+`renderer_queue_depth` is the largest render-split queue depth (commands, sampled at flips) seen during the stall; it is 0
+when the split is off. The wait fields describe the guest thread's last scheduler wait in the stall. Timeouts and
+deadlines are in guest ns. The owner is the mutant's owner if there is one, otherwise the thread that woke it.
+`audio_hardware_queue_depth` is not instrumented yet (`na`).
 
 ## Tests
 
@@ -127,7 +132,7 @@ computed deadline, renderer queue depth, hardware audio queue depth) are not ins
 - The classification table.
 - Synthetic stalls through the watchdog:
   - a device hold;
-  - a vblank sleep, which is guest_wait and not device_sync;
+  - a pacer (vblank) sleep, which is present_wait and not device_sync;
   - storage, with the pc;
   - a mixed stall, which stays unknown;
   - short frame misses, which are counted but open no stall;

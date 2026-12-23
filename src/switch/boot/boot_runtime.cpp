@@ -295,6 +295,13 @@ int ngb_boot_guest_clock(long long* out) {
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 
+int ngb_boot_entry_gaps(char* out, size_t size) {
+    if (!out || !size) return 0;
+    const std::string s = ngb::boot::entry_gaps_summary();
+    std::snprintf(out, size, "%s", s.c_str());
+    return s.empty() ? 0 : 1;
+}
+
 int ngb_boot_guest_position(unsigned* thread, char* last_call, size_t size) {
     const ngb::boot::LiveCounters c = ngb::boot::live_counters();
     if (thread) *thread = c.current_thread;
