@@ -30,6 +30,10 @@
 //   NGB_APU_CONCEAL=fade (RC12, default replay) on an output underrun the pacer decays the last sample over 2 ms and then
 //                        plays silence, instead of replaying the last 20 ms played (ping-pong) under a 50 ms fade: no
 //                        audio is repeated. The AUDIO line's replayed_ms / synth_ms / silence_ms say what was heard.
+//   NGB_APU_DRIFT=v2     (RC12, default off) the output pacer's drift controller with a slew limit (1000 ppm/s), anti-windup
+//                        and a reset to its settled value after a restart or an overflow cut (audio_pacer.hpp drift_v2).
+//   NGB_APU_DRIFT=off    isolation switch: no adaptive resampling at all (ratio 1.0; the fill is then only kept by the
+//                        underrun / overflow handling). For finding a fault, not for shipping.
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -56,10 +60,12 @@ struct ApuAbFlags {
     static constexpr platform::Interp kDefaultSrc = platform::Interp::Sinc;
     platform::Interp src = kDefaultSrc;  // NGB_APU_SRC
     bool conceal_fade = false;  // NGB_APU_CONCEAL=fade
+    bool drift_v2 = false;   // NGB_APU_DRIFT=v2
+    bool drift_off = false;  // NGB_APU_DRIFT=off
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade || drift_v2 || drift_off;
     }
     std::string describe() const {
         std::string s;
@@ -77,6 +83,8 @@ struct ApuAbFlags {
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Linear) s += " NGB_APU_SRC=linear";
         if (conceal_fade) s += " NGB_APU_CONCEAL=fade";
+        if (drift_v2) s += " NGB_APU_DRIFT=v2";
+        if (drift_off) s += " NGB_APU_DRIFT=off";
         return s.empty() ? s : s.substr(1);
     }
 
@@ -136,8 +144,21 @@ struct ApuAbFlags {
             if (is(v, "fade")) f.conceal_fade = true;
             else if (*v && !is(v, "replay")) f.warn += " NGB_APU_CONCEAL=" + std::string(v);
         }
+        if (const char* v = get("NGB_APU_DRIFT")) {
+            if (is(v, "v2")) f.drift_v2 = true;
+            else if (is(v, "off")) f.drift_off = true;
+            else if (*v && !is(v, "v1")) f.warn += " NGB_APU_DRIFT=" + std::string(v);
+        }
         if (!f.warn.empty()) f.warn = f.warn.substr(1);
         return f;
+    }
+    // The output pacer's part of the flags (console and harness build their PacerConfig through this).
+    template <class Config>
+    void apply_pacer(Config& c) const {
+        c.interp = src;
+        if (conceal_fade) c.hold_frames = 0;  // NGB_APU_CONCEAL=fade: no replay, a 2 ms decay then silence
+        c.drift_v2 = drift_v2;
+        if (drift_off) c.max_ppm = 0;
     }
     static ApuAbFlags from_env() {
         return parse([](const char* k) { return std::getenv(k); });
