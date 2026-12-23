@@ -460,6 +460,10 @@ private:
     void pfb_write(uint32_t off, uint32_t v);  // off in PFB, 4-byte aligned; any thread, no lock
     uint32_t pfifo_[nv2a::kPfifoSize / 4] = {};
     uint32_t pgraph_[nv2a::kPgraphSize / 4] = {};
+    // The subchannel whose CTX_CACHE1 words CTX_SWITCH1..5 hold (pgraph_method), or kNoCtxSubch after anything that can
+    // change them.
+    static constexpr uint32_t kNoCtxSubch = ~0u;
+    uint32_t ctx_switch_subch_ = kNoCtxSubch;
     std::unique_ptr<uint8_t[]> ramin_;
     // Puller and PGRAPH state that has no register of its own.
     uint32_t sem_dma_ = 0, sem_offset_ = 0;  // PFIFO old-style semaphore (instance offset in RAMIN, offset)

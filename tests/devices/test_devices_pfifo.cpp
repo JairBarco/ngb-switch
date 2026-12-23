@@ -162,6 +162,41 @@ TEST(methods_split_across_kicks_and_subchannels) {
     CHECK((g.r(PFIFO_CACHE1_ENGINE) >> 12 & 3) == 1);  // subchannel 3 bound to the graphics engine
 }
 
+// RC12 section 8: pgraph_method copies a subchannel's cached context into CTX_SWITCH1..5 only when the subchannel
+// changes. The registers must still read as if it copied on every method: switching subchannels, rebinding one, and a
+// guest write to a CTX_CACHE1 / CTX_SWITCH1 word in between each show up on the next method.
+TEST(ctx_switch_follows_subchannel_rebind_and_register_writes) {
+    Rig g;
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleKelvin, hdr(1, M_SET_OBJECT, 1), kHandleOther});
+    g.put();
+    CHECK(g.drained());
+    auto method_on = [&](uint32_t subch) {
+        g.push({hdr(subch, 0x0304, 1), 1});
+        g.put();
+        CHECK(g.drained());
+        return g.r(PGRAPH_CTX_SWITCH1) & 0xFF;
+    };
+    CHECK(method_on(0) == kKelvin);
+    CHECK(method_on(0) == kKelvin);
+    CHECK(method_on(1) == 0x62);
+    CHECK(method_on(0) == kKelvin);
+    // The guest overwrites subchannel 0's cached class word: the next subchannel-0 method copies it.
+    g.w(PGRAPH_CTX_CACHE1 + 4 * 0, 0x1234);
+    CHECK(method_on(0) == 0x34);
+    // The guest overwrites CTX_SWITCH1 itself: the next method restores it from the cache.
+    g.w(PGRAPH_CTX_CACHE1 + 4 * 0, kKelvin);
+    CHECK(method_on(0) == kKelvin);
+    g.w(PGRAPH_CTX_SWITCH1, 0x55);
+    CHECK(method_on(0) == kKelvin);
+    // Rebinding subchannel 0 to the other object.
+    g.push({hdr(0, M_SET_OBJECT, 1), kHandleOther});
+    g.put();
+    CHECK(g.drained());
+    CHECK(method_on(0) == 0x62);
+    for (uint32_t i = 1; i < 5; ++i)   // the other four words follow the cache too
+        CHECK(g.r(PGRAPH_CTX_SWITCH1 + 4 * i) == g.r(PGRAPH_CTX_CACHE1 + 0x20 * i + 4 * 0));
+}
+
 TEST(jump_call_and_return) {
     Rig g;
     // 0x000: jump 0x100 | 0x100: call 0x200; method; jump 0x300 | 0x200: method; return | 0x300: (put)
