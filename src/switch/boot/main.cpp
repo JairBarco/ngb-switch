@@ -288,12 +288,13 @@ struct GameAudio {
         c.max_voices = st.max_voices;
         c.unsupported = st.unsupported;
         c.adpcm_rewrites = st.adpcm_rewrites;
-        unsigned long long f[9] = {};
+        unsigned long long f[13] = {};
         ngb_boot_apu_feed(f);
         c.feed = true;
         c.ssl_stale = f[1]; c.rings = f[2]; c.ring_stale = f[3]; c.held_frames = f[4]; c.holds = f[5];
         c.holds_given_up = f[6];
         c.stall_pauses = f[7]; c.stall_frames = f[8];
+        c.lost_trapped = f[9]; c.lost_halted = f[10]; c.lost_other = f[11]; c.traps = f[12];
         return platform::format_apu_voices(c);
     }
     void stop() {
@@ -2285,7 +2286,8 @@ int main(int argc, char** argv) {
             session.apply_remembered_overclock();
             diag_note(std::string("OC_BOOT remembered_applied=") + (session.overclock_profile() != settings::OverclockProfile::Off ? "1" : "0") +
                       " skipped=" + (session.overclock_skipped() ? "1" : "0") + " safe_mode=" + (session.overclock_safe_mode() ? "1" : "0") +
-                      " overclock=" + oc_name());
+                      " oc_crashes=" + std::to_string(session.overclock_crashes()) + " last_crashed=" + (session.overclock_marker_crash() ? "1" : "0") +
+                      " crash_loop=" + (session.crash_loop() ? "1" : "0") + " overclock=" + oc_name());
         }
         dl.clear();
         {

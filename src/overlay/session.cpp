@@ -10,6 +10,23 @@ namespace ngb::overlay {
 
 static constexpr std::uint64_t kSkipChord = ngb::platform::SW_L | ngb::platform::SW_R | ngb::platform::SW_MINUS;
 
+namespace {
+// The marker of the session registered last, for the crash path (no allocation there): a crash appends kCrashNote to it, so the
+// next launch can tell a crash from a process that was simply ended (HOME close while suspended, power off), which leaves the
+// marker as it was written.
+char g_marker_path[1024];
+constexpr const char* kCrashNote = "crash";
+void note_crash_in_marker() {
+    if (g_marker_path[0] == 0) return;
+    std::FILE* f = std::fopen(g_marker_path, "rb");
+    if (!f) return;   // no profile active: the crash does not count towards the overclock crash loop
+    std::fclose(f);
+    if ((f = std::fopen(g_marker_path, "ab"))) { std::fputs(kCrashNote, f); std::fputs("\n", f); std::fclose(f); }
+}
+}  // namespace
+
+bool overclock_marker_says_crash(const std::string& marker_text) { return marker_text.find(kCrashNote) != std::string::npos; }
+
 Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cfg.surface_w), sh_(cfg.surface_h), path_(cfg.settings_path), mode_(cfg.mode), pause_(cfg.pause) {
     ngb::settings::LoadResult lr = ngb::settings::load_from_file(path_);
     diag_ = lr.diag;
@@ -69,18 +86,29 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         }
     }
     marker_path_ = path_ + ".oc-active";
-    crash_path_ = path_ + ".oc-crashes";
+    crash_path_ = path_ + ".oc-crash-count";
+    // rc11 console (founder 2026-12-23: Boosted and Max always "Overclock failed", only Mild works): up to rc11 the counter
+    // (<settings>.oc-crashes) also counted every launch closed from HOME with a profile active, which is how players end a
+    // session, so it reached 2 and stayed there. That file is dropped; the new one counts crashes only.
+    std::remove((path_ + ".oc-crashes").c_str());
     if (std::FILE* f = std::fopen(crash_path_.c_str(), "rb")) {
         if (std::fscanf(f, "%d", &oc_crashes_) != 1 || oc_crashes_ < 0) oc_crashes_ = 0;
         std::fclose(f);
     }
     if (std::FILE* f = std::fopen(marker_path_.c_str(), "rb")) {
-        // Crash-loop counter: unclean sessions with a profile active, kept until a clean exit with a profile (OC-3).
-        ++oc_crashes_;
-        if (std::FILE* c = std::fopen(crash_path_.c_str(), "wb")) { std::fprintf(c, "%d\n", oc_crashes_); std::fclose(c); }
+        char text[256] = {0};
+        const std::size_t n = std::fread(text, 1, sizeof text - 1, f);
+        text[n] = 0;
+        std::fclose(f);
+        // Crash-loop counter (OC-3): sessions that crashed with a profile active, kept until a clean exit with a profile. A
+        // marker without the crash note is a process that was ended from outside (HOME close, power off): not counted.
+        oc_marker_crash_ = overclock_marker_says_crash(text);
+        if (oc_marker_crash_) {
+            ++oc_crashes_;
+            if (std::FILE* c = std::fopen(crash_path_.c_str(), "wb")) { std::fprintf(c, "%d\n", oc_crashes_); std::fclose(c); }
+        }
         // The previous session ended with a profile still active (crash, kill, power loss). Safe mode: a remembered profile is
         // forgotten (file rewritten with remember = false) so the next launches are stock until the user chooses again.
-        std::fclose(f);
         std::remove(marker_path_.c_str());
         if (lr.settings.overclock.remember && lr.settings.overclock.profile != ngb::settings::OverclockProfile::Off) {
             safe_mode_ = true;
@@ -94,6 +122,8 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
     if (cfg.clock_backend) {
         oc_ = std::make_unique<ngb::platform::OverclockController>(*cfg.clock_backend);
         ngb::platform::overclock_set_emergency(oc_.get());
+        std::snprintf(g_marker_path, sizeof g_marker_path, "%s", marker_path_.c_str());
+        ngb::platform::overclock_set_crash_note(&note_crash_in_marker);
     }
     ctl_ = std::make_unique<OverlayController>(lr.settings, mode_, cfg.system_lang);
     ctl_->menu.caps = cfg.caps;
@@ -111,7 +141,11 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
             return false;
         }
         if (crash_loop() && p >= ngb::settings::OverclockProfile::Boosted) {
-            if (err) *err = "disabled after repeated crashes (Mild only until a clean exit)";
+            // Short: the footer has one line next to the build id (it wraps to two at most). The detail goes to the log.
+            if (err) *err = "Mild only after " + std::to_string(oc_crashes_) + " crashes";
+            if (on_overclock_event)
+                on_overclock_event(std::string("OC_FAIL profile=") + ngb::settings::to_string(p) + " reason=crash_loop crashes=" + std::to_string(oc_crashes_) +
+                                   " detail=\"" + std::to_string(oc_crashes_) + " sessions in a row crashed with a profile active; Mild only until a clean exit with a profile\"");
             return false;
         }
         const bool ok = oc_->select(p, mode_ == OperationMode::Docked ? ngb::platform::OpMode::Docked : ngb::platform::OpMode::Handheld, err);
@@ -154,6 +188,8 @@ Session::~Session() {
         oc_->on_exit("session-end");   // normally a no-op: the front end's exit path ran clocks_to_stock("exit", true) already
         oc_->drain_events();           // the log sinks may be closed by now
         ngb::platform::overclock_set_emergency(nullptr);
+        ngb::platform::overclock_set_crash_note(nullptr);
+        g_marker_path[0] = 0;
     }
     sync_marker();
     if (oc_was_active_ && oc_crashes_ > 0) std::remove(crash_path_.c_str());   // a clean exit after using a profile ends the crash loop
@@ -183,7 +219,8 @@ void Session::refresh_oc_status(const char* event) {
     on_overclock_event(std::string(event) + " profile=" + ngb::settings::to_string(st.profile) + " mode=" + (mode_ == OperationMode::Docked ? "docked" : "handheld") +
                        " stock_cpu_mhz=" + mhz(st.stock_cpu) + " stock_gpu_mhz=" + mhz(st.stock_gpu) + " target_cpu_mhz=" + mhz(st.target_cpu) +
                        " target_gpu_mhz=" + mhz(st.target_gpu) + " effective_cpu_mhz=" + mhz(st.eff_cpu) + " effective_gpu_mhz=" + mhz(st.eff_gpu) +
-                       " reasserts=" + std::to_string(st.reasserts) + (st.error.empty() ? std::string() : " error=" + st.error));
+                       " reasserts=" + std::to_string(st.reasserts) + (st.error.empty() ? std::string() : " error=" + st.error) +
+                       (st.note.empty() ? std::string() : " note=\"" + st.note + "\""));
 }
 
 void Session::apply_remembered_overclock() {

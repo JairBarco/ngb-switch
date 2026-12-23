@@ -112,7 +112,7 @@ void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_use
             diag_max(diag_lock_max_, ns_since(lw0));
             const int64_t now = pace_.now_ns(pace_.user);
             due = pace_due(now);
-            guest_stalled_ = now - guest_alive_ns_.load(std::memory_order_acquire) > kGuestStallNs;
+            guest_stalled_ = now - guest_alive_ns_.load(std::memory_order_acquire) > guest_stall_ns_;
         }
         bool raised = false;
         while (due > 0 && !vp_thread_stop_.load(std::memory_order_relaxed)) {
@@ -126,7 +126,14 @@ void Apu::vp_thread_main(void (*on_start)(), void (*wake)(void*), void* wake_use
             const unsigned done = vp_run(n);
             diag_max(diag_chunk_max_, ns_since(held0));
             raised |= notifies_ + traps_ != before;
-            if (done < n) break;  // trapped or halted: the rest of this step is not run (as vp_run on the guest thread)
+            if (done < n) {  // trapped or halted: the rest of this step is not run (as vp_run on the guest thread)
+                const uint64_t lost = static_cast<uint64_t>(due - done);
+                const uint32_t mode = reg(kFeCtl) & kFeCtlModeMask;
+                if (mode == kFeCtlTrapped) feed_.lost_trapped += lost;
+                else if (mode & kFeCtlHalted) feed_.lost_halted += lost;
+                else feed_.lost_other += lost;
+                break;
+            }
             due -= n;
         }
         if (raised && wake) wake(wake_user);
@@ -471,7 +478,11 @@ bool Apu::ring_check(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t cbo, uint
 }
 
 bool Apu::vp_runnable() const {
-    return (reg(kSeCtl) & kSeCtlXcntMode) != 0 && !(reg(kFeCtl) & kFeCtlHalted) && ram_ && reg(kVpVAddr) != 0;
+    // The trapped mode (0xE0) includes the halted bit: off, a pending trap stops the VP. trap_run_ (VP thread only): only
+    // a guest halt does.
+    const uint32_t fe = reg(kFeCtl);
+    const bool stopped = trap_run_ && vp_threaded() ? (fe & kFeCtlModeMask) == kFeCtlHalted : (fe & kFeCtlHalted) != 0;
+    return (reg(kSeCtl) & kSeCtlXcntMode) != 0 && !stopped && ram_ && reg(kVpVAddr) != 0;
 }
 
 bool Apu::stall_pause(uint32_t v, VoiceState& s, uint32_t fmt, uint32_t frac, double step, uint32_t la) {
@@ -676,6 +687,15 @@ bool Apu::vp_frame() {
     return ok;
 }
 
+void Apu::idle_voice_trap(uint32_t v) {
+    store(kFeDecMeth, kMethIdleVoice);
+    store(kFeDecParam, v);
+    store(kFeCtl, (reg(kFeCtl) & ~(kFeCtlModeMask | kFeCtlTrapReasonMask)) | kFeCtlTrapped | kFeCtlTrapRequested);
+    store(kIsts, reg(kIsts) | kIstsFeTrap);
+    update_irq();
+    ++traps_;
+}
+
 bool Apu::vp_frame_lists() {
     static constexpr uint32_t kTops[3] = {kTvl2d, kTvl3d, kTvlMp};
     // Each voice is processed at most once per frame: a cyclic or cross-linked list in guest RAM (a VOICE_ON of a
@@ -690,15 +710,13 @@ bool Apu::vp_frame_lists() {
             const uint32_t next = voice_rd(v, kVoPitchLink) & 0xFFFF;
             if (!(voice_rd(v, kVoState) & kStateActive)) {
                 if (reg(kFeTForce1) & kForceIdleVoice) {
-                    // The driver asked to be told about idle voices: trap the front end with SE2FE_IDLE_VOICE.
-                    store(kFeDecMeth, kMethIdleVoice);
-                    store(kFeDecParam, v);
-                    store(kFeCtl, (reg(kFeCtl) & ~(kFeCtlModeMask | kFeCtlTrapReasonMask)) | kFeCtlTrapped |
-                                      kFeCtlTrapRequested);
-                    store(kIsts, reg(kIsts) | kIstsFeTrap);
-                    update_irq();
-                    ++traps_;
-                    return false;
+                    // The driver asked to be told about idle voices: trap the front end with SE2FE_IDLE_VOICE. Off, the
+                    // frame ends here and the VP stops until the guest clears the trap. NGB_APU_TRAP=run (VP thread): only
+                    // when no trap is pending (the next idle voice is reported once the guest acknowledged this one), and
+                    // the frame plays on.
+                    const bool run_on = trap_run_ && vp_threaded();
+                    if (!run_on || (reg(kFeCtl) & kFeCtlModeMask) != kFeCtlTrapped) idle_voice_trap(v);
+                    if (!run_on) return false;
                 }
             } else {
                 ++list_voices_[li];

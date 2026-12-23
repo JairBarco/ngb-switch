@@ -689,6 +689,8 @@ int run(const BootOptions& opt, BootReport& rep) {
             rt->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
             // ADR 0043: guest-fed streams are held at the guest's write point (NGB_APU_PACE=wall: the rc6 behaviour).
             rt->devices.apu.set_feed_hold(!ab.feed_hold_off);
+            rt->devices.apu.set_trap_run(ab.trap_run);  // NGB_APU_TRAP=run (rc11 lane C; VP thread only)
+            rt->devices.apu.set_guest_stall_ms(ab.stall_ms);  // NGB_APU_STALL_MS (0: ADR 0046 default)
         }
     }
     // Gamepads: controller port p on USB0 root port kPadRootPort[p], behind the controller's own 3-port hub (xemu's default xbox machine wiring: players 1-4
@@ -1123,13 +1125,14 @@ void apu_vp_diag(uint64_t out[4]) {
     out[0] = d.iters; out[1] = d.late_max_ns; out[2] = d.lock_wait_max_ns; out[3] = d.chunk_max_ns;
 }
 
-void apu_feed_counters(uint64_t out[9]) {
-    for (int i = 0; i < 9; ++i) out[i] = 0;
+void apu_feed_counters(uint64_t out[kApuFeedCounters]) {
+    for (int i = 0; i < kApuFeedCounters; ++i) out[i] = 0;
     if (!g) return;
     const dev::Apu::FeedStats& f = g->devices.apu.feed_stats();
     out[0] = f.ssl_flips; out[1] = f.ssl_stale; out[2] = f.ring_voices; out[3] = f.ring_stale;
     out[4] = f.held_frames; out[5] = f.holds; out[6] = f.hold_timeouts;
     out[7] = f.stall_pauses; out[8] = f.stall_frames;
+    out[9] = f.lost_trapped; out[10] = f.lost_halted; out[11] = f.lost_other; out[12] = g->devices.apu.vp_traps();
 }
 
 void apu_pace_wall_now(bool feed_hold, int resume_frames) {
@@ -1137,6 +1140,9 @@ void apu_pace_wall_now(bool feed_hold, int resume_frames) {
     if (resume_frames >= 0) g->devices.apu.set_feed_resume_frames(static_cast<uint32_t>(resume_frames));
     if (!g_apu_wall) g_apu_wall = &apu_steady_ns;
     g->devices.apu.set_feed_hold(feed_hold);
+    const dev::ApuAbFlags ab = dev::ApuAbFlags::from_env();
+    g->devices.apu.set_trap_run(ab.trap_run);
+    g->devices.apu.set_guest_stall_ms(ab.stall_ms);
     g->devices.apu.set_pace_clock(dev::Apu::Clock{nullptr, [](void*) { return g_apu_wall(); }});
     if (start_apu_vp_thread(*g->sched, g->devices.apu)) g->log("[boot] APU voice processor on its own thread (ADR 0046)");
     g->apu_tick.reset(new glue::ServiceTick(*g->sched, 4'000'000, [](void*) { g->devices.apu.frame(); }, nullptr));
