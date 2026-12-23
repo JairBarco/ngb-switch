@@ -22,6 +22,7 @@
 #include "../gfx/nv_renderer.hpp"
 #include "../gfx/pipeline_cache.hpp"
 #include "../gfx/shadow_pcf_budget.hpp"
+#include "gpu_backend.hpp"
 #include "gpu_pass_prof.hpp"
 #include "stage_modules.hpp"
 
@@ -89,7 +90,7 @@ struct VkShared {
 // (no hitch). Sync: compiled on first use on the render thread (tests).
 enum class SpecPipelines { Off, Async, Sync };
 
-class VkNvRenderer final : public gfx::NvRenderer {
+class VkNvRenderer final : public GpuBackend {
 public:
     VkNvRenderer() = default;
     ~VkNvRenderer() override { close(); }
@@ -98,6 +99,7 @@ public:
 
     // Creates its own instance and device through `gipa` (host: the loader's vkGetInstanceProcAddr). Enables
     // VK_KHR_portability_enumeration / VK_KHR_portability_subset when present (MoltenVK).
+    GpuBackendKind kind() const override { return GpuBackendKind::Vulkan; }
     bool open(PFN_vkGetInstanceProcAddr gipa);
     // Uses a device someone else owns (Switch: VkBackend's). The device must stay alive until close().
     bool open_shared(const VkShared& s);
@@ -119,7 +121,7 @@ public:
     void set_spec_pipelines(SpecPipelines m) { spec_mode_ = m; }
     // Production (host harness, console): a draw whose uber pipeline is not built yet is skipped while the worker builds
     // it, so no pipeline is ever created on the render thread. Off (tests): the first draw compiles synchronously.
-    void set_async_uber(bool on) { async_uber_ = on; }
+    void set_async_uber(bool on) override { async_uber_ = on; }
     void set_test_compile_delay_ms(double ms) { test_compile_delay_ms_.store(ms, std::memory_order_relaxed); }   // tests only
     bool async_uber() const { return async_uber_; }
     // rc7: what a draw does when its uber twin is still compiling (async uber only). Skip drops it for a frame or two
@@ -142,7 +144,7 @@ public:
     DrawWait draw_wait() const { return draw_wait_; }
     SpecPipelines spec_pipelines() const { return spec_mode_; }
     // Waits until the worker has built every requested pipeline and makes them available (tests, prewarm).
-    void wait_pipelines();
+    void wait_pipelines() override;
     // Persistent pipeline cache (ADR 0028; RENDERER.md §7): the VkPipelineCache blob (pipelines.bin, L2) and the
     // recipes of the specialised pipelines this title needed (recipes.bin, L3) under `dir`, a directory in the user's
     // local cache (host: NGB_PGRAPH_CACHE_DIR or ~/Library/Caches|$XDG_CACHE_HOME/ngb-switch; Switch: the SD card's
@@ -154,8 +156,8 @@ public:
     // any build that keeps the record format, so they live in <root>/recipes.bin and survive updates, firmware and driver
     // changes (rc9 console: every release's new epoch started from 0 recipes). A recipes.bin left in the epoch directory
     // by an older build is merged once.
-    bool open_pipeline_cache(gfx::FileSystem& fs, const std::string& root);
-    bool save_pipeline_cache();
+    bool open_pipeline_cache(gfx::FileSystem& fs, const std::string& root) override;
+    bool save_pipeline_cache() override;
     // Prewarm hook (ADR 0030 item i): queues every recipe on the worker so the specialised pipelines exist before first
     // use. open_pipeline_cache() calls it; an install-time or first-run prebuild calls it and wait_pipelines().
     // Returns the number queued.
@@ -167,16 +169,16 @@ public:
     void set_prewarm_limits(const gfx::PrewarmLimits& l) { prewarm_.set_limits(l); }
     // Merges a recipes file (recipes.bin format, NGBR) into the prewarm list and the cache's recipe set: how a future
     // install step can ship a recipe list (host: --prewarm-from). A missing or corrupt file adds nothing.
-    std::size_t add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path);
+    std::size_t add_prewarm_recipes(gfx::FileSystem& fs, const std::string& path) override;
     // rc10.1: shipped VkPipelineCache seeds (pipelines.bin format, NGBP), set before open_pipeline_cache: the first one that
     // exists is used when no blob of this driver is on the card. pipeline_seed_status(): "none" (no seed paths), "missing",
     // "skipped-own-cache", "accepted", "rejected-file", "rejected-driver" (its header names another driver) or
     // "rejected-by-driver" (vkCreatePipelineCache refused it); every rejection leaves the cache empty, as without a seed.
-    void set_pipeline_seeds(std::vector<std::string> paths) { seed_paths_ = std::move(paths); }
-    const char* pipeline_seed_status() const { return seed_status_; }
+    void set_pipeline_seeds(std::vector<std::string> paths) override { seed_paths_ = std::move(paths); }
+    const char* pipeline_seed_status() const override { return seed_status_; }
     // rc10.1: MSAA counts the presets use besides the one in force (the game passes 1 and 2): every recipe is also built at
     // those, on the background schedule after the list at the current count is done. Empty: only the current count.
-    void set_prewarm_also_samples(std::vector<int> counts) { also_samples_ = std::move(counts); }
+    void set_prewarm_also_samples(std::vector<int> counts) override { also_samples_ = std::move(counts); }
     void prewarm_tick();   // one frame of the schedule
     std::size_t prewarm_pending() const { return prewarm_.pending(); }
     // rc10 first-launch prewarm phase (the visible "Preparing shaders N/M" screen, before the guest draws). Every recipe
@@ -184,16 +186,7 @@ public:
     // (helper_start runs first on each: core and priority, never the guest's core). Recipes prewarmed in an earlier launch
     // stay on the background schedule. Call on the thread that owns the renderer, before the guest draws. Returns the
     // recipes in the phase (0: nothing to show).
-    struct PrewarmPhase {
-        bool active = false, finished = false, skipped = false;
-        std::uint64_t recipes = 0;           // recipes in the phase
-        std::uint64_t recipes_resumed = 0;   // recipes already prewarmed in an earlier launch (not in the phase)
-        std::uint64_t total = 0, done = 0;   // pipeline builds (specialised pipelines and their uber twins)
-        unsigned threads = 0;                // compile threads (the worker plus helpers)
-        double elapsed_ms = 0, eta_ms = 0;   // wall clock so far; estimate for the rest
-        double build_ms = 0;                 // summed compile time of the finished builds (per build: build_ms / done)
-        std::uint64_t ondemand_at_end = 0;   // on-demand compiles when the phase ended (the diag shows those after it)
-    };
+    using PrewarmPhase = GpuPrewarmPhase;
     // Until 4 builds have finished the ETA assumes this per build and thread; then it is the measured wall time per
     // finished build (mean including the slow tail). Console logs: rc6 (fresh install) about 200 ms per build (115.7 s for
     // 377 specialised pipelines and 201 uber twins); rc9 about 6 ms (3,373 ms for 554 builds, max 893 ms).
@@ -201,60 +194,16 @@ public:
     // Fewer fresh recipes than this: no screen, the background schedule builds them in a frame or two.
     static constexpr std::size_t kPrewarmPhaseMin = 8;
     void set_prewarm_phase_min(std::size_t n) { phase_min_ = n; }   // tests
-    std::size_t begin_prewarm_phase(unsigned helpers, void (*helper_start)() = nullptr);
-    PrewarmPhase prewarm_phase();   // poll (same thread): drains finished builds, records them, saves now and then
+    std::size_t begin_prewarm_phase(unsigned helpers, void (*helper_start)()) override;
+    std::size_t begin_prewarm_phase(unsigned helpers) { return begin_prewarm_phase(helpers, nullptr); }
+    PrewarmPhase prewarm_phase() override;   // poll (same thread): drains finished builds, records them, saves now and then
     // Ends the phase (finished or skipped): the helpers stop after the build in flight, what is left stays on the worker
     // (built while the game runs, as without the phase), and the cache is saved.
-    void end_prewarm_phase(bool skipped);
-    struct PipelineStats {
-        std::uint64_t spec_requested = 0, spec_built = 0, spec_failed = 0, prewarmed = 0;
-        std::uint64_t ondemand_compiles = 0;   // specialised pipelines a draw had to request (what prewarm drives down)
-        std::uint64_t recipes_skipped = 0;     // recipes dropped as corrupt or over the cap
-        std::uint64_t prewarm_released = 0;    // recipes handed to the worker so far
-        std::uint64_t prewarm_max_batch = 0;   // the largest batch released in one frame
-        std::uint64_t fallback_frames = 0;     // presented frames with at least one draw on the uber fallback
-        double prewarm_ms = 0;                 // worker compile time spent on prewarm
-        bool prewarm_timed_out = false;
-        std::uint64_t prewarm_requeues = 0;
-        bool cache_seeded = false;
-        // 1 while every known recipe has been handed to the worker at the other preset counts too (Stable 30 MSAA step)
-        std::uint64_t prewarm_other_ready = 0;
-        std::uint64_t recipes_known = 0;       // recipes in the list now (loaded, shipped and first drawn in this session)
-        std::uint64_t prewarm_other_samples = 0;   // recipes queued at the presets' other MSAA counts (rc10.1)             // the blob came from a shipped seed (rc10.1)    // MSAA changes that queued every recipe again (rc10.1)
-        const char* recipes_status = "none";   // recipes.bin: missing / ok / corrupt ...
-        std::uint64_t spec_draws = 0, uber_draws = 0;   // draws on a specialised / the uber combiner pipeline
-        std::uint64_t cache_hits = 0, cache_misses = 0;  // pipeline-cache hits per creation feedback (when available)
-        double spec_compile_ms = 0, spec_compile_max_ms = 0;   // worker time per specialised pipeline
-        std::uint64_t cache_loaded_bytes = 0, cache_saved_bytes = 0, recipes_loaded = 0;
-        // Compile cost seen from the render thread (docs/perf/HITCHES.md): what a frame could have waited on.
-        std::uint64_t uber_built = 0;          // uber pipelines built on the worker
-        double uber_compile_ms = 0;            // worker time for them
-        // Bump-env draws (pgraph_bump.glsl): twins queued by the prewarm, and draws that went through the ordinary
-        // pipelines (no offset) while their twin was compiling.
-        std::uint64_t bump_prewarmed = 0, bump_fallback_draws = 0;
-        std::uint64_t skipped_draws = 0;       // draws dropped because their uber pipeline was still compiling
-        std::uint64_t draw_waits = 0;          // draws that waited for their uber twin instead (DrawWait)
-        double draw_wait_ms = 0, draw_wait_max_ms = 0;
-        std::uint64_t draw_wait_timeouts = 0;  // waits that hit kDrawWaitCapMs (the draw was then skipped)
-        std::uint64_t draw_wait_frame_caps = 0;   // frames whose waits used up kDrawWaitFrameCapMs (rc9)
-        std::uint64_t urgent_built = 0;           // rc11 P1: twins the urgent compile thread built
-        // rc11: speculative twins (prewarm / early queue) a draw asked for and that were moved to the front of the
-        // demand queue; twins built on demand and their latency from the draw's request to the pipeline (ms).
-        std::uint64_t uber_promoted = 0, demand_twins = 0;
-        std::uint64_t spec_promoted = 0;   // prewarm-queued specialised pipelines a draw started using: built ahead of the rest
-        double demand_ms = 0, demand_max_ms = 0;
-        std::uint64_t twins_early = 0;            // rc11: recipes whose uber twin was queued at load (request_twins)
-        double urgent_ms = 0;
-        double draw_wait_frame_max_ms = 0;        // longest total wait in one frame (rc9)
-        std::uint64_t prewarm_left = 0;        // recipes not handed to the worker yet (published per frame)
-        std::uint64_t sync_compiles = 0;       // pipelines built ON the render thread (tests, Off/Sync modes, failed twins)
-        double sync_compile_ms = 0, sync_compile_max_ms = 0;
-        std::uint64_t saves = 0;               // cache writes completed (periodic and at close)
-        bool feedback = false;
-    };
-    PipelineStats pipeline_stats() const;
+    void end_prewarm_phase(bool skipped) override;
+    using PipelineStats = GpuPipelineStats;
+    PipelineStats pipeline_stats() const override;
     // A copy refreshed once per presented frame under a lock: safe to read from another thread (diagnostics).
-    PipelineStats pipeline_stats_published() const;
+    PipelineStats pipeline_stats_published() const override;
     void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
     // Vertex programs on the GPU (ADR 0028 amendment 4, GFX-12): the VP uber vertex shader (shaders/pgraph_vp.vert)
     // interprets the transform program per vertex over the same raw attributes. Off by default until the gates pass;
@@ -292,6 +241,8 @@ public:
     // image-to-buffer copy, no CPU pixel copy). `avoid` is an image a consumer still holds (never reused). False if the
     // surface was never drawn.
     bool snapshot(const gfx::NvSurface& s, GpuFrame* out, VkImage avoid = VK_NULL_HANDLE);
+    // GpuBackend: snapshot() with the handles as integers (the presenter of the same backend reads them back).
+    bool snapshot_frame(const gfx::NvSurface& s, GpuFrameHandle* out, std::uint64_t avoid) override;
     // Test/debug: reads a snapshot back to the CPU.
     bool read_snapshot(const GpuFrame& f, gfx::Image* out);
     static constexpr int kPresentImages = 3;
@@ -305,8 +256,8 @@ public:
     // Tests: the next submit fails with `r` as if the driver had returned it.
     void inject_fault(VkResult r) { inject_ = r; }
 
-    const std::string& error() const { return err_; }
-    const std::string& device_name() const { return dev_name_; }
+    const std::string& error() const override { return err_; }
+    const std::string& device_name() const override { return dev_name_; }
     std::uint64_t submits() const { return submits_; }
     std::uint64_t pipelines() const { return pipes_.size(); }
     std::uint64_t textures() const { return textures_.size(); }
@@ -319,67 +270,23 @@ public:
     std::uint64_t shadow_samples() const { return shadow_samples_; }   // Shadow stages served by a zeta image
     // GPU-side work counters (item 5 triage): render passes begun, image barriers, vertex bytes uploaded, submits
     // forced by a full ring.
-    struct WorkCounters {
-        std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
-        std::uint64_t full_clears = 0;   // whole-surface colour clears done as vkCmdClearAttachments (rc8)
-        // Ping-pong present (rc9): flips presented by swapping the target with a present image instead of copying it;
-        // targets whose owed pixels were copied back (fills) or overwritten whole first (fills skipped).
-        std::uint64_t present_swaps = 0, present_copies = 0, present_fills = 0, present_fills_skipped = 0;
-        std::uint64_t ff_draws = 0, ff_state_writes = 0;   // GPU fixed-function draws; FF state blocks written
-        std::uint64_t vp_draws = 0, vp_prog_writes = 0, vp_state_writes = 0;   // GPU vertex-program draws; blocks written
-        double pipeline_ms = 0, pipeline_max_ms = 0, fence_wait_max_ms = 0;   // pipeline creation; longest fence wait
-        // GPU time of the completed submits (timestamp queries at the start and end of each command buffer; local
-        // measurement, ADR 0028). gpu_timed is false when the device has no graphics timestamps.
-        double gpu_ms = 0;
-        std::uint64_t gpu_submits = 0;
-        bool gpu_timed = false;
-        std::uint64_t ring_grows = 0, targets_evicted = 0, target_peak_bytes = 0;
-        // Texture cache (MEM-7): peak bytes, evictions, textures uploaded as BC1-3, uploads; device memory of every allocation
-        // the renderer made (rings, targets, textures) and its peak; staging rings shrunk back after a burst.
-        std::uint64_t tex_peak_bytes = 0, textures_evicted = 0, tex_bc = 0, tex_uploads = 0, tex_hits = 0, tex_reuploads = 0;   // reuploads: a texture uploaded again after an eviction
-        std::uint64_t tex_evicted_dead = 0;   // evictions of entries whose decoded texture Kelvin had already replaced
-        // Movie frames (rc11): frames uploaded into a stream's ring, draws that found the frame already there, ring
-        // images created (a slot still read by the GPU is never written; ring of 3, 4 with three command contexts).
-        std::uint64_t movie_uploads = 0, movie_hits = 0, movie_images = 0;
-        // Movie upscaling (v14): movie frames upscaled with FSR1 (EASU + RCAS), draws that found the upscaled frame.
-        std::uint64_t movie_fsr = 0, movie_fsr_hits = 0;
-        std::uint64_t device_peak_bytes = 0, staging_shrinks = 0;
-        // rc11 P3 texture uploads: bytes copied through staging and the time it took (memcpy and copy commands),
-        // submits forced by a full staging ring, uploads deferred by the budget, frames whose draw-sampled uploads alone
-        // were over it.
-        std::uint64_t upload_bytes = 0, ns_upload = 0, staging_flushes = 0, uploads_deferred = 0, upload_over_frames = 0;
-        // rc11b shadow PCF budget (NGB_PGRAPH_SHADOW_PCF_BUDGET, off by default): frames drawn with one shadow compare
-        // instead of the 2x2 PCF because the frame before had more shadow-map draws than the budget.
-        std::uint64_t shadow_pcf_shed_frames = 0;
-        // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
-        // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
-        // fence waits in flush(); the flip's snapshot. Submits counted alongside.
-        std::uint64_t ns_draw = 0, ns_tex = 0, ns_pipe = 0, ns_desc = 0, ns_fence = 0, ns_snap = 0, submits = 0;
-        // rc11 P5: state commands recorded by draws (pipeline binds, descriptor-set binds, push constants, dynamic state
-        // calls) and those the bound-state shadows skipped; draws whose descriptor set and samplers came from the
-        // previous draw's (no set or sampler lookup).
-        std::uint64_t bind_pipe = 0, bind_set = 0, bind_push = 0, bind_dyn = 0, bind_skipped = 0, desc_fast = 0, smp_fast = 0;
-        // rc10.1 scene-change stalls: full GPU drains (wait_idle) and their time, render targets / depth buffers created
-        // (new scene surfaces, or re-created after a resolution change). Counters only.
-        std::uint64_t idle_waits = 0, ns_idle = 0, targets_created = 0;
-        std::uint64_t targets_parked = 0, targets_reused = 0;   // rc11: size changes parked / taken back without a drain
-    };
+    using WorkCounters = GpuWorkCounters;
     // Memory (console budget, amendment 10): host-visible ring bytes of both submit contexts, and the bytes of render
     // targets, multisampled targets and zeta buffers.
-    std::uint64_t ring_bytes() const;
-    std::uint64_t target_bytes() const;
+    std::uint64_t ring_bytes() const override;
+    std::uint64_t target_bytes() const override;
     // Render-target budget: at a flip, targets unused for two frames are evicted, least recently used first, while
     // the total is over the budget (and any target unused for 1800 frames). Default 192 MiB.
-    void set_target_budget(std::uint64_t bytes) { target_budget_ = bytes; }
+    void set_target_budget(std::uint64_t bytes) override { target_budget_ = bytes; }
     // Texture cache (MEM-7, the knob for the memory plan): device bytes of cached textures are kept under the budget.
     // Textures not used in this or the previous frame are evicted least recently used first, when a new texture would
     // go over the budget and at each flip (any unused for 1800 frames goes regardless); a texture sampled again is
     // uploaded again. Only a frame whose own textures exceed the budget can go over it (soft for that frame). Evicted
     // images a submitted batch may still read are destroyed once its fence has signalled, without waiting.
     // Default 256 MiB (MEMORY_BUDGET.md application cap).
-    void set_texture_budget(std::uint64_t bytes) { tex_budget_ = bytes; }
-    std::uint64_t texture_budget() const { return tex_budget_; }
-    std::uint64_t texture_bytes() const { return tex_bytes_; }
+    void set_texture_budget(std::uint64_t bytes) override { tex_budget_ = bytes; }
+    std::uint64_t texture_budget() const override { return tex_budget_; }
+    std::uint64_t texture_bytes() const override { return tex_bytes_; }
     std::uint64_t movie_bytes() const { return movie_bytes_; }
     // Why movie upscaling is off for good (its Vulkan objects failed), empty while it works.
     const std::string& movie_fsr_error() const { return mfsr_error_; }
@@ -415,21 +322,21 @@ public:
     // sets it at open, for A/B runs on the host and the console).
     void set_bc_allowed(bool on) { bc_allowed_ = on; }
     // Why DXT is (or is not) sampled as BC1-3: "bc=1" or "bc=0 reason=..." (set by open/open_shared).
-    const std::string& bc_status() const { return bc_status_; }
-    const WorkCounters& work() const { return work_; }
+    const std::string& bc_status() const override { return bc_status_; }
+    const WorkCounters& work() const override { return work_; }
     // Per-pass GPU time (NGB_PGRAPH_GPU_PASSES=1 at open; gpu_pass_prof.hpp): off unless asked for, and only with
     // graphics timestamps. The commands recorded are the same; only timestamp writes are added between passes.
-    bool gpu_pass_profiling() const { return pass_q_ != 0; }
+    bool gpu_pass_profiling() const override { return pass_q_ != 0; }
     // rc8: whole-surface colour clears as vkCmdClearAttachments (default on; NGB_PGRAPH_CLEAR_FULL=0 draws the quad).
     void set_clear_full(bool on) { clear_full_ = on; }
     const GpuPassStats& gpu_pass_stats() const { return pass_stats_; }
     void reset_gpu_pass_stats() { pass_stats_ = GpuPassStats(); }
     // rc11 R1: the per-class GPU_PASSES table (same segments; the owner drives end_flip / close_scene on the thread
     // that records, which is the one collecting the timestamps) and the device's timestamp support for its header.
-    GpuPassTable& gpu_pass_table() { return pass_table_; }
-    const std::string& gpu_timestamp_status() const { return ts_status_; }
+    GpuPassTable& gpu_pass_table() override { return pass_table_; }
+    const std::string& gpu_timestamp_status() const override { return ts_status_; }
     // rc11 R3: pipelines built and the distinct vertex / fragment stages among them (thread safe).
-    StageModuleCounts stage_module_counts() const { return stage_modules_.counts(); }
+    StageModuleCounts stage_module_counts() const override { return stage_modules_.counts(); }
 
 private:
     struct Buffer {
