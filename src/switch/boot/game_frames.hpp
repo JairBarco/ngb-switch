@@ -26,6 +26,7 @@ struct NvSurface;
 namespace ngb::pgraph {
 class PgraphTap;
 struct VkShared;
+class GpuBackend;
 }  // namespace ngb::pgraph
 
 namespace ngb::boot {
@@ -181,6 +182,7 @@ public:
         // GFX-12 (ADR 0028 amendment 4): transform-program draws on the GPU, vertices the CPU interpreter ran, and the
         // renderer's GPU time (timestamp queries; 0 when the device has none).
         std::uint64_t vp_gpu_draws = 0, vp_cpu_vertices = 0, gpu_us = 0;
+        std::uint64_t movie_frames = 0;   // rc12: movie frames decoded so far (gfx::KelvinStats::movie_frames), for gfx::MovieCap
         // rc11 stall attribution: full GPU drains (count, ns), render targets created, and the guest's waits on a full
         // or two-flips-ahead render split queue (us).
         std::uint64_t idle_waits = 0, idle_ns = 0, targets_created = 0, parse_stall_us = 0;
@@ -220,6 +222,7 @@ public:
     pgraph::PgraphTap* tap();   // tests: feed synthetic methods
 
 private:
+    void attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Options& o);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

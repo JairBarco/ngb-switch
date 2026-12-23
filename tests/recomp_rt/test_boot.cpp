@@ -288,3 +288,22 @@ TEST(z_entry_gaps_is_a_diagnostic_off_by_default) {
     CHECK(!after.log_on && !after.log_line && !after.summary);
     CHECK(off.result == on.result && off.result == odd.result);
 }
+
+TEST(device_hold_default_and_kill_switch) {
+    // RC12: 5 ms by default; -1 or off is the old behaviour (no cap); 0..1000 ms as given; anything else warns and keeps
+    // the default.
+    std::string why;
+    CHECK(boot::kDeviceHoldDefaultMs == 5);
+    CHECK(boot::device_hold_ns_from_env(nullptr, &why) == 5'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("", &why) == 5'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("-1", &why) == -1 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("off", &why) == -1 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("0", &why) == 0 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("2", &why) == 2'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("1000", &why) == 1'000'000'000 && why.empty());
+    CHECK(boot::device_hold_ns_from_env("1001", &why) == 5'000'000 && !why.empty());
+    why.clear();
+    CHECK(boot::device_hold_ns_from_env("-2", &why) == 5'000'000 && !why.empty());
+    why.clear();
+    CHECK(boot::device_hold_ns_from_env("5ms", &why) == 5'000'000 && !why.empty());
+}
