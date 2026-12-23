@@ -136,6 +136,27 @@ bool LibnxClockBackend::hardware(platform::ClockHardware* h) {
     return true;
 }
 
+// rc11b: sys-clk (github.com/retronx-team/sys-clk) re-sets its own clock targets on every poll and caps the GPU at 614.4 MHz in
+// handheld on battery on Mariko. Found through Atmosphere's sm extension HasService (command 65100, the same call libstratosphere's
+// smAtmosphereHasService makes: tipc from 12.0.0) so that a missing service is never waited for; then its IPC API version
+// (sys-clk command 0, GetApiVersion). Read-only: nothing is changed in sys-clk.
+bool LibnxClockBackend::ext_manager(platform::ExtClockManager* m) {
+    const SmServiceName name = smEncodeName("sys:clk");
+    u8 has = 0;
+    const Result rc = hosversionAtLeast(12, 0, 0) ? tipcDispatchInOut(smGetServiceSessionTipc(), 65100, name, has)
+                                                  : serviceDispatchInOut(smGetServiceSession(), 65100, name, has);
+    if (R_FAILED(rc) || !(has & 1)) return false;   // not Atmosphere (command unknown) or no sys-clk running
+    m->name = "sys-clk";
+    m->api = -1;
+    Service srv;
+    if (R_SUCCEEDED(smGetService(&srv, "sys:clk"))) {
+        u32 ver = 0;
+        if (R_SUCCEEDED(serviceDispatchOut(&srv, 0, ver))) m->api = static_cast<int>(ver);
+        serviceClose(&srv);
+    }
+    return true;
+}
+
 bool LibnxClockBackend::read_sensors(platform::ClockSensors* s) {
     if (!s) return false;
     bool any = false;

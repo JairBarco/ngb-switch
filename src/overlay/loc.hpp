@@ -78,6 +78,7 @@ namespace ngb::overlay {
     X(NoticeOcSafeMode, "Overclock: last session ended unexpectedly, remembered profile cleared", "Overclock: la sesión anterior terminó mal, perfil recordado borrado") \
     X(StatusOcApplied, "Overclock {0} applied", "Overclock {0} aplicado") \
     X(StatusOcOff, "Overclock off: stock clocks", "Overclock apagado: reloj de fábrica") \
+    X(NoticeOcExtCap, "sys-clk caps the GPU at {0} MHz: use the official charger or change sys-clk settings", "sys-clk limita la GPU a {0} MHz: usa el cargador oficial o cambia los ajustes de sys-clk") \
     X(StatusOcFailed, "Overclock failed: {0}", "Overclock falló: {0}") \
     X(StatusOcReleased, "Overclock off: stock clocks restored", "Overclock apagado: reloj de fábrica restaurado") \
     X(InfoAudioOut, "Audio output", "Salida de audio") \
