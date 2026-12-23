@@ -1115,6 +1115,29 @@ TEST(experiments_page_without_hooks_is_read_only) {
     CHECK(m.experiment_value(0).empty());
 }
 
+TEST(capture_frame_row_arms_or_says_why) {
+    Menu m = make();
+    m.hooks.experiment = [](const std::string&, const std::string&, bool, std::string*) { return true; };
+    m.hooks.export_logs = [](std::string* r) { *r = "x"; return true; };
+    m.set_page(Page::Experiments);
+    CHECK(find_item(m.items(), Field::ActCaptureFrame) == nullptr);   // no capture hook: no row
+    int armed = 0;
+    m.hooks.capture_frame = [&](std::string* r) {
+        if (armed++) { *r = "a capture is pending"; return false; }
+        *r = "sdmc:/switch/ngb-switch/capture/frame-20261223-120000.ngbcap.zst";
+        return true;
+    };
+    auto it = m.items();
+    CHECK(it.size() >= 2 && it[it.size() - 2].field == Field::ActCaptureFrame && it.back().field == Field::ActExportLogs);
+    CHECK(it[it.size() - 2].label == "Capture next frame (developer, stays on SD)");
+    m.set_focus(static_cast<int>(it.size()) - 2);
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Close the menu: the next frame goes to sdmc:/switch/ngb-switch/capture/frame-20261223-120000.ngbcap.zst");
+    m.handle(Nav::Accept);
+    CHECK(m.status() == "Capture not started: a capture is pending");
+    CHECK(armed == 2);
+}
+
 TEST(export_logs_shows_the_path_or_the_reason) {
     Menu m = make();
     bool ok = false;

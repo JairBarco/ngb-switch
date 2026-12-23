@@ -24,6 +24,7 @@
 // Without a display (no backend opens) it falls back to the console report.
 #include <switch.h>
 #include <sys/stat.h>
+#include <cerrno>
 
 #include <atomic>
 #include <functional>
@@ -1267,6 +1268,26 @@ int main(int argc, char** argv) {
             diag_note(ok ? "LOGS_EXPORTED path=" + path : "LOGS_EXPORT_FAIL reason=" + err);
             return ok;
         };
+        // Lab "Capture next frame" (RENDERER.md 16.4): the frame after the menu closes goes to
+        // <root>/capture/frame-<stamp>.ngbcap.zst. The file holds game data (guest RAM): it stays on the SD card.
+        session.menu().hooks.capture_frame = [&](std::string* r) {
+            const std::string dir = root + "/capture";
+            if (::mkdir(dir.c_str(), 0777) != 0 && errno != EEXIST) {
+                *r = "cannot create " + dir;
+                return false;
+            }
+            char stamp[32];
+            const std::time_t t = std::time(nullptr);
+            std::tm tmv{};
+            if (localtime_r(&t, &tmv)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+            else std::snprintf(stamp, sizeof stamp, "%llu", static_cast<unsigned long long>(t));
+            const std::string path = dir + "/frame-" + stamp + ".ngbcap.zst";
+            const bool ok = frames.arm_capture(path, std::string("ngb-switch ") + version + " " + stamp + " renderer=" +
+                                                         boot::GameFrames::kind_name(frames.kind()));
+            *r = ok ? path : "a capture is pending or the renderer is not running";
+            diag_note(ok ? "CAPTURE_ARMED path=" + path : "CAPTURE_FAIL reason=" + *r);
+            return ok;
+        };
     }
     // OC-2: apply / re-assert / failure lines with stock, target and effective (read-back) MHz.
     session.on_overclock_event = [&](const std::string& l) { milestone("OC_EVENT", l); diag_note(l); };
@@ -1712,6 +1733,14 @@ int main(int argc, char** argv) {
         {
             char pl[384] = {};
             if (ngb_boot_pusher_summary(pl, sizeof pl)) diag_note(std::string("PUSHER ") + pl);
+            {   // Lab "Capture next frame": the result of each finished capture, once ("path=... bytes=..." or "fail=...")
+                static std::uint64_t captures_seen = 0;
+                const std::uint64_t n = frames.captures_finished();
+                if (n != captures_seen) {
+                    captures_seen = n;
+                    diag_note("CAPTURE " + frames.capture_result());
+                }
+            }
         }
         diag_note(frames.split_line());   // rc8 render split: queue depth, stalls per stage, flip lag
         {

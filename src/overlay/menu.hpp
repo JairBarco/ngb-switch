@@ -52,7 +52,7 @@ enum class Field : int {
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, MovieUpscaling, Stable30, LowerDetail,
     // view-only / actions / info
     // Experiments page: one row per entry of experiments() (kMaxExperiments slots), the intro and restart notes, Export logs
-    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, ExpIntro, ExpRestart, ActExportLogs,
+    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, ExpIntro, ExpRestart, ActCaptureFrame, ActExportLogs,
     EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
     Count
 };
@@ -104,6 +104,10 @@ struct Hooks {
     // "Export logs": bundle the logs into one file; fill *path_or_err with the path written (true) or the reason (false).
     // Absent: the entry is not shown.
     std::function<bool(std::string* path_or_err)> export_logs;
+    // "Capture next frame" (developer diagnostic, src/pgraph/frame_capture.hpp): arm a capture of the frame after the
+    // menu closes; fill *path_or_err with the file it will write (true) or the reason (false). The file holds game data
+    // and stays on the SD card. Absent: the entry is not shown.
+    std::function<bool(std::string* path_or_err)> capture_frame;
 };
 
 struct Snapshot {

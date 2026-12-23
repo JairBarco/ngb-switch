@@ -40,6 +40,7 @@ Meta meta_of(Field f) {
         case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11:
             return {ItemKind::Choice, 0, 0, 1};   // the choices come from experiments()
         case Field::ActExportLogs: return {ItemKind::Action, 0, 0, 1};
+        case Field::ActCaptureFrame: return {ItemKind::Action, 0, 0, 1};
         case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
         case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
         case Field::MasterVolume: return {ItemKind::Number, 0, 100, 5};                               // schema 0-100
@@ -113,6 +114,7 @@ Str label_of(Field f) {
         case Field::ActOverwrite: return Str::OverwriteNewer;
         case Field::ActExit: return Str::ExitHomebrew;
         case Field::ActExportLogs: return Str::ActExportLogs;
+        case Field::ActCaptureFrame: return Str::ActCaptureFrame;
         default: return Str::Title;
     }
 }
@@ -575,6 +577,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
             for (int i = 0; i < static_cast<int>(experiments().size()) && i < kMaxExperiments; ++i)
                 v.push_back(static_cast<Field>(static_cast<int>(Field::Exp0) + i));
             if (experiments_restart_count() > 0) v.push_back(Field::ExpRestart);
+            if (hooks.capture_frame) v.push_back(Field::ActCaptureFrame);
             if (hooks.export_logs) v.push_back(Field::ActExportLogs);
             return v;
         }
@@ -951,6 +954,17 @@ void Menu::do_action(Field f) {
             }
             commit(before);
             say(Str::StatusReset);
+            break;
+        }
+        case Field::ActCaptureFrame: {
+            if (!hooks.capture_frame) break;
+            std::string r;
+            if (hooks.capture_frame(&r)) {
+                say(Str::StatusCaptureArmed, r);
+                status_left_ms_ = 8000;
+            } else {
+                say(Str::StatusCaptureFailed, r);
+            }
             break;
         }
         case Field::ActExportLogs: {

@@ -163,6 +163,13 @@ public:
     };
     PipeCounters pipe_counters() const;
     std::string summary() const;      // one line of counters for the milestone log (no guest data)
+    // Frame capture (Settings > Lab "Capture next frame", src/pgraph/frame_capture.hpp): the frame after the next
+    // flip goes to `path` (.ngbcap, or .ngbcap.zst). false: not started or a capture is pending. The file holds game
+    // data and stays on the SD card. capture_result(): the last finished capture's line ("path=... bytes=..." or
+    // "fail=..."), with captures_finished() counting them.
+    bool arm_capture(const std::string& path, const std::string& meta);
+    std::string capture_result() const;
+    std::uint64_t captures_finished() const;
     // ADR 0041: cumulative render-thread phase times and counts (Vulkan renderer; valid false otherwise). The diag log
     // prints per-flip deltas per block (platform::format_render_phases).
     struct RenderPhases {

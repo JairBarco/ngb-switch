@@ -8,6 +8,8 @@
 #include "../gfx/test_util.hpp"
 
 #include "../../src/devices/nv2a.hpp"
+#include "../../src/gfx/image.hpp"
+#include "../../src/gfx/nv_capture.hpp"
 #include "../../src/pgraph/pgraph_tap.hpp"
 #include "../../src/switch/boot/game_frames.hpp"
 
@@ -47,6 +49,55 @@ TEST(cpu_frames_match_the_reference) {
     CHECK(gf.summary().find("renderer=cpu present=readback flips=1 taken=1") != std::string::npos);
     gf.stop();
     gf.stop();
+}
+
+// Lab "Capture next frame" (src/pgraph/frame_capture.hpp): armed, the frame after the next flip is written with the
+// Kelvin state at its start, its methods, RAMIN and guest RAM; it replays to the image the stream draws. Synthetic
+// stream and RAM only.
+TEST(capture_next_frame_writes_a_replayable_file) {
+    std::vector<std::uint8_t> ram(1u << 20);
+    for (std::size_t i = 0; i < ram.size(); ++i) ram[i] = static_cast<std::uint8_t>(i * 7);
+    ngb::dev::Nv2a nv;
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    CHECK(!gf.arm_capture("unused.ngbcap", ""));   // not started
+    CHECK(gf.start_cpu(o));
+    gf.tap()->attach(nv);
+    nv.set_ram(ngb::dev::RamView{&ram, [](void* u, std::uint32_t phys, std::uint32_t len) -> std::uint8_t* {
+                   auto* v = static_cast<std::vector<std::uint8_t>*>(u);
+                   return phys + static_cast<std::uint64_t>(len) <= v->size() ? v->data() + phys : nullptr;
+               }},
+               static_cast<std::uint32_t>(ram.size()));
+    const std::string path = "capture-test.ngbcap";   // the test directory; removed below
+    CHECK(gf.arm_capture(path, "test"));
+    CHECK(!gf.arm_capture(path, "test"));   // one pending capture at a time
+    feed(gf, ngbt_nv::scene_clear());       // its flip starts the capture
+    CHECK_EQ(gf.captures_finished(), 0u);
+    feed(gf, ngbt_nv::scene_triangle());    // the captured frame
+    CHECK_EQ(gf.captures_finished(), 1u);
+    CHECK(gf.capture_result().find("path=" + path) == 0);
+    feed(gf, ngbt_nv::scene_clear());       // idle again: nothing more is written
+    CHECK_EQ(gf.captures_finished(), 1u);
+    gf.stop();
+    std::vector<std::uint8_t> bytes;
+    CHECK(ngb::gfx::read_file_bytes(path, &bytes));
+    ngb::gfx::NvCapture c;
+    std::string err;
+    CHECK(ngb::gfx::nv_capture_read(bytes.data(), bytes.size(), &c, &err));
+    std::remove(path.c_str());
+    CHECK(c.meta == "test");
+    CHECK(c.ram == ram);
+    CHECK_EQ(c.ramin.size(), 0x100000u);
+    ngbt_nv::Stream tri = ngbt_nv::scene_triangle();
+    CHECK_EQ(c.methods.size(), tri.m.size());
+    ngb::gfx::NvCpuRenderer r1, r2;
+    ngb::gfx::Image want, got;
+    CHECK(ngbt_nv::run(tri, r1, &want));
+    CHECK_EQ(ngb::gfx::nv_capture_replay(c, r2, 1, ngb::gfx::Kelvin::ShadowPolicy::Legacy,
+                                         [&](const ngb::gfx::NvSurface& s) { r2.read(s, &got); }),
+             1u);
+    CHECK(got.w == want.w && got.rgba == want.rgba);
 }
 
 TEST(split_frames_match_the_reference) {

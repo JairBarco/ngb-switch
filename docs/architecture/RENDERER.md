@@ -622,8 +622,20 @@ console-only image bug (rc11: a stretched sliver on Ryu on level 2) cannot be re
     the window clips, the attribute current values, the transform program and constants, and the cursors.
   - The frame's methods, up to its flip.
   - RAMIN (the DMA objects) and guest RAM, read at the flip.
-- Replay: `ngb-scene-tool replay --capture F.ngbcap --out DIR [--passes 2]` replays on the CPU reference. A fresh
-  Kelvin takes the preamble, then the methods, and writes one PNG per flip.
+- Taking one:
+  - Console: Settings > Lab > "Capture next frame". The frame after the menu closes is written to
+    `sdmc:/switch/ngb-switch/capture/frame-<stamp>.ngbcap.zst`. The game hitches once while the guest RAM streams
+    through zstd, and the diag gets `CAPTURE_ARMED` and then `CAPTURE path=... bytes=...` (or `fail=`).
+  - Harness: `NGB_PGRAPH_CAPTURE_FLIP=n` (and `NGB_PGRAPH_CAPTURE_OUT=path`, default `frame.ngbcap`) captures frame
+    n + 1, plus the GPU image of its surface as `<path>.ref.png`.
+  - Off until asked: while idle the render thread pays one relaxed load per batch.
+- Replay:
+  - `zstd -d` turns a `.ngbcap.zst` into a `.ngbcap`.
+  - `ngb-scene-tool replay --capture F.ngbcap --out DIR [--passes 2]` replays on the CPU reference, and
+    `ngb-vk-replay` (`make -C src/pgraph vk-replay`) on Vulkan with the harness's quality knobs. A fresh Kelvin takes
+    the preamble, then the methods, and writes one PNG per flip.
+  - `tools/tests/capture_roundtrip.sh` (local) captures a harness frame, replays it on Vulkan and requires the same
+    PNG.
 - Limit: render targets drawn in an earlier frame live on the GPU, not in guest RAM, so a replay samples the guest's
   bytes for them. `--passes 2` replays the frame twice, so effects that read the previous frame see this frame's
   targets instead.

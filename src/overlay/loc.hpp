@@ -202,12 +202,15 @@ namespace ngb::overlay {
     X(ExpSrc, "Audio resampler", "Remuestreo de audio") \
     X(ExpPaceGrace, "Pacing grace (ms)", "Margen de ritmo (ms)") \
     X(ExpPusherPark, "Pusher spin-then-park", "Pusher: espera adaptativa") \
+    X(ActCaptureFrame, "Capture next frame (developer, stays on SD)", "Capturar el siguiente fotograma (desarrollo, queda en la SD)") \
     X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \
     X(StatusExpLive, "Applied now, saved to ngb-env.txt", "Aplicado ya, guardado en ngb-env.txt") \
     X(StatusExpLater, "Saved to ngb-env.txt: restart needed", "Guardado en ngb-env.txt: hay que reiniciar") \
     X(StatusExpFailed, "Could not write ngb-env.txt: {0}", "No se pudo escribir ngb-env.txt: {0}") \
     X(StatusExported, "Logs saved: {0}", "Registros guardados: {0}") \
-    X(StatusExportFailed, "Export failed: {0}", "Error al exportar: {0}")
+    X(StatusExportFailed, "Export failed: {0}", "Error al exportar: {0}") \
+    X(StatusCaptureArmed, "Close the menu: the next frame goes to {0}", "Cierra el menú: el siguiente fotograma va a {0}") \
+    X(StatusCaptureFailed, "Capture not started: {0}", "Captura no iniciada: {0}")
 
 enum class Str : int {
 #define X(id, en, es) id,

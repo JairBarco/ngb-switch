@@ -393,6 +393,14 @@ public:
     // Guest RAM behind the DMA object at RAMIN offset `inst`: host pointer to [offset, offset + len) or nullptr when
     // the object, the range (past its limit) or the RAM view is missing. For engine consumers (PGRAPH sinks).
     uint8_t* dma_map(uint32_t inst, uint32_t offset, uint32_t len) const;
+    // Frame capture (src/pgraph/frame_capture.hpp, a rare diagnostic on the render thread): a copy of RAMIN taken without
+    // the lock (the guest may hold it while it waits for that thread; a DMA object written meanwhile may be torn), the
+    // guest RAM size, and a host pointer to [phys, phys + len) of guest RAM (nullptr outside it or without a RAM view).
+    void copy_ramin(uint8_t* out /* kRaminSize bytes */) const;
+    uint32_t ram_bytes() const { return ram_size_.load(std::memory_order_relaxed); }
+    const uint8_t* ram_map(uint32_t phys, uint32_t len) const {
+        return ram_ && len && phys < ram_bytes() && len <= ram_bytes() - phys ? ram_.map(ram_.user, phys, len) : nullptr;
+    }
     Nv2aStats stats() const;
     const AccessLog& unmodelled_log() const { return unknown_; }
 

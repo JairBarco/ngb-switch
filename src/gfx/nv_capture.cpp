@@ -38,7 +38,7 @@ void section(std::vector<std::uint8_t>* o, std::uint32_t t, const void* data, st
 
 }  // namespace
 
-void nv_capture_write(const NvCapture& c, std::vector<std::uint8_t>* out) {
+void nv_capture_write_prefix(const NvCapture& c, std::uint64_t ram_size, std::vector<std::uint8_t>* out) {
     out->clear();
     out->insert(out->end(), kMagic, kMagic + 8);
     section(out, kMeta, c.meta.data(), c.meta.size());
@@ -58,7 +58,13 @@ void nv_capture_write(const NvCapture& c, std::vector<std::uint8_t>* out) {
     }
     section(out, kMthd, b.data(), b.size());
     section(out, kRamin, c.ramin.data(), c.ramin.size());
-    section(out, kRam, c.ram.data(), c.ram.size());
+    put32(out, kRam);   // the RAM section's header; its bytes follow
+    put64(out, ram_size);
+}
+
+void nv_capture_write(const NvCapture& c, std::vector<std::uint8_t>* out) {
+    nv_capture_write_prefix(c, c.ram.size(), out);
+    out->insert(out->end(), c.ram.begin(), c.ram.end());
 }
 
 bool nv_capture_read(const std::uint8_t* p, std::size_t n, NvCapture* out, std::string* err) {

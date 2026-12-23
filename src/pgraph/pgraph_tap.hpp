@@ -102,6 +102,8 @@ public:
 
     // Guest memory for the consumer (render thread): the DMA object at `inst`.
     gfx::NvMemory& memory() { return mem_; }
+    // The NV2A model the producer attached (nullptr before attach): frame capture reads RAMIN and guest RAM through it.
+    dev::Nv2a* nv2a() const { return nv2a_.load(std::memory_order_acquire); }
     Counters counters() const;
     // rc11: UNDER30 lines (src/gfx/under30.hpp), fed at every flip with the same timestamp as flip_vbl and the profiler's
     // scene classes (prof_hooks.hpp g_scene_closed). Read from any thread; note_gap() too.

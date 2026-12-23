@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <vector>
 
+#include "frame_capture.hpp"
 #include "frame_dir.hpp"
 #include "frame_stats.hpp"
 
+#include "../gfx/image.hpp"
 #include "../gfx/kelvin.hpp"
 #include "../gfx/nv_renderer.hpp"
 #include "../overlay/png.hpp"
@@ -195,13 +197,17 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
+        const Item one{m, p, cls};
+        capture.before(&one, 1);
         if (ref) { ref_prepare(); ref->method(cls, m, p); }
         kelvin->method(cls, m, p);
+        capture.after(&one, 1, *kelvin, tap->nv2a());
     }
     void batch(const Item* it, std::size_t n) override {   // one lock per batch, not per method
         std::lock_guard<std::mutex> g(mu);
         check_draw_from();
         static_assert(sizeof(Item) == 3 * sizeof(std::uint32_t), "Item is three words (method_run stride)");
+        capture.before(it, n);
         for (std::size_t i = 0; i < n; ++i) {
             // rc8: a run of one index or inline-array method in one call (as GameFrames); not with the CPU reference
             // renderer attached, which takes every method.
@@ -219,8 +225,15 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
             // skewed the host-to-console render factor (FRAME_BUDGET.md, rc8 budget model).
             if ((i & 63) == 63) beat();
         }
+        capture.after(it, n, *kelvin, tap->nv2a());
         beat();
     }
+    // Frame capture (frame_capture.hpp; local): NGB_PGRAPH_CAPTURE_FLIP=n arms it at the n-th decoded flip, so frame n + 1
+    // is captured into NGB_PGRAPH_CAPTURE_OUT (default frame.ngbcap); the GPU image of that frame's surface goes next
+    // to it as <out>.ref.png for the round trip (tools/tests/capture_roundtrip.sh).
+    FrameCapture capture;
+    std::uint64_t capture_flip = 0;
+    std::string capture_out;
     // Readback-free flip (ADR 0025 amendment 4): the surface is copied on the GPU and submitted without a wait; only
     // the frames written as PNG (every Nth) are read back. NGB_PGRAPH_READBACK=1 restores a readback per flip.
     bool readback_all = false;
@@ -367,14 +380,24 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     // Render thread, from Kelvin's flip: present now, or (render split) queue it behind the frame's draws with the
     // decoder's counters as they are at this flip.
     void on_flip(const gfx::NvSurface& s) {
+        const bool cap_ref = capture.recording();   // this flip ends the captured frame
+        if (capture_flip && kelvin->stats().flips == capture_flip)
+            capture.arm(capture_out, "harness flip=" + std::to_string(capture_flip + 1));
         if (split && split->poll()) {
             const gfx::KelvinStats k = kelvin->stats();
-            split->flip([this, s, k] { present(s, k); });
+            split->flip([this, s, k, cap_ref] { present(s, k, cap_ref); });
         } else {
-            present(s, kelvin->stats());
+            present(s, kelvin->stats(), cap_ref);
         }
     }
-    void present(const gfx::NvSurface& s, const gfx::KelvinStats& kst) {
+    void present(const gfx::NvSurface& s, const gfx::KelvinStats& kst, bool cap_ref = false) {
+        if (cap_ref) {   // the captured frame's surface as the GPU drew it (the replay's reference)
+            gfx::Image g;
+            if (vk.read(s, &g)) {   // PNG to look at, PAM for ngb-vk-replay --ref
+                gfx::write_file_bytes(capture_out + ".ref.png", gfx::encode_png(g));
+                gfx::write_file_bytes(capture_out + ".ref.pam", gfx::encode_pam(g));
+            }
+        }
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
         ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed);   // frame boundary for the raw sample trace
@@ -660,6 +683,13 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         std::fprintf(stderr, "[pgraph] reference diff: %zu window(s), every %u\n", impl->ref_win.size(), impl->ref_every);
     }
     if (const char* t = std::getenv("NGB_PGRAPH_TRACE_DRAWS")) impl->kelvin->set_trace_draws(std::atoi(t));  // local triage
+    if (const char* f = std::getenv("NGB_PGRAPH_CAPTURE_FLIP")) {   // frame capture (local; the file holds game data)
+        impl->capture_flip = std::strtoull(f, nullptr, 10);
+        const char* o = std::getenv("NGB_PGRAPH_CAPTURE_OUT");
+        impl->capture_out = o && *o ? o : "frame.ngbcap";
+        std::fprintf(stderr, "[pgraph] frame capture armed at flip %llu -> %s\n",
+                     static_cast<unsigned long long>(impl->capture_flip), impl->capture_out.c_str());
+    }
     Impl* raw = impl.get();
     impl->kelvin->set_present([raw](const gfx::NvSurface& s) { raw->on_flip(s); });
     if (impl->split) impl->split->start();
@@ -802,6 +832,10 @@ std::string HostFrames::summary() const {
                   (unsigned long long)k.fog_gen_draws[5], (unsigned long long)k.fog_gen_draws[6],
                   (unsigned long long)k.fog_gen_draws[7]);
     out += t;
+    if (impl_->capture_flip) {   // frame capture (local)
+        const std::string r = impl_->capture.result();
+        out += "\npgraph: capture " + (r.empty() ? std::string("pending") : r);
+    }
     {
         const gfx::VpStats& vp = impl_->kelvin->vp_stats();
         std::snprintf(t, sizeof t, "\npgraph: vp vertices=%llu instructions=%llu const_writes=%llu no_final=%llu "

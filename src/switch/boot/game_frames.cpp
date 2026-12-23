@@ -11,6 +11,7 @@
 #include "../../gfx/kelvin.hpp"
 #include "../../gfx/nv_renderer.hpp"
 #include "../../gfx/pipeline_cache.hpp"
+#include "../../pgraph/frame_capture.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
 #include "../../pgraph/render_split.hpp"
 #include "../../pgraph/stage_modules.hpp"
@@ -42,14 +43,19 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     void first_on_render_thread() {
         if (on_render_thread) { auto f = std::move(on_render_thread); on_render_thread = nullptr; f(); }
     }
+    pgraph::FrameCapture capture;   // Lab "Capture next frame": idle (one relaxed load per batch) until armed
     void method(std::uint32_t cls, std::uint32_t m, std::uint32_t p) override {
         first_on_render_thread();
+        const Item one{m, p, cls};
+        capture.before(&one, 1);
         kelvin->method(cls, m, p);
+        capture.after(&one, 1, *kelvin, tap->nv2a());
         if (kind_now.load(std::memory_order_relaxed) != Kind::Cpu && renderer->fatal()) fall_back();
     }
     void batch(const Item* it, std::size_t n) override {
         first_on_render_thread();   // core pinning (Options::on_render_thread) before the first decode
         static_assert(sizeof(Item) == 3 * sizeof(std::uint32_t), "Item is three words (method_run stride)");
+        capture.before(it, n);
         for (std::size_t i = 0; i < n; ++i) {
             // rc8: a run of one index or inline-array method goes to Kelvin in one call (no renderer call inside, so
             // the device check after it is the same as after each of its methods).
@@ -64,6 +70,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
             // this frame is lost (R-06).
             if (kind_now.load(std::memory_order_relaxed) != Kind::Cpu && renderer->fatal()) fall_back();
         }
+        capture.after(it, n, *kelvin, tap->nv2a());
     }
 
     // R-06: the GPU renderer cannot continue (device lost, out of memory). Render thread only. The CPU reference
@@ -822,4 +829,12 @@ std::string GameFrames::summary() const {
 
 pgraph::PgraphTap* GameFrames::tap() { return impl_->tap.get(); }
 
+}  // namespace ngb::boot
+
+namespace ngb::boot {
+bool GameFrames::arm_capture(const std::string& path, const std::string& meta) {
+    return impl_ && impl_->kelvin && impl_->capture.arm(path, meta);
+}
+std::string GameFrames::capture_result() const { return impl_ ? impl_->capture.result() : std::string(); }
+std::uint64_t GameFrames::captures_finished() const { return impl_ ? impl_->capture.finished() : 0; }
 }  // namespace ngb::boot
