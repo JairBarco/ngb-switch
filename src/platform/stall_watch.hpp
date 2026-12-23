@@ -20,9 +20,10 @@
 //   STALL_CFG v=1 stall_ms=.. refresh_ms=.. merge_ms=.. before_ms=.. after_ms=.. rings=16x16384 min_span_us=..
 //   STALL_EVENT n=.. host_monotonic_ns=.. t_s=.. dur_ms=.. trigger=guest+pusher+present+audio cause=.. share=.. mix=..
 //       state=.. zone=.. render=.. record=.. guest_thread_id=.. guest_pc_or_runtime_symbol=0x.. pc_samples=..
-//       wait_object_type=.. wait_object_id=.. wait_owner_or_signaler=.. requested_timeout=na computed_deadline=na
-//       actual_wait_ns=.. completion_status=0x.. fifo_get=0x.. fifo_put=0x.. pusher_busy=.. pending_interrupts=..
-//       io_queue_depth=.. decompression_queue_depth=.. upload_queue_depth=.. gpu_wait_reason=.. renderer_queue_depth=na
+//       wait_object_type=event|semaphore|mutant|timer|thread|delay|none wait_object_id=<slot> wait_owner_or_signaler=..
+//       requested_timeout=<guest ns|inf> computed_deadline=<guest ns|inf> kernel_ordinal=.. actual_wait_ns=..
+//       completion_status=0x.. fifo_get=0x.. fifo_put=0x.. pusher_busy=.. pending_interrupts=..
+//       io_queue_depth=.. decompression_queue_depth=.. upload_queue_depth=.. gpu_wait_reason=.. renderer_queue_depth=..
 //       audio_ring_fill_frames=.. audio_hardware_queue_depth=na scheduler_wake_latency_ns=.. dev_hold_ms=.. flips=..
 //       presents=.. underruns=.. guest_oncpu_pct=.. offcpu_zone=.. reanchors=.. ends_in_reanchor=0|1 coverage_ms=..
 //   STALL_SPANS n=.. role=.. kind=.. sub=.. count=.. total_ms=.. max_ms=..   (snapshot: span totals, largest first)
@@ -56,7 +57,8 @@ struct Tick {
     std::int64_t sched_lat_ns = 0;     // largest readied-to-running latency (guest ns) since the previous tick
     std::int64_t cpu_ns = -1;          // the guest host thread's cumulative CPU time (-1 = unknown)
     std::uint64_t reanchors = 0;       // real-time vblank re-anchors so far
-    std::int64_t model_hold_ns = 0;    // --cpu-slow: cumulative time the CPU model kept the guest stopped
+    std::int64_t model_hold_ns = 0;
+    std::uint32_t render_queue = 0;    // render split queue depth at the last flip    // --cpu-slow: cumulative time the CPU model kept the guest stopped
     int oncpu_pct = -1;                // set by feed(): guest thread CPU time / wall time since the previous tick
 };
 // Every valid event of every ring with from <= t <= to (unsorted; events a writer may have overwritten during the copy
