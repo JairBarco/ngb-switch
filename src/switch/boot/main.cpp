@@ -469,7 +469,7 @@ std::string stall_probe() {
                   "nv2a_flips=%llu vblanks=%llu guest_ms=%llu parked=%d\n",
                   running ? 1 : 0, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], ngb_boot_parked());
     s += b;
-    char io[512] = {};
+    char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
     s += ngb_boot_io_summary(io, sizeof io) ? std::string("io ") + io + "\n" : std::string("io not counted yet\n");
     if (boot::GameFrames* f = g_frames.load(std::memory_order_acquire)) {
         const boot::GameFrames::PipeCounters pc = f->pipe_counters();
@@ -1741,7 +1741,7 @@ int main(int argc, char** argv) {
             d.stage_classes = pc.stage_classes;
             diag_note(platform::format_pipeline_counters(d));
         }
-        char io[512] = {};
+        char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
         diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
         {
             char ic[96] = {};
