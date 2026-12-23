@@ -61,6 +61,13 @@ struct Config {
     uint64_t (*device_progress)(void* device_user) = nullptr;  // optional: a counter that changes on device progress
     void* device_user = nullptr;
     int64_t device_wait_budget_ns = 2'000'000'000;
+    // rc11c hold cap (NGB_SCHED_DEVICE_HOLD_MS, off by default = -1): at most this much wall time of device waits at one
+    // guest time. A device that keeps making progress (a pusher draining frame after frame behind a slow GPU) never
+    // trips device_wait_budget_ns, so an idle guest (waiting for its vblank or a timer) would see guest time stand still
+    // for as long as the device stays busy: rc11/rc11b console, chapter-1 card, guest time at 12 % of wall for 40 s.
+    // Past the cap the clock moves on to the next deadline as with an idle device; the hold starts over at the new
+    // guest time. -1 = no cap (the scheduler as before, bit for bit).
+    int64_t device_hold_ns = -1;
 };
 
 #define NGB_SCHED_HAS_DEVICE_WAIT 1
@@ -87,6 +94,7 @@ struct Stats {
     uint64_t raised_blocks = 0;           // blocking waits at IRQL >= DISPATCH_LEVEL (a bug check on NT; switched)
     uint64_t device_waits = 0;          // device_wait() calls (ADR 0033)
     uint64_t device_wait_timeouts = 0;  // times the device was given up for lack of progress
+    uint64_t device_hold_releases = 0;  // times the hold cap (device_hold_ns) let the clock move on past a busy device
     int64_t idle_ns = 0;
     int64_t max_ready_latency_ns = 0;     // readied -> running, any reason
     int64_t max_async_latency_ns = 0;     // readied by timer/DPC/ISR above the running thread -> running
@@ -327,6 +335,8 @@ private:
     int64_t dev_stall_since_ = 0;  // wall ns when the busy device last made progress (or was first waited for)
     uint64_t dev_last_progress_ = 0;
     bool dev_tracking_ = false, dev_gave_up_ = false;
+    int64_t dev_hold_at_ = -1;      // guest time the current hold is at (device_hold_ns)
+    int64_t dev_hold_since_ = 0;    // wall ns the hold at dev_hold_at_ began
     Thread* spin_waiter_ = nullptr;  // the thread blocked in spin_wait(), woken by the next delivery in service()
     std::atomic<bool> stop_requested_{false};
     int64_t now_ = 0;

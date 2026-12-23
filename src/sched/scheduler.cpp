@@ -1646,6 +1646,18 @@ bool Scheduler::device_wait_step() {
         dev_stall_since_ = now;
     }
     if (dev_gave_up_) return false;
+    if (cfg_.device_hold_ns >= 0) {   // hold cap: guest time stands still for at most device_hold_ns of wall time
+        if (dev_hold_at_ != now_) {
+            dev_hold_at_ = now_;
+            dev_hold_since_ = now;
+        }
+        // Only with somewhere to move on to: with no timer pending the guest waits for the device itself, so keep
+        // waiting (moving on would read as a deadlock).
+        if (now - dev_hold_since_ >= cfg_.device_hold_ns && next_deadline() != kInf) {
+            ++stats_.device_hold_releases;
+            return false;
+        }
+    }
     if (now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
         ++stats_.device_wait_timeouts;
         dev_gave_up_ = true;
