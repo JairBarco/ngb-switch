@@ -6,13 +6,13 @@
 // Shadows Low does, and keeps doing so until a frame draws at most 3/4 of the budget (no flicker at the threshold).
 // Off, nothing changes. The renderer counts in draw() and ends the frame at each flip.
 //
-// rc11c (supervisor 2026-12-23: on by default, engaged only under an observed overrun): with an overrun threshold the
+// rc12 (still off by default: no measured gain, and the Mac routes never engage it): with an overrun threshold the
 // shed starts only when, besides the draw count, the GPU time of the most recent measured frame is at least that many
 // ms, so a scene that fits its frame keeps the 2x2 PCF however many shadows it draws. The release is by draw count
-// only (GPU time falls once the PCF is shed; releasing on it would flicker). The renderer's defaults are
-// kShadowPcfBudgetDraws and kShadowPcfOverrunMs; NGB_PGRAPH_SHADOW_PCF_BUDGET=0 turns it off and
-// NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=0 is the rc11b rule (draw count only). The 24 draws are an estimate from the rc11 /
-// rc11b console logs (about 14 shadow-map stages a frame on average in the level, 22-39 in the level 2 fights); 25 ms
+// only (GPU time falls once the PCF is shed; releasing on it would flicker). kShadowPcfBudgetDraws and
+// kShadowPcfOverrunMs are the suggested values for a console A/B (NGB_PGRAPH_SHADOW_PCF_BUDGET=24; the gate defaults to
+// 25 ms once a budget is set, NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=0 is the rc11b rule, draw count only). The 24 draws are
+// an estimate from console per-minute totals (40-70 thousand shadow-map stages a minute in the level 2 fights); 25 ms
 // is three quarters of the 33.3 ms slot.
 #pragma once
 
@@ -25,7 +25,7 @@ constexpr double kShadowPcfOverrunMs = 25.0;
 // rc12 spike step: a measured frame with at least this much GPU time (a missed 30 fps slot on the GPU alone) and any
 // shadow-map draw sheds the PCF for the next kShadowPcfSpikeHold frames, whatever the draw count; another such frame
 // starts the hold again. A reaction to one frame, not to a window mean (the fight spikes of the rc11b console log are
-// one to three frames of 42-75 ms at a mean of 11-14 ms). NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=0 turns it off.
+// one to three frames of 42-75 ms at a mean of 11-14 ms). Off by default; NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=33.3 turns it on.
 constexpr double kShadowPcfSpikeMs = 33.3;
 constexpr unsigned kShadowPcfSpikeHold = 60;
 

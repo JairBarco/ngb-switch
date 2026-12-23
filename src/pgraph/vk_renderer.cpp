@@ -521,15 +521,16 @@ bool VkNvRenderer::init_common() {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
     shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
     if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
-    // rc11c: on by default, engaged only under an observed GPU overrun (gfx/shadow_pcf_budget.hpp). =0 turns it off;
-    // NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=0 is the rc11b rule (draw count only).
-    shadow_pcf_budget_.set_budget(gfx::kShadowPcfBudgetDraws);
+    // Shadow PCF shed under a GPU overrun (gfx/shadow_pcf_budget.hpp). Off by default (supervisor 2026-12-23: no measured
+    // gain yet; the Mac routes never engage it). Opt-in for a console A/B:
+    //   NGB_PGRAPH_SHADOW_PCF_BUDGET=<draws>     draw budget (suggested kShadowPcfBudgetDraws), gated on the GPU time below
+    //   NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=<ms>    that gate (default kShadowPcfOverrunMs; 0 = the rc11b rule, draw count only)
+    //   NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=<ms>      the spike step (suggested kShadowPcfSpikeMs), independent of the budget
     shadow_pcf_budget_.set_overrun_ms(gfx::kShadowPcfOverrunMs);
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_BUDGET"))
         shadow_pcf_budget_.set_budget(static_cast<unsigned>(std::strtoul(e, nullptr, 10)));
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS")) shadow_pcf_budget_.set_overrun_ms(std::atof(e));
-    // rc12 spike step (same header): on with the budget; NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=0 turns it off.
-    shadow_pcf_budget_.set_spike(shadow_pcf_budget_.budget() ? gfx::kShadowPcfSpikeMs : 0.0, gfx::kShadowPcfSpikeHold);
+    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_SPIKE_MS")) shadow_pcf_budget_.set_spike(std::atof(e), gfx::kShadowPcfSpikeHold);
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_SPIKE_MS")) shadow_pcf_budget_.set_spike(std::atof(e), gfx::kShadowPcfSpikeHold);
     // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
     if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;

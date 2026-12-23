@@ -176,6 +176,12 @@ switch/ngb-switch/, one KEY=VALUE per line. An unknown key is ignored (boot log:
                             sched_held= and wall_held= should match, and present_ms_max= should stay under 16),
                             PRESENTS, UNDER30 (cls=all), GFRAME_VBL, PACING_STATS and HITCH (both runs). Say which
                             run looked smoother to you, and whether the controls felt later in run A.
+  NGB_PGRAPH_SHADOW_PCF_BUDGET=24 and NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=33.3 (both lines)
+                            softer-edged shadows for a moment when the graphics chip falls behind in a fight.
+                            Untested in play (our Mac routes never trigger it). Two runs of the same level 2 fight,
+                            3-5 minutes: run A with both lines, run B without. Send GPU (shadow_pcf_shed_frames=),
+                            HITCHES (with_gpu=) and HITCH from both. Did the fight feel smoother in run A, and did
+                            you notice the shadows change?
   NGB_IO_NONBLOCK=1         a slow file read no longer freezes the whole game: fewer hitches in loads and scene changes?
   NGB_IO_SCENE=64           read the next scene's files ahead (needs the learned list): shorter loads? (no change in the picture)
   NGB_PGRAPH_STAGING_KEEP=1 keep texture upload buffers grown: fewer short stops when many textures load together?
