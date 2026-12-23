@@ -56,6 +56,7 @@ struct Tick {
     std::int64_t sched_lat_ns = 0;     // largest readied-to-running latency (guest ns) since the previous tick
     std::int64_t cpu_ns = -1;          // the guest host thread's cumulative CPU time (-1 = unknown)
     std::uint64_t reanchors = 0;       // real-time vblank re-anchors so far
+    std::int64_t model_hold_ns = 0;    // --cpu-slow: cumulative time the CPU model kept the guest stopped
     int oncpu_pct = -1;                // set by feed(): guest thread CPU time / wall time since the previous tick
 };
 // Every valid event of every ring with from <= t <= to (unsorted; events a writer may have overwritten during the copy
@@ -76,6 +77,7 @@ struct WatchConfig {
     std::int64_t stall_ns = 100'000'000;
     std::int64_t refresh_ns = 16'666'667;
     std::int64_t merge_ns = 300'000'000;
+    std::int64_t present_live_ns = 5'000'000'000;   // presents silent longer than this no longer trip (see feed())
     std::int64_t before_ns = 3'000'000'000;
     std::int64_t after_ns = 2'000'000'000;
     unsigned arm_flips = 60;           // armed once the game has flipped this many frames (not during boot)

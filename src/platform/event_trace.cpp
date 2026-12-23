@@ -160,6 +160,7 @@ Tick sample_now(std::int64_t t_ns, std::uint32_t pc) {
     k.sched_lat_ns = g_sched_lat_max_ns.exchange(0, std::memory_order_relaxed);
     k.reanchors = g_reanchors.load(std::memory_order_relaxed);
     if (std::int64_t (*cpu)() = g_guest_cpu_ns.load(std::memory_order_acquire)) k.cpu_ns = cpu();
+    k.model_hold_ns = g_model_hold_ns.load(std::memory_order_relaxed);
     g_probe_users.fetch_add(1, std::memory_order_seq_cst);
     if (const Probes* p = g_probes.load(std::memory_order_seq_cst)) {
         k.have_pusher = true;
@@ -328,9 +329,10 @@ void Watchdog::collect(Episode& e, std::int64_t to_ns) {
     }
     d.coverage_ns = reach == INT64_MIN ? -1 : e.t_detect - reach;
     std::sort(ev.begin(), ev.end(), [](const Ev& x, const Ev& y) { return x.t < y.t; });
+    const std::int64_t stall_end = e.closed ? e.t_end : to_ns;
     for (const Ev& v : ev) {
         const std::uint8_t k = v.kind();
-        const bool in_stall = v.t >= e.t0;   // the reductions below are over the stall, the window is for the snapshot
+        const bool in_stall = v.t >= e.t0 && v.t <= stall_end;   // the reductions below are over the stall, the window is for the snapshot
         const bool span = k == kZone || k == kRender || k == kAuxWork || k == kDevHold || k == kKernelWait;
         const std::int64_t dur = span ? static_cast<std::int64_t>(v.w1) : 0;
         if (k == kSched) {
@@ -471,8 +473,9 @@ void Watchdog::feed(const Tick& in) {
     // time only when it is switched out.
     if (t.cpu_ns >= 0 && s.ticks > 10) {
         const Tick& old = s.hist[(s.hpos + s.hist.size() - 10) % s.hist.size()];
-        if (old.cpu_ns >= 0 && t.t_ns > old.t_ns)
-            t.oncpu_pct = static_cast<int>(std::min<std::int64_t>(100, std::max<std::int64_t>(0, (t.cpu_ns - old.cpu_ns) * 100 / (t.t_ns - old.t_ns))));
+        const std::int64_t wall = (t.t_ns - old.t_ns) - (t.model_hold_ns - old.model_hold_ns);   // the CPU model's holds are not off-CPU
+        if (old.cpu_ns >= 0 && wall > 0)
+            t.oncpu_pct = static_cast<int>(std::min<std::int64_t>(100, std::max<std::int64_t>(0, (t.cpu_ns - old.cpu_ns) * 100 / wall)));
     }
     s.hist[s.hpos] = t;
     s.hpos = (s.hpos + 1) % s.hist.size();
@@ -505,7 +508,11 @@ void Watchdog::feed(const Tick& in) {
     if (s.armed && !paused) {
         if (t.t_ns - s.last_flip > cfg_.stall_ns) { hard |= 1; t0 = std::min(t0, s.last_flip); }
         if (t.have_pusher && t.pusher_busy && t.t_ns - s.last_pusher > cfg_.stall_ns) { hard |= 2; t0 = std::min(t0, s.last_pusher); }
-        if (t.t_ns - s.last_present > cfg_.stall_ns) { hard |= 4; t0 = std::min(t0, s.last_present); }
+        // A present counter that has not moved for present_live_ns is taken as gone (a mode that presents elsewhere, the
+        // sync fallback): it stops tripping, so it cannot hold one stall open for the rest of the run. A real freeze
+        // that long also stops the guest's flips, which still trip.
+        const std::int64_t since_present = t.t_ns - s.last_present;
+        if (since_present > cfg_.stall_ns && since_present <= cfg_.present_live_ns) { hard |= 4; t0 = std::min(t0, s.last_present); }
         if (underrun) hard |= 8;
     }
     if (hard) {

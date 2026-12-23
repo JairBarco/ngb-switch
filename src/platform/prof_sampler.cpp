@@ -86,7 +86,9 @@ void Sampler::run() {
             const std::int64_t now = steady_ns();
             const std::int64_t ran = std::min<std::int64_t>(now - std::max(resumed_ns_, now - 2 * period), 2 * period);
             if (mask) {
+                const std::int64_t h0 = steady_ns();
                 hold_(mask, ran * static_cast<std::int64_t>(slow_ - 1));
+                if (mask & 1u) etrace::g_model_hold_ns.fetch_add(steady_ns() - h0, std::memory_order_relaxed);
                 resumed_ns_ = steady_ns();
                 next = resumed_ns_ + period;
             }

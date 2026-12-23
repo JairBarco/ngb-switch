@@ -326,6 +326,18 @@ TEST(offcpu_episode_ending_in_reanchor) {
     CHECK(has(out, " reanchors=1 "));
 }
 
+// Presents stop for good (no presenter in this mode) while the guest keeps flipping: one bounded stall, not one that
+// stays open to the end of the run.
+TEST(dead_present_counter_does_not_hold_a_stall_open) {
+    Sim s;
+    s.play(2000);
+    s.run(20000, false, [](Tick& k, int i) { if (i % 8 == 0) ++k.flips; });
+    s.w.finish(s.t);
+    const auto ev = with_prefix(s.w.take_output(), "STALL_EVENT");
+    CHECK(ev.size() == 1);
+    if (!ev.empty()) CHECK(has(ev[0], "dur_ms=49") || has(ev[0], "dur_ms=50"));
+}
+
 TEST(output_is_bounded) {
     WatchConfig c;
     c.max_events = 3;

@@ -73,6 +73,11 @@ Every tick in a stall gets a class, and the classes are tried in this order:
 | zone object, vblank, idle, gamespeed or sched (all guest threads blocked) | guest_wait |
 | anything else | unknown |
 
+Two notes on the table. The `vblank` zone is the runtime's real-time pacer sleep (glue/vblank.cpp), not a guest kernel
+wait. A stall made mostly of it is the pacer holding the guest to the wall clock, and `reanchors` / `ends_in_reanchor` say
+whether the anchor then gave up. On the host, time the `--cpu-slow` model kept the guest stopped is the model's own and is
+left out of the on-CPU share, so the model does not read as host starvation.
+
 The stall's cause is the class with the most ticks. If no class reaches 40 % of the ticks, the cause is `unknown`.
 `unknown` counts as a failure to investigate. It is never an accepted result. The `mix=` field gives the share of every
 class, so a split stall shows both sides. The classification is driven by the data alone. No class is assumed for any

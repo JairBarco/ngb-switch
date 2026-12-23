@@ -70,7 +70,10 @@ inline std::atomic<std::uint64_t> g_reanchors{0};            // real-time vblank
 // The guest host thread's CPU time in ns (cumulative, -1 = unknown), read by the watchdog every tick to tell on-CPU from
 // off-CPU time. Set by the platform (console: svcGetInfo thread tick count; host: Mach thread_info).
 inline std::atomic<std::int64_t (*)()> g_guest_cpu_ns{nullptr};
-inline std::atomic<bool> g_paused{false};                     // the host paused the game (overlay, applet): no stall detection
+inline std::atomic<bool> g_paused{false};
+// Host harness CPU-speed model (--cpu-slow): wall ns the sampler kept the guest thread stopped. That time is the model's,
+// not off-CPU time the host took, so the watchdog leaves it out of the on-CPU share.
+inline std::atomic<std::int64_t> g_model_hold_ns{0};                     // the host paused the game (overlay, applet): no stall detection
 
 inline thread_local Ring* t_ring = nullptr;
 inline thread_local bool t_no_ring = false;
