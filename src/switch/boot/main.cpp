@@ -1538,19 +1538,26 @@ int main(int argc, char** argv) {
     u64 diag_next = last + 60000;   // periodic block every 60 s
     // Hitch attribution (docs/perf/HITCHES.md): every presented frame of 50 ms or more is tied to what moved since the
     // previous frame: render-thread compiles, worker compiles, draws skipped for a compiling twin, texture uploads, pacer
-    // reanchors. Counters only; HITCH lines for the first 30 hitches, totals in the HITCHES line of each diag block.
+    // reanchors. Counters only; HITCH lines for the first 30 hitches and then the first kHitchLinesPerBlock of each diag
+    // block, totals in the HITCHES line of each diag block.
     struct HitchTrack {
         unsigned long long n50 = 0, n100 = 0, by_sync = 0, by_compile = 0, by_upload = 0, by_reanchor = 0, by_none = 0;
         // rc11: the causes the rc10 logs left "unexplained" (79 of 116 in diag-004): draw waits for a compiling twin, full
         // GPU drains and render-target creation (scene surfaces, resolution changes), guest blocked in file reads, guest
         // waiting on the render split (render thread behind).
         unsigned long long by_wait = 0, by_target = 0, by_io = 0, by_split = 0;
+        // rc11b: the causes the rc11 console log still left "unexplained" (749 of 1441 in diag-006): GPU time (the frame's
+        // GPU work took half the frame), render-thread CPU (the consumer was busy half the frame) and the guest itself
+        // (it was not blocked on flips, vblanks, the split or file reads for a quarter of the frame: game code).
+        unsigned long long by_gpu = 0, by_render = 0, by_guest = 0;
         double max_ms = 0, sum_ms = 0;
         unsigned long long sync = 0, uber_built = 0, built = 0, skipped = 0, uploads = 0, reanchors = 0;
         double wait_ms = 0, idle_ms = 0, io_ms = 0, split_ms = 0;
+        double gpu_ms = 0, busy_ms = 0, flip_wait_ms = 0, vblank_wait_ms = 0;
         unsigned long long targets = 0, waits = 0;
-        unsigned logged = 0;
+        unsigned logged = 0, block_logged = 0;
     } hitch;
+    constexpr unsigned kHitchLinesFirst = 30, kHitchLinesPerBlock = 4;
     auto hitch_frame = [&](double ms) {
         const boot::GameFrames::PipeCounters pc = frames.pipe_counters();
         const boot::GameFrames::TexCounters tc = frames.tex_counters();
@@ -1576,6 +1583,14 @@ int main(int argc, char** argv) {
         hitch.targets = rph.targets_created;
         hitch.io_ms = io_now;
         hitch.split_ms = rph.parse_stall_us / 1e3;
+        const double gpu_now = rph.gpu_us / 1e3, busy_now = rph.busy_us / 1e3, fw_now = rph.flip_wait_us / 1e3,
+                     vw_now = waited / 1e6;
+        const double d_gpu = gpu_now - hitch.gpu_ms, d_busy = busy_now - hitch.busy_ms,
+                     d_guest_wait = (fw_now - hitch.flip_wait_ms) + (vw_now - hitch.vblank_wait_ms) + d_io + d_split;
+        hitch.gpu_ms = gpu_now;
+        hitch.busy_ms = busy_now;
+        hitch.flip_wait_ms = fw_now;
+        hitch.vblank_wait_ms = vw_now;
         if (ms < 50.0) return;
         ++hitch.n50;
         if (ms >= 100.0) ++hitch.n100;
@@ -1588,18 +1603,23 @@ int main(int argc, char** argv) {
         else if (d_idle >= q || d_tgt) ++hitch.by_target;
         else if (d_io >= q) ++hitch.by_io;
         else if (d_split >= q) ++hitch.by_split;
+        else if (d_gpu >= 2 * q) ++hitch.by_gpu;
+        else if (d_busy >= 2 * q) ++hitch.by_render;
         else if (d_comp) ++hitch.by_compile;
         else if (d_up) ++hitch.by_upload;
+        else if (d_guest_wait < q) ++hitch.by_guest;
         else if (d_rean) ++hitch.by_reanchor;
         else ++hitch.by_none;
-        if (hitch.logged < 60) {
+        if (hitch.logged < kHitchLinesFirst || hitch.block_logged < kHitchLinesPerBlock) {
+            if (hitch.logged >= kHitchLinesFirst) ++hitch.block_logged;
             ++hitch.logged;
-            char b[384];
+            char b[448];
             std::snprintf(b, sizeof b,
                           "HITCH ms=%.1f t=%.1f sync_compiles=%llu worker_builds=%llu skipped_draws=%llu tex_uploads=%llu reanchors=%llu "
-                          "queue=%llu draw_waits=%llu draw_wait_ms=%.1f drain_ms=%.1f targets=%llu io_blocked_ms=%.1f split_wait_ms=%.1f",
+                          "queue=%llu draw_waits=%llu draw_wait_ms=%.1f drain_ms=%.1f targets=%llu io_blocked_ms=%.1f split_wait_ms=%.1f "
+                          "gpu_ms=%.1f render_busy_ms=%.1f guest_wait_ms=%.1f",
                           ms, (now_ms() - diag_t0) / 1000.0, d_sync, d_comp, d_skip, d_up, d_rean, (unsigned long long)pc.queued,
-                          d_waits, d_wait, d_idle, d_tgt, d_io, d_split);
+                          d_waits, d_wait, d_idle, d_tgt, d_io, d_split, d_gpu, d_busy, d_guest_wait);
             diag_note(b);
         }
     };
@@ -1692,14 +1712,17 @@ int main(int argc, char** argv) {
         }
         diag_note(frames.split_line());   // rc8 render split: queue depth, stalls per stage, flip lag
         {
-            char hb[448];
+            char hb[512];
             std::snprintf(hb, sizeof hb,
                           "HITCHES n50=%llu n100=%llu max_ms=%.1f sum_ms=%.1f with_sync_compile=%llu with_worker_compile=%llu with_tex_upload=%llu "
-                          "with_reanchor=%llu unexplained=%llu with_draw_wait=%llu with_target=%llu with_io=%llu with_split=%llu",
+                          "with_reanchor=%llu unexplained=%llu with_draw_wait=%llu with_target=%llu with_io=%llu with_split=%llu "
+                          "with_gpu=%llu with_render=%llu with_guest=%llu",
                           hitch.n50, hitch.n100, hitch.max_ms, hitch.sum_ms, hitch.by_sync, hitch.by_compile, hitch.by_upload,
-                          hitch.by_reanchor, hitch.by_none, hitch.by_wait, hitch.by_target, hitch.by_io, hitch.by_split);
+                          hitch.by_reanchor, hitch.by_none, hitch.by_wait, hitch.by_target, hitch.by_io, hitch.by_split,
+                          hitch.by_gpu, hitch.by_render, hitch.by_guest);
             diag_note(hb);
         }
+        hitch.block_logged = 0;   // the next block logs its own first kHitchLinesPerBlock hitches
         diag_note(audio.diag_line());
         diag_note(audio.voices_line());
         {  // ADR 0047: one APU_I3DL2 line per change of the title's reverb environment since the last report
