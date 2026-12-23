@@ -1122,28 +1122,28 @@ int main(int argc, char** argv) {
         const bool dk_built = false;
 #endif
         const pgraph::GpuBackendChoice choice = pgraph::choose_gpu_backend(std::getenv("NGB_GFX_BACKEND"), dk_built);
-        std::string line = std::string("requested=") + (choice.requested_deko3d ? "deko3d" : "other");
+        const char* ff = std::getenv("NGB_GFX_DEKO3D_FAIL");
+        std::string line;
+        native_gpu = pgraph::open_native_backend(choice, ff && ff[0] == '1', [&](std::string* err) -> std::unique_ptr<pgraph::GpuBackend> {
 #if NGB_HAVE_DEKO3D
-        if (choice.kind == pgraph::GpuBackendKind::Deko3d) {
             auto dk = std::make_unique<sw::DkNvRenderer>();
-            if (dk->open()) {
-                // Specialised combiners built with the package (gen-combiner-dksh-pack.py); without a pack the uber
-                // combiner draws everything.
-                std::size_t programs = 0;
-                for (const std::string& p : {root + "/cache/combiner-pack-dk.bin", std::string("romfs:/ngb/combiner-pack-dk.bin")})
-                    if (!programs) programs = dk->load_combiner_pack(p.c_str());
-                line += " combiner_programs=" + std::to_string(programs);
-                native_gpu = std::move(dk);
-            } else {
-                line += " open=fail error=\"" + dk->error() + "\"";
+            if (!dk->open()) {
+                *err = dk->error();
+                return nullptr;   // ~DkNvRenderer closes what open() left
             }
-        }
+            // Specialised combiners built with the package (gen-combiner-dksh-pack.py); without a pack the uber
+            // combiner draws everything.
+            std::size_t programs = 0;
+            for (const std::string& p : {root + "/cache/combiner-pack-dk.bin", std::string("romfs:/ngb/combiner-pack-dk.bin")})
+                if (!programs) programs = dk->load_combiner_pack(p.c_str());
+            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs));
+            return dk;
+#else
+            *err = "not built in";
+            return nullptr;
 #endif
-        if (choice.requested_deko3d || choice.note) {
-            line += std::string(" active=") + (native_gpu ? "deko3d" : "vulkan");
-            if (choice.note) line += std::string(" note=\"") + choice.note + "\"";
-            milestone("GFX_BACKEND", line);
-        }
+        }, &line);
+        if (!line.empty()) milestone("GFX_BACKEND", line);
     }
     present::Presenter* active =
         display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); }, native_gpu != nullptr);

@@ -184,6 +184,13 @@ telemetry shows a material gain. None of the three holds today. A plausible outc
 remaining cost on the console is reported as GPU-bound in combat (11-14 ms GPU at 614 MHz), which a different API does
 not change; deko3d can only help the CPU-side submission cost and compile hitches.
 
+### 3.4 Cost of carrying it
+
+**measured-on-Mac** (devkitA64 container, game NRO on the synthetic lift, `NGB_LTO=0`): 2,996,094 bytes without the
+backend, 3,164,030 with it: **+167,936 bytes**, of which 87,296 are the two embedded DKSH programs. The real game NRO
+is an order of magnitude larger, so the relative cost there is smaller; not measured on the real lift. At run time
+nothing of the backend executes unless `NGB_GFX_BACKEND=deko3d` is set: one `getenv` at start.
+
 ## 4. Risks and open questions
 
 - **No way to run it here.** There is no emulator on this Mac and no console in the loop. Every runtime statement about
@@ -197,9 +204,10 @@ not change; deko3d can only help the CPU-side submission cost and compile hitche
   around in GLSL; there is no second compiler.
 - **Memory.** Images come from 32 MiB blocks; the code block is 4 MiB (uber shaders plus the pack). The memory
   budget plan (`mem_budget.hpp`) does not know this backend yet.
-- **Licence.** deko3d is linked statically. Upstream states zlib; the image's package metadata says "custom". To be
-  confirmed and added to the notices before any build with the backend is delivered (`docs/ATTRIBUTION.md` row
-  updated to "linked, licence to confirm"). uam (ISC, with Mesa code) is a build tool and is not shipped.
+- **Licence.** deko3d is linked statically into builds made with `NGB_DEKO3D=1`. Its `LICENSE` is the zlib licence
+  (read 2026-12-23 at upstream commit 373bfd43d8b2; GitHub reports Zlib): free use and redistribution, no notice
+  required in a binary. Working assumption, not legal advice (`docs/ATTRIBUTION.md`). uam (ISC, with Mesa code) is a
+  build tool and is not shipped.
 
 ## 5. How to build and switch
 
@@ -213,4 +221,12 @@ make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_DKSH_DIR=build-dksh [NGB_VULKAN=1 NGB_
 On the console: add `NGB_GFX_BACKEND=deko3d` to `<root>/ngb-env.txt`. Remove the line to go back. A build without
 `NGB_DKSH_DIR` ignores the line and logs `GFX_BACKEND ... note="deko3d not built in: using vulkan"`.
 
-`tools/ngb install` does not pass `NGB_DKSH_DIR` yet: packages are built without the backend until 3.1 has passed.
+`tools/ngb install` builds the backend in only when asked: `NGB_DEKO3D=1 tools/ngb install ...` generates the DKSH
+headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
+package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. The combiner pack is
+not built by `ngb install` yet.
+
+Proving the fallback on a console: with the backend built in, `NGB_GFX_BACKEND=deko3d` plus `NGB_GFX_DEKO3D_FAIL=1`
+fails the deko3d open on purpose (it is never called); the game must start on NXVK and log
+`GFX_BACKEND requested=deko3d open=fail error="forced by NGB_GFX_DEKO3D_FAIL" fallback=vulkan active=vulkan`. The same
+function is covered on the host (`tests/pgraph/test_gpu_backend.cpp`).
