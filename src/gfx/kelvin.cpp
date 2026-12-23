@@ -144,6 +144,8 @@ Vec4 nv_argb(std::uint32_t c) {
 
 void Kelvin::reset() {
     st_ = KelvinStats{};
+    raw_.fill(0);
+    raw_set_.fill(0);
     vps_ = VpStats{};
     unimpl_.clear();
     features_.clear();
@@ -342,6 +344,10 @@ void Kelvin::method(std::uint32_t grclass, std::uint32_t m, std::uint32_t p) {
         return;
     }
     ++st_.kelvin_methods;
+    if (m < 0x2000) {   // frame capture (capture_state): the last value of each method
+        raw_[m >> 2] = p;
+        raw_set_[m >> 2] = 1;
+    }
     // Table-driven dispatch (ADR 0041): one lookup replaces the chain of range checks below, which is kept as
     // classify_kelvin() (the same order, so the same branch wins) and used when NGB_PGRAPH_KELVIN_TABLE=0.
     KOp op = (table_dispatch() && m < 0x2000 && (m & 3) == 0) ? kelvin_op_table()[m >> 2] : classify_kelvin(m, false);
@@ -2372,6 +2378,56 @@ void Kelvin::draw_end() {
         st_.window_clip_splits += clip_regions_.size();
     }
     st_.renderer_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t3).count());
+}
+
+namespace {
+// Methods that act instead of setting state, or whose state capture_state() emits from the decoded values.
+bool capture_skips(std::uint32_t m) {
+    auto in = [m](std::uint32_t lo, std::uint32_t hi) { return m >= lo && m <= hi; };
+    return in(0x0100, 0x013C) ||   // NOP, WAIT_FOR_IDLE, flips
+           in(0x02C0, 0x02FC) ||   // window clips (a write fills the later slots): emitted from the decoded arrays
+           in(0x0B00, 0x0BFC) ||   // transform program and constant data (cursor writes): emitted from the arrays
+           in(0x1500, 0x169C) ||   // immediate named attributes (a position finishes a vertex)
+           in(0x17C8, 0x17D4) ||   // report / zpass counters
+           in(0x17FC, 0x181C) ||   // BEGIN_END, ARRAY_ELEMENT16/32, DRAW_ARRAYS, INLINE_ARRAY
+           in(0x1880, 0x1A7C) ||   // immediate VERTEX_DATA (attribute 0 finishes a vertex)
+           in(0x1D6C, 0x1D70) ||   // semaphore
+           m == 0x1D94 ||          // CLEAR_SURFACE
+           in(0x1E9C, 0x1EA4);     // program / constant cursors: emitted last
+}
+std::uint32_t f_bits(float f) {
+    std::uint32_t v;
+    std::memcpy(&v, &f, 4);
+    return v;
+}
+}  // namespace
+
+void Kelvin::capture_state(std::vector<std::pair<std::uint32_t, std::uint32_t>>* out) const {
+    out->clear();
+    out->emplace_back(0x0000u, raw_set_[0] ? raw_[0] : 0x97u);   // SET_OBJECT
+    for (std::uint32_t i = 1; i < raw_.size(); ++i)
+        if (raw_set_[i] && !capture_skips(i << 2)) out->emplace_back(i << 2, raw_[i]);
+    for (std::uint32_t i = 0; i < 8; ++i) {   // ascending: slot i's write fills i..7, the next one overrides
+        out->emplace_back(M_WINDOW_CLIP_H + 4 * i, window_clip_h_[i]);
+        out->emplace_back(M_WINDOW_CLIP_V + 4 * i, window_clip_v_[i]);
+    }
+    for (std::uint32_t a = 1; a < 16; ++a) {   // current values (attribute 0 would emit a vertex)
+        const Vec4f& v = attr_[a].inline_value;
+        const float c[4] = {v.x, v.y, v.z, v.w};
+        for (std::uint32_t k = 0; k < 4; ++k) out->emplace_back(M_VERTEX_DATA4F + 16 * a + 4 * k, f_bits(c[k]));
+    }
+    out->emplace_back(M_TRANSFORM_PROGRAM_LOAD, 0u);
+    for (std::uint32_t i = 0; i < program_.size(); ++i)
+        for (std::uint32_t k = 0; k < 4; ++k) out->emplace_back(M_TRANSFORM_PROGRAM + 4 * ((4 * i + k) % 32), program_[i][k]);
+    out->emplace_back(M_TRANSFORM_CONSTANT_LOAD, 0u);
+    for (std::uint32_t i = 0; i < consts_.size(); ++i) {
+        const Vec4f& v = consts_[i];
+        const float c[4] = {v.x, v.y, v.z, v.w};
+        for (std::uint32_t k = 0; k < 4; ++k) out->emplace_back(M_TRANSFORM_CONSTANT + 4 * ((4 * i + k) % 32), f_bits(c[k]));
+    }
+    out->emplace_back(M_TRANSFORM_PROGRAM_LOAD, prog_load_);
+    out->emplace_back(M_TRANSFORM_PROGRAM_START, prog_start_);
+    out->emplace_back(M_TRANSFORM_CONSTANT_LOAD, const_load_);
 }
 
 }  // namespace ngb::gfx

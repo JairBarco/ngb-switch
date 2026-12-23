@@ -92,3 +92,7 @@ tests/pgraph/vk-*.png
 splash_bg.inc
 build-game-vk-cpu/
 build-game-vk-gpu/
+
+# Frame captures (guest RAM: game data; RENDERER.md "Frame capture")
+*.ngbcap
+*.ngbcap.zst
