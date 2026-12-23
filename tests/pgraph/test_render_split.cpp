@@ -537,6 +537,37 @@ TEST(retry_zero_keeps_the_fallback) {
     CHECK(!split.running());
 }
 
+// The environment's knobs: NGB_SPLIT_WATCH=<watch_ms>:<min_fps>:<busy_pct> (harness), NGB_SPLIT_RETRY_MS.
+TEST(the_environment_sets_the_watch_and_the_retry) {
+    setenv("NGB_SPLIT_WATCH", "100:1000:80", 1);
+    setenv("NGB_SPLIT_RETRY_MS", "0", 1);
+    SlowRec rec;
+    RenderSplit split(rec);
+    unsetenv("NGB_SPLIT_WATCH");
+    unsetenv("NGB_SPLIT_RETRY_MS");
+    split.start();
+    NvSurface s;
+    s.w = s.h = 8;
+    for (int i = 0; i < 60 && split.running(); ++i) {
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        split.flip(nullptr);
+    }
+    CHECK(!split.running());   // two 100 ms windows instead of two of 10 s
+    CHECK_EQ(split.counters().bad_windows, 2u);
+    CHECK(!split.poll());      // retry 0: for the session
+    setenv("NGB_SPLIT_WATCH", "100", 1);   // malformed: ignored
+    RenderSplit other(rec);
+    unsetenv("NGB_SPLIT_WATCH");
+    other.start();
+    for (int i = 0; i < 20; ++i) {
+        other.clear(s, IRect{0, 0, 8, 8}, Vec4{}, 0xF);
+        other.flip(nullptr);
+    }
+    CHECK(other.running());
+    other.stop();
+}
+
 TEST(a_healthy_window_keeps_the_split) {
     SlowRec rec;
     RenderSplit::Options o;

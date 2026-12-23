@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -96,12 +95,13 @@ RenderSplit::RenderSplit(gfx::NvRenderer& target, Options o) : target_(&target),
     if (const char* e = std::getenv("NGB_SPLIT_RETRY_MS")) opt_.retry_ms = static_cast<std::uint32_t>(std::strtoul(e, nullptr, 10));
     // Test knob (harness: forces fallbacks and restarts to compare frames): NGB_SPLIT_WATCH=<watch_ms>:<min_fps>:<busy_pct>.
     if (const char* e = std::getenv("NGB_SPLIT_WATCH")) {
-        unsigned ms = 0, pct = 0;
-        double fps = 0;
-        if (std::sscanf(e, "%u:%lf:%u", &ms, &fps, &pct) == 3) {
-            opt_.watch_ms = ms;
+        char* end = nullptr;
+        const unsigned long ms = std::strtoul(e, &end, 10);
+        const double fps = *end == ':' ? std::strtod(end + 1, &end) : -1.0;
+        if (fps >= 0 && *end == ':') {
+            opt_.watch_ms = static_cast<std::uint32_t>(ms);
             opt_.min_fps = fps;
-            opt_.busy_pct = pct;
+            opt_.busy_pct = static_cast<unsigned>(std::strtoul(end + 1, nullptr, 10));
         }
     }
     std::size_t n = 16;
