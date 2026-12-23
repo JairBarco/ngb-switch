@@ -508,6 +508,33 @@ TEST(a_long_overclock_failure_wraps_onto_two_footer_lines_instead_of_being_cut) 
     std::remove((path + ".oc-crash-count").c_str());
 }
 
+// rc11b console (OLED): sys-clk kept the GPU at 614.4 under Max. The player is told once, on screen and in the log, which tool
+// caps it and what to do; the game does not override it.
+TEST(sys_clk_cap_is_announced_once_on_screen_and_in_the_log) {
+    const std::string path = temp_dir("oc-sysclk") + "/settings.toml";
+    std::remove(path.c_str());
+    std::remove((path + ".oc-crash-count").c_str());
+    FakeClockBackend fake;
+    fake.cpu_hz = 1020000000u; fake.gpu_hz = 460800000u;
+    fake.ext_present = true;
+    auto s = oc_session(path, &fake, OperationMode::Handheld);
+    CHECK(s->overclock_status().ext_name == "sys-clk");       // found at start, overclock off
+    std::vector<std::string> log;
+    s->on_overclock_event = [&](const std::string& l) { log.push_back(l); };
+    s->menu().set_value(Field::Overclock, 3);
+    CHECK(s->menu().overclock_active() == st::OverclockProfile::High);
+    for (int i = 0; i < 400; ++i) { fake.ext_tick(); s->update(16, PadFrame()); }
+    CHECK(s->menu().notice_text().find("sys-clk caps the GPU at 614 MHz") != std::string::npos);
+    int capped = 0;
+    for (const std::string& l : log)
+        if (l.rfind("OC_EXTCAP manager=sys-clk", 0) == 0) {
+            ++capped;
+            CHECK(l.find("held_gpu_mhz=614") != std::string::npos && l.find("(handheld on battery)") != std::string::npos);
+        }
+    CHECK(capped == 1);
+    CHECK(fake.ext_present);                                  // never touched: no pause, no override
+}
+
 TEST(oc3_revert_lines_reach_the_event_log) {
     const std::string path = temp_dir("oc3-revert") + "/settings.toml";
     std::remove(path.c_str());

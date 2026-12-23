@@ -30,6 +30,10 @@ public:
     // Optional sensors for the guards and the revert diagnosis (psm battery, tc/ts skin temperature, apm mode and configuration).
     // Returns false when this backend cannot read any of them; individual fields are -1 when unknown.
     virtual bool read_sensors(struct ClockSensors*) { return false; }
+    // rc11b console (Mariko OLED, founder 2026-12-23): another clock manager can own the clocks. sys-clk re-sets its own target
+    // on every poll and caps the GPU at 614.4 MHz in handheld on battery on Mariko (GetMaxAllowedHz in its clock_manager.cpp),
+    // so a profile above that is undone within a second. Detection only: the game reports the cap, it never overrides it.
+    virtual bool ext_manager(struct ExtClockManager*) { return false; }   // false: none found or cannot tell
     // The platform's possible rates for a domain (clkrst / pcv GetPossibleClockRates), ascending Hz. False when unknown: the
     // controller then uses the static table (CPU and GPU only, EMC untouched).
     virtual bool get_rates(ClockDomain, std::vector<uint32_t>*) { return false; }
@@ -49,6 +53,11 @@ struct ClockSensors {
     bool charging = false;   // a charger is connected
     int apm_mode = -1;       // apm performance mode (0 handheld, 1 docked), for diagnosing a revert
     int apm_conf = -1;       // apm performance configuration id
+};
+
+struct ExtClockManager {
+    std::string name;        // "sys-clk"
+    int api = -1;            // its IPC API version, -1 unknown
 };
 
 // In-memory clocks for host tests: starts at a configurable "stock", records every set call, can be told to fail.
@@ -94,6 +103,11 @@ public:
     bool read_sensors(ClockSensors* s) override { if (!has_sensors) return false; *s = sensors; return true; }
     // What the OS does behind the app's back (apm performance mode change, resume): moves the clocks without a call from us.
     void os_sets(uint32_t cpu, uint32_t gpu) { cpu_hz = cpu; gpu_hz = gpu; }
+    // A sys-clk stand-in: while present, ext_tick() puts its own GPU rate back (what its poll does).
+    bool ext_present = false;
+    uint32_t ext_gpu_hz = 614400000u;
+    bool ext_manager(ExtClockManager* m) override { if (!ext_present) return false; m->name = "sys-clk"; m->api = 4; return true; }
+    void ext_tick() { if (ext_present) gpu_hz = ext_gpu_hz; }
 };
 
 // ---- the profile table -------------------------------------------------------------------------------------
@@ -156,11 +170,23 @@ struct OverclockStatus {
     std::string error;                         // last failure ("rc=..."), empty when none
     std::string note;                          // why a guard put stock back ("temperature 49 C"), empty when none
     bool os_fights = false;                    // many reverts in the last minute: the OS keeps undoing the clocks
+    // OC_SAMPLE: the last set call per domain (requested, accepted, read back right after) and the external clock manager.
+    uint32_t last_req[kClockDomains] = {0, 0, 0}, last_after[kClockDomains] = {0, 0, 0};
+    int last_set_ok[kClockDomains] = {-1, -1, -1};   // -1 no call yet, 0 refused, 1 accepted
+    std::string ext_name;                      // another clock manager found (sys-clk), "" = none detected
+    int ext_api = -1;
+    bool charging = false;                     // at the last sensor read (sys-clk's handheld cap depends on it)
+    bool handheld = false;                     // the mode of the last select
+    uint32_t ext_held_gpu = 0;                 // the GPU rate found in place of ours at the last revert, with a manager present
+    // Another clock manager holds the GPU under the target (sys-clk's cap): the rate it puts back, 0 = not capped by it.
+    uint32_t ext_cap_gpu() const { return !ext_name.empty() && profile != OverclockProfile::Off && ext_held_gpu != 0 && ext_held_gpu < target_gpu ? ext_held_gpu : 0; }
     bool holds() const { return eff_cpu >= target_cpu && eff_gpu >= target_gpu && eff_cpu != 0; }
 };
 // One line for the Info page: "overclock active: CPU 1428 MHz, GPU 614 MHz", "... requested ..., system holds ..." or
 // "overclock failed rc=...". Technical text, not localised. Empty for Off with no error.
 std::string overclock_status_text(const OverclockStatus& s);
+// "GPU capped at 614 MHz by sys-clk (handheld on battery): use the official charger or change the sys-clk settings".
+std::string overclock_ext_cap_text(const std::string& who, uint32_t gpu_hz, bool handheld, bool charging);
 
 // rc11b: OC_SAMPLE, one diag line a minute while the game runs (always on, overclock or not), so a console log shows whether
 // something outside the game (the OS, another clock tool) moves the clocks during play.
@@ -262,6 +288,8 @@ public:
     uint32_t stock_cpu_hz() const { return d_[0].stock; }
     uint32_t stock_gpu_hz() const { return d_[1].stock; }
     uint32_t stock_emc_hz() const { return d_[2].stock; }
+    // Looks for another clock manager once (cached; also done by the first select). Its name shows in status() / OC_SAMPLE.
+    void probe_ext_manager() { ext_detect(); }
 
 private:
     struct Dom {
@@ -288,6 +316,13 @@ private:
     ClockSensors set_sensors_;            // sensors when the profile was applied, to tell why a revert happened
     bool have_set_sensors_ = false;
     std::vector<std::string> events_;
+    uint32_t last_req_[kClockDomains] = {0, 0, 0}, last_after_[kClockDomains] = {0, 0, 0};
+    int last_set_ok_[kClockDomains] = {-1, -1, -1};
+    ExtClockManager ext_;
+    bool ext_checked_ = false, ext_found_ = false;
+    bool charging_ = false, handheld_ = false;
+    uint32_t ext_held_gpu_ = 0;
+    void ext_detect();                    // once per controller; logs OC_EXTMGR
     bool os_fights() const;
     std::string guard(OpMode mode, ClockSensors* out);   // non-empty = a guard says no
     void note_revert(const char* dom, uint32_t expected, uint32_t found, const ClockSensors& now, bool have_now);

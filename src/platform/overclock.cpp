@@ -221,11 +221,23 @@ void OverclockController::read_back() {
     }
 }
 
+void OverclockController::ext_detect() {
+    if (ext_checked_) return;
+    ext_checked_ = true;
+    ext_found_ = be_.ext_manager(&ext_);
+    if (ext_found_) events_.push_back("OC_EXTMGR name=" + ext_.name + " api=" + std::to_string(ext_.api));   // none: OC_BOOT says extmgr=none
+}
+
 bool OverclockController::apply(int i, uint32_t want) {
     Dom& d = d_[i];
+    last_req_[i] = want;
+    last_after_[i] = 0;
+    last_set_ok_[i] = 0;
     if (!be_.set_hz(kDoms[i], want)) return false;
+    last_set_ok_[i] = 1;
     uint32_t got = 0;
     if (!be_.get_hz(kDoms[i], &got)) got = want;
+    last_after_[i] = got;
     d.eff = got;
     if (want > d.stock && got < want) {
         // The OS took the call but holds less (rc9: CPU 1963 and 2091 both read back 1785). Cap the target at what it honours so
@@ -253,9 +265,12 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
         if (!ok && err) *err = "could not restore the stock clocks";
         return ok;
     }
+    ext_detect();
+    handheld_ = mode == OpMode::Handheld;
     {
         ClockSensors sn;
         const std::string why = guard(mode, &sn);
+        charging_ = sn.charging;
         if (!why.empty()) {
             note_ = why;
             error_.clear();
@@ -284,6 +299,7 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
     }
     have_hw_ = be_.hardware(&hw_);
     for (Dom& d : d_) { d.clamp = 0; d.clamp_logged = false; }
+    ext_held_gpu_ = 0;
     uint32_t t[kClockDomains];
     plan(p, mode, t);
     bool failed = false;
@@ -381,6 +397,7 @@ bool OverclockController::verify(OpMode mode) {
         return true;
     }
     const bool have_sn = sn.skin_mc != -1 || sn.battery_pct != -1 || sn.apm_mode != -1 || sn.apm_conf != -1;
+    if (have_sn) charging_ = sn.charging;
     uint32_t cur[kClockDomains] = {0, 0, 0};
     for (int i = 0; i < kClockDomains; ++i) {
         if (i == 2 && d_[2].stock == 0) { cur[2] = d_[2].applied; continue; }   // memory not managed
@@ -403,6 +420,7 @@ bool OverclockController::verify(OpMode mode) {
         again = true;
         ++reasserts_;
         note_revert(kDomName[i], d.applied, cur[i], sn, have_sn);
+        if (i == 1 && ext_found_ && cur[i] < d.target) ext_held_gpu_ = cur[i];   // what the other manager keeps putting back
         if (!base_.valid() || base_.hz[i] == 0) d.stock = cur[i];   // with the official baseline the stock stays put (rc10.1)
         uint32_t tgt = d.target;
         if (d.clamp != 0 && tgt > d.clamp) tgt = d.clamp;
@@ -437,7 +455,20 @@ OverclockStatus OverclockController::status() const {
     s.error = error_;
     s.note = note_;
     s.os_fights = os_fights();
+    for (int i = 0; i < kClockDomains; ++i) { s.last_req[i] = last_req_[i]; s.last_after[i] = last_after_[i]; s.last_set_ok[i] = last_set_ok_[i]; }
+    if (ext_found_) { s.ext_name = ext_.name; s.ext_api = ext_.api; }
+    s.charging = charging_;
+    s.ext_held_gpu = ext_held_gpu_;
+    s.handheld = handheld_;
     return s;
+}
+
+std::string overclock_ext_cap_text(const std::string& who, uint32_t gpu_hz, bool handheld, bool charging) {
+    // sys-clk's own rule (clock_manager.cpp GetMaxAllowedHz): Mariko handheld on battery 614.4 MHz, on a USB / unofficial
+    // charger 768 MHz, official charger or docked no cap.
+    const std::string where = !handheld ? "" : charging ? " (handheld, not the official charger)" : " (handheld on battery)";
+    return "GPU capped at " + std::to_string((gpu_hz + 500000u) / 1000000u) + " MHz by " + who + where +
+           ": use the official charger or change the " + who + " settings";
 }
 
 std::string overclock_status_text(const OverclockStatus& s) {
@@ -455,6 +486,7 @@ std::string overclock_status_text(const OverclockStatus& s) {
     std::string eff = part("CPU", s.eff_cpu, s.target_cpu, s.clamp_cpu) + ", " + part("GPU", s.eff_gpu, s.target_gpu, s.clamp_gpu);
     if (s.target_emc != 0 && s.eff_emc != 0) eff += ", " + part("EMC", s.eff_emc, s.target_emc, s.clamp_emc);
     if (!s.error.empty()) return "overclock failed " + s.error + "; system holds " + eff;
+    if (const uint32_t cap = s.ext_cap_gpu()) return overclock_ext_cap_text(s.ext_name, cap, s.handheld, s.charging);
     // What each domain must reach: the larger of target and stock, but no more than the OS is known to honour.
     auto need = [](uint32_t target, uint32_t stock, uint32_t clamp) {
         uint32_t n = std::max(target, stock);
@@ -498,11 +530,19 @@ std::string oc_sample_line(uint64_t t_ms, const OverclockStatus& st, const uint3
         apm_conf = b;
     }
     const bool on = st.profile != OverclockProfile::Off;
+    // Per layer: what the last set call asked, whether clkrst took it, what it read back right after; the sample's own read
+    // (cpu_mhz / gpu_mhz) is what holds a minute later.
+    auto set_part = [&](const char* dom, int i) {
+        if (st.last_set_ok[i] < 0) return std::string(" ") + dom + "_set=-";
+        return std::string(" ") + dom + "_set=" + mhz(st.last_req[i]) + (st.last_set_ok[i] ? ":ok:" : ":refused:") + mhz(st.last_after[i]);
+    };
     return std::string("OC_SAMPLE t_s=") + std::to_string(t_ms / 1000) + " profile=" + overclock_entry(st.profile).name + " cpu_mhz=" + mhz(hz[0]) +
            " gpu_mhz=" + mhz(hz[1]) + " emc_mhz=" + mhz(hz[2]) + " target_cpu_mhz=" + (on && st.target_cpu ? mhz(st.target_cpu) : "-") +
            " target_gpu_mhz=" + (on && st.target_gpu ? mhz(st.target_gpu) : "-") + " apm_mode=" + num(sn.apm_mode) + " apm_conf=" + apm_conf +
            " temp_c=" + (have_sn && sn.skin_mc >= 0 ? std::to_string(sn.skin_mc / 1000) : "?") + " battery_pct=" + num(sn.battery_pct) +
-           " charging=" + (have_sn ? (sn.charging ? "1" : "0") : "?") + " reasserts=" + std::to_string(st.reasserts);
+           " charging=" + (have_sn ? (sn.charging ? "1" : "0") : "?") + " reasserts=" + std::to_string(st.reasserts) +
+           set_part("cpu", 0) + set_part("gpu", 1) + " extmgr=" + (st.ext_name.empty() ? std::string("none") : st.ext_name + " extmgr_api=" + std::to_string(st.ext_api)) +
+           (st.ext_cap_gpu() ? " capped_by=" + st.ext_name : std::string());
 }
 
 bool overclock_must_restore(const Actions& a) {

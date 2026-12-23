@@ -801,7 +801,7 @@ TEST(oc_sample_line_reports_clocks_profile_targets_and_apm) {
     sn.battery_pct = 70;
     const std::string l = oc_sample_line(120500, st, hz, sn, true);
     CHECK(l == "OC_SAMPLE t_s=120 profile=Max cpu_mhz=1785.0 gpu_mhz=614.4 emc_mhz=1600.0 target_cpu_mhz=1785.0 target_gpu_mhz=921.6 "
-               "apm_mode=0 apm_conf=0x92220007 temp_c=37 battery_pct=70 charging=0 reasserts=3");
+               "apm_mode=0 apm_conf=0x92220007 temp_c=37 battery_pct=70 charging=0 reasserts=3 cpu_set=- gpu_set=- extmgr=none");
 }
 
 TEST(oc_sample_line_with_overclock_off_and_unreadable_values) {
@@ -810,5 +810,56 @@ TEST(oc_sample_line_with_overclock_off_and_unreadable_values) {
     const uint32_t hz[3] = {1020000000u, 0u, 1331200000u};
     const std::string l = oc_sample_line(61000, st, hz, ClockSensors(), false);
     CHECK(l == "OC_SAMPLE t_s=61 profile=Off cpu_mhz=1020.0 gpu_mhz=? emc_mhz=1331.2 target_cpu_mhz=- target_gpu_mhz=- "
-               "apm_mode=? apm_conf=? temp_c=? battery_pct=? charging=? reasserts=0");
+               "apm_mode=? apm_conf=? temp_c=? battery_pct=? charging=? reasserts=0 cpu_set=- gpu_set=- extmgr=none");
+}
+
+// rc11b console (OLED, diag-007): Max asked GPU 921.6, clkrst took it and read it back, then sys-clk put 614.4 back on its next poll
+// (its handheld-on-battery cap on Mariko). The game names the layer instead of saying "active".
+TEST(sys_clk_cap_is_named_in_the_status_and_the_sample) {
+    FakeClockBackend f;
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    f.ext_present = true;
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    c.probe_ext_manager();
+    CHECK(c.status().ext_name == "sys-clk" && c.status().ext_api == 4);
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    CHECK(f.gpu_hz == 921600000u && c.status().ext_cap_gpu() == 0);   // clkrst took it
+    f.ext_tick();                                                     // sys-clk's poll
+    c.advance(1000);
+    CHECK(c.verify(OpMode::Handheld));                                // we put it back ...
+    f.ext_tick();                                                     // ... and sys-clk takes it again
+    c.advance(1000);
+    c.verify(OpMode::Handheld);
+    f.ext_tick();
+    const uint32_t hz[3] = {f.cpu_hz, f.gpu_hz, f.emc_hz};
+    const OverclockStatus st = c.status();
+    CHECK(st.ext_cap_gpu() == 614400000u);
+    const std::string text = overclock_status_text(st);
+    CHECK(text.rfind("GPU capped at 614 MHz by sys-clk (handheld on battery): use the official charger or change the sys-clk settings", 0) == 0);
+    const std::string l = oc_sample_line(60000, st, hz, ClockSensors(), false);
+    CHECK(l.find(" gpu_mhz=614.4 ") != std::string::npos);
+    CHECK(l.find(" gpu_set=921.6:ok:921.6 ") != std::string::npos);   // requested, accepted, read back right after
+    CHECK(l.find(" extmgr=sys-clk extmgr_api=4 capped_by=sys-clk") != std::string::npos);
+}
+
+TEST(sys_clk_cap_text_names_the_charger_state) {
+    CHECK(overclock_ext_cap_text("sys-clk", 768000000u, true, true) ==
+          "GPU capped at 768 MHz by sys-clk (handheld, not the official charger): use the official charger or change the sys-clk settings");
+    CHECK(overclock_ext_cap_text("sys-clk", 614400000u, false, false) ==
+          "GPU capped at 614 MHz by sys-clk: use the official charger or change the sys-clk settings");
+}
+
+TEST(no_other_clock_manager_no_cap_text) {
+    FakeClockBackend f;
+    f.cpu_hz = 1020000000u; f.gpu_hz = 460800000u;
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficial));
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    f.os_sets(f.cpu_hz, 614400000u);
+    c.advance(1000);
+    CHECK(c.verify(OpMode::Handheld));
+    const OverclockStatus st = c.status();
+    CHECK(st.ext_name.empty() && st.ext_cap_gpu() == 0);
+    CHECK(overclock_status_text(st).find("sys-clk") == std::string::npos);
 }
