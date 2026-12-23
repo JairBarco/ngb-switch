@@ -874,6 +874,9 @@ std::string HostFrames::summary() const {
                       w.ns_draw / 1e6, w.ns_tex / 1e6, w.ns_pipe / 1e6, w.ns_desc / 1e6, w.ns_fence / 1e6, w.ns_snap / 1e6,
                       (unsigned long long)w.submits, (unsigned long long)impl_->vk.descriptor_set_reuses());
         out += t;
+        // rc12: frames drawn with the shadow PCF shed (gfx/shadow_pcf_budget.hpp), for the budget's threshold checks.
+        std::snprintf(t, sizeof t, "\npgraph: shadow_pcf shed_frames=%llu", (unsigned long long)w.shadow_pcf_shed_frames);
+        out += t;
         // rc11 P5: state commands the draws recorded and skipped; set and sampler lookups the draw path skipped.
         std::snprintf(t, sizeof t,
                       "\npgraph: binds pipeline=%llu set=%llu push=%llu dynamic=%llu skipped=%llu desc_fast=%llu "

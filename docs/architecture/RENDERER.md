@@ -397,11 +397,18 @@ Map semantics (hardware behaviour as documented for NV2x shadow buffers and as x
   images (MSAA on) are not sampled: such stages read lit.
 - **Unverified on hardware**: the operand order and the exact PCF weights are taken from the documentation; the
   harness frames are the check until a console A/B.
-- **PCF budget (rc11b, opt-in).** `NGB_PGRAPH_SHADOW_PCF_BUDGET=<draws>` (0 = off, the default; `gfx/shadow_pcf_budget.hpp`):
-  a frame that follows one with more shadow-map stages than the budget samples them with one compare (as Shadows Low
-  does), and keeps doing so until a frame has at most 3/4 of the budget. The rc11 console log drew 40-70 thousand
-  shadow-map stages a minute in the level 2 fights, where frames ran late. The diag `GPU` line gets
-  `shadow_pcf_shed_frames=` once a frame was shed. Off, the image is unchanged.
+- **PCF shed under a GPU overrun (rc12, opt-in, untested in play).** `gfx/shadow_pcf_budget.hpp`. Off by default: the
+  Mac routes never engage it (at most one shadow-map stage a frame and a GPU far under 25 ms), so there is no measured
+  gain and nobody has seen it in play. Two independent switches for a console A/B:
+  - `NGB_PGRAPH_SHADOW_PCF_BUDGET=24`: a frame that follows one with more than that many shadow-map stages, while the
+    most recent measured frame took at least 25 ms of GPU time (`NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS`, `0` = draw count
+    only, the rc11b rule), samples them with one compare (as Shadows Low does) until a frame has at most 3/4 of the
+    budget.
+  - `NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=33.3`: a measured frame with at least that much GPU time and any shadow-map draw
+    sheds the PCF for the next 60 frames; another such frame starts the hold again.
+  Without GPU timestamps nothing is shed. To judge it: a level 2 fight with both set and the same fight with neither;
+  send `GPU ... shadow_pcf_shed_frames=`, `HITCHES with_gpu=` and the `HITCH` lines from both. The harness report prints
+  `shadow_pcf shed_frames=`.
 - **Harness (first-mission cave, scale 1.5).** The title draws one 128×128 Z24S8 map per frame (no polygon offset),
   samples it with `GEQUAL`, a linear filter and border addressing, and uses the result's alpha: Legacy and Lit give the
   same image (alpha 1 both ways). Map: a soft character shadow on the ground, small stone shadows on the cave floor,
