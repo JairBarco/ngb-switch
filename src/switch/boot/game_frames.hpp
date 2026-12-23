@@ -131,6 +131,7 @@ public:
         std::uint64_t reuploads = 0, cpu_dxt = 0;
         std::uint64_t evicted_dead = 0;   // evictions of entries Kelvin had replaced (new texels at that address)
         bool bc_on = false;
+        std::uint64_t shadow_pcf_shed = 0;   // rc11b: frames with the shadow PCF shed (NGB_PGRAPH_SHADOW_PCF_BUDGET)
         std::string unsupported;   // texture formats and shader modes we do not model, with counts (may be empty)
     };
     TexCounters tex_counters() const;

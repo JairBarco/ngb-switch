@@ -21,6 +21,7 @@
 #include "../gfx/combiner_glsl.hpp"
 #include "../gfx/nv_renderer.hpp"
 #include "../gfx/pipeline_cache.hpp"
+#include "../gfx/shadow_pcf_budget.hpp"
 #include "gpu_pass_prof.hpp"
 #include "stage_modules.hpp"
 
@@ -347,6 +348,9 @@ public:
         // submits forced by a full staging ring, uploads deferred by the budget, frames whose draw-sampled uploads alone
         // were over it.
         std::uint64_t upload_bytes = 0, ns_upload = 0, staging_flushes = 0, uploads_deferred = 0, upload_over_frames = 0;
+        // rc11b shadow PCF budget (NGB_PGRAPH_SHADOW_PCF_BUDGET, off by default): frames drawn with one shadow compare
+        // instead of the 2x2 PCF because the frame before had more shadow-map draws than the budget.
+        std::uint64_t shadow_pcf_shed_frames = 0;
         // Render-thread phase times (ADR 0041, steady clock, cumulative ns; NGB_PGRAPH_PHASES=0 turns the clock reads
         // off): the whole draw path, and inside it texture lookup and upload, pipeline selection, descriptor sets;
         // fence waits in flush(); the flip's snapshot. Submits counted alongside.
@@ -660,6 +664,7 @@ private:
     // Written on the render thread (set_quality, open), read by Kelvin on the decoding thread (shadow_maps()).
     std::atomic<bool> shadow_maps_{true};
     int shadow_env_ = -1;   // NGB_PGRAPH_SHADOWS: -1 unset (follow NvQuality::shadow_maps), 0 legacy/lit, 1 map
+    gfx::ShadowPcfBudget shadow_pcf_budget_;   // rc11b, NGB_PGRAPH_SHADOW_PCF_BUDGET (gfx/shadow_pcf_budget.hpp), off
     bool z16_sampled_ = false, z24_sampled_ = false;   // the device samples D16 / the Z24S8 stand-in (open())
     std::uint64_t fence_timeout_ns_ = 5000000000ull;   // a submit not done after this is a lost device (NGB_PGRAPH_FENCE_TIMEOUT_MS)
     Img* shadow_source(const gfx::NvShadowSource& zs);

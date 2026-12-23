@@ -1647,7 +1647,10 @@ int main(int argc, char** argv) {
                           "GPU tex_mb=%.1f tex_peak_mb=%.1f tex_budget_mb=%.1f tex_evicted=%llu device_peak_mb=%.1f ",
                           tc.bytes / 1048576.0, tc.peak / 1048576.0, tc.budget / 1048576.0, (unsigned long long)tc.evicted,
                           tc.device_peak / 1048576.0);
-            diag_note(b + platform::format_hit_rate(tc.hits, tc.misses));
+            // rc11b: the shadow PCF budget's frames, only once it has shed one (the line is unchanged otherwise).
+            std::string shed;
+            if (tc.shadow_pcf_shed) shed = " shadow_pcf_shed_frames=" + std::to_string(tc.shadow_pcf_shed);
+            diag_note(b + platform::format_hit_rate(tc.hits, tc.misses) + shed);
             // TEXTURES: one compact line per diag block (cheap: counters sampled by the render thread). cap_fill is the
             // texture cache's bytes over its cap; cpu_dxt counts DXT textures decoded on the CPU (no BC), reuploads
             // textures uploaded again after an eviction, evicted_dead the evictions of entries whose texels the guest
