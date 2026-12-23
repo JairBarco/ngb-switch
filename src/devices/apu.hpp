@@ -218,8 +218,8 @@ public:
         uint64_t lost_trapped = 0, lost_halted = 0, lost_other = 0;
     };
     const FeedStats& feed_stats() const { return feed_; }
-    // rc11 lane C (NGB_APU_TRAP=run, VP thread only; off by default): a pending idle-voice trap no longer stops the voice
-    // processor. The trapping frame plays on; while the trap waits for the guest, further idle voices are skipped (each is
+    // rc11 lane C (VP thread only; the game NRO and the harness turn it on unless NGB_APU_TRAP=0; the class default stays
+    // off for replays and unit tests): a pending idle-voice trap no longer stops the voice processor. The trapping frame plays on; while the trap waits for the guest, further idle voices are skipped (each is
     // reported once the guest acknowledges the one before, as now). Off: the VP stops at the trap until the guest clears it.
     void set_trap_run(bool on) { trap_run_ = on; }
     // rc11 lane C (NGB_APU_STALL_MS, harness/console A/B): the guest-stall pause threshold (kGuestStallNs by default).
