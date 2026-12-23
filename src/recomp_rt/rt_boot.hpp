@@ -56,6 +56,10 @@ struct BootOptions {
     // pusher.on_thread_start lets the game NRO place the thread (core 1, priority 0x2C).
     ngb::dev::PusherOptions pusher;
     bool pusher_set = false;
+    // Deterministic captures (host harness --deterministic-capture): the scheduler waits for a busy async pusher on
+    // progress alone (no 2 s wall-clock give-up) and NGB_SCHED_DEVICE_HOLD_MS is ignored, so guest time never depends
+    // on host load. False everywhere else (the console keeps the wall-clock budget).
+    bool deterministic_device = false;
     // Game speed (ADR 0040, game_speed.hpp): Off everywhere but the game NRO (and harness runs that ask for it); the
     // controller adapts the title's ticks per frame to the wall clock so its simulation keeps real time.
     ngb::rt::GameSpeedConfig game_speed;

@@ -1671,7 +1671,7 @@ bool Scheduler::device_wait_step() {
             return false;
         }
     }
-    if (now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
+    if (cfg_.device_wait_budget_ns >= 0 && now - dev_stall_since_ >= cfg_.device_wait_budget_ns) {  // hung: the guest must not hang with it
         ++stats_.device_wait_timeouts;
         live_device_timeouts_.fetch_add(1, std::memory_order_relaxed);
         dev_gave_up_ = true;

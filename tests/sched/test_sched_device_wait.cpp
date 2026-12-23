@@ -196,6 +196,43 @@ TEST(live_clock_reports_the_wall_time_guest_time_stood_still_behind_a_device) {
     }
 }
 
+TEST(negative_budget_waits_for_the_device_on_progress_alone) {
+    // RC12 deterministic captures: device_wait_budget_ns < 0 never gives up on the wall clock. A device that makes no
+    // progress for longer than a (short) budget is waited for, so guest time does not depend on how long the host took;
+    // with the budget the same run gives up and the clock moves on (the rc12 lane T divergence on a loaded host).
+    FOR_EACH_BACKEND(b) {
+        auto run = [&](int64_t budget, uint64_t* timeouts, uint64_t* sleeps_seen) {
+            FakeDevice d;
+            Config c = device_cfg(b, d);
+            c.device_wait_budget_ns = budget;
+            Scheduler s(c);
+            std::thread dev([&] {   // busy for 120 ms of wall time with no progress (host starved the pusher), then idle
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+                d.busy.store(false, std::memory_order_release);
+            });
+            ngb_handle h;
+            uint64_t wakes = 0;
+            s.create_thread([&] {
+                for (int i = 0; i < 3; ++i) {
+                    s.sleep_ns(ms(10));
+                    ++wakes;
+                }
+            }, 8, &h);
+            CHECK(s.run() == RunResult::AllExited);
+            dev.join();
+            *timeouts = s.stats().device_wait_timeouts;
+            *sleeps_seen = wakes;
+            return s.now_ns();
+        };
+        uint64_t t_budget = 0, t_none = 0, w1 = 0, w2 = 0;
+        run(ms(20), &t_budget, &w1);
+        const int64_t end = run(-1, &t_none, &w2);
+        CHECK(t_budget >= 1);   // the wall-clock budget fired while the device was busy
+        CHECK(t_none == 0);     // progress only: never
+        CHECK(end == ms(30) && w2 == 3);
+    }
+}
+
 TEST(device_that_never_progresses_is_given_up) {
     // A hung device (busy forever, no progress) must not hang the guest: after device_wait_budget_ns of wall time
     // without progress the dispatcher treats it as idle, counts a timeout, and the clock moves on.
