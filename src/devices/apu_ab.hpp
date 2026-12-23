@@ -27,6 +27,9 @@
 //   NGB_APU_STALL_MS=<1..2000>   the guest-fed voices pause only after the guest thread has been stalled this long. Default
 //                        200 ms since rc11b (kDefaultStallMs; 50 ms = the ADR 0046 rc11 value): no music/voice fade-out
 //                        on short hitches (host stall harness, 120 ms stalls: 102 pauses -> 0, no replays).
+//   NGB_APU_CONCEAL=fade (RC12, default replay) on an output underrun the pacer decays the last sample over 2 ms and then
+//                        plays silence, instead of replaying the last 20 ms played (ping-pong) under a 50 ms fade: no
+//                        audio is repeated. The AUDIO line's replayed_ms / synth_ms / silence_ms say what was heard.
 // An unrecognised value is ignored (off) and named in `warn`.
 #pragma once
 #include <cstdlib>
@@ -52,10 +55,11 @@ struct ApuAbFlags {
     unsigned list_mute = 0;  // bit 0: 2D list, bit 1: 3D list, bit 2: multipass list
     static constexpr platform::Interp kDefaultSrc = platform::Interp::Sinc;
     platform::Interp src = kDefaultSrc;  // NGB_APU_SRC
+    bool conceal_fade = false;  // NGB_APU_CONCEAL=fade
     std::string warn;        // unrecognised values (for the boot log)
 
     bool any() const {
-        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc;
+        return pace_guest || feed_hold_off || bins_front || scalar || vp_guest || reverb || reverb_off || reverb_scene_off || !trap_run || stall_ms != kDefaultStallMs || list_mute || src != kDefaultSrc || conceal_fade;
     }
     std::string describe() const {
         std::string s;
@@ -72,6 +76,7 @@ struct ApuAbFlags {
         if (stall_ms != kDefaultStallMs) s += " NGB_APU_STALL_MS=" + std::to_string(stall_ms);
         if (src == platform::Interp::Cubic) s += " NGB_APU_SRC=cubic";
         if (src == platform::Interp::Linear) s += " NGB_APU_SRC=linear";
+        if (conceal_fade) s += " NGB_APU_CONCEAL=fade";
         return s.empty() ? s : s.substr(1);
     }
 
@@ -126,6 +131,10 @@ struct ApuAbFlags {
             if (is(v, "cubic")) f.src = platform::Interp::Cubic;
             else if (is(v, "linear")) f.src = platform::Interp::Linear;
             else if (*v && !is(v, "sinc")) f.warn += " NGB_APU_SRC=" + std::string(v);
+        }
+        if (const char* v = get("NGB_APU_CONCEAL")) {
+            if (is(v, "fade")) f.conceal_fade = true;
+            else if (*v && !is(v, "replay")) f.warn += " NGB_APU_CONCEAL=" + std::string(v);
         }
         if (!f.warn.empty()) f.warn = f.warn.substr(1);
         return f;

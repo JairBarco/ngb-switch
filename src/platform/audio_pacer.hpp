@@ -38,6 +38,7 @@ struct PacerConfig {
     unsigned fade_frames = 96;      // 2 ms
     unsigned replay_frames = 960;   // concealment replays the last 20 ms played, ping-pong (no seam click) ...
     unsigned hold_frames = 2400;    // ... fading out over 50 ms; 0 = just the fade_frames decay of the last sample
+                                    // (NGB_APU_CONCEAL=fade, apu_ab.hpp: no audio is repeated)
     unsigned max_ppm = 5000;        // drift correction bound
     double smooth_s = 0.5;          // fill smoothing time constant
     double integral_s = 15.0;       // integral time of the drift controller; 0 = proportional only
@@ -51,6 +52,10 @@ public:
         uint64_t played_frames = 0;     // frames handed to the device since the first start (sound or concealment)
         uint64_t underruns = 0;         // starvations while playing (each one a fade to silence)
         uint64_t concealed_frames = 0;  // silence / decay frames handed out after the first start
+        // What the concealed frames were (they add up to concealed_frames): frames replayed from the tail of what was
+        // just played (repeated audio), frames made up by decaying the last sample (synthesized), and plain silence
+        // (missing audio). An underrun count alone does not say how much of each was heard.
+        uint64_t replayed_frames = 0, synthesized_frames = 0, silence_frames = 0;
         uint64_t dropped_frames = 0;    // frames cut on overflow
         uint64_t starts = 0;            // starts and restarts after an underrun
         uint64_t fill_sum = 0, fill_reads = 0;  // ring fill at each request while playing (average = sum / reads)
@@ -227,6 +232,9 @@ public:
         s.played_frames = played_.load(std::memory_order_relaxed);
         s.underruns = underruns_.load(std::memory_order_relaxed);
         s.concealed_frames = concealed_.load(std::memory_order_relaxed);
+        s.replayed_frames = replayed_.load(std::memory_order_relaxed);
+        s.synthesized_frames = synthesized_.load(std::memory_order_relaxed);
+        s.silence_frames = silence_.load(std::memory_order_relaxed);
         s.dropped_frames = dropped_.load(std::memory_order_relaxed);
         s.starts = starts_.load(std::memory_order_relaxed);
         s.fill_sum = fill_sum_.load(std::memory_order_relaxed);
@@ -279,18 +287,21 @@ private:
     }
     // Frames [from, n): the last sample played decays to 0 over fade_frames (after an underrun), then silence.
     void conceal(int16_t* out, size_t from, size_t n) {
+        size_t replayed = 0, synthesized = 0;
         for (size_t i = from; i < n; ++i) {
             if (decay_left_) {
                 const float g = float(decay_left_) / float(decay_total_ + 1);
                 if (decay_total_ == c_.fade_frames && !(c_.hold_frames && c_.replay_frames && tail_n_)) {
                     out[i * 2] = clamp16(last_[0] * g);
                     out[i * 2 + 1] = clamp16(last_[1] * g);
+                    ++synthesized;
                 } else {
                     // Ping-pong through the tail, newest sample first: continuous with what was just played.
                     const size_t L = tail_n_, t = decay_total_ - decay_left_ + 1, p = t % (2 * L);
                     const size_t idx = p < L ? L - 1 - p : p - L;
                     out[i * 2] = clamp16(tail_[idx * 2] * g);
                     out[i * 2 + 1] = clamp16(tail_[idx * 2 + 1] * g);
+                    ++replayed;
                 }
                 --decay_left_;
             } else {
@@ -299,6 +310,9 @@ private:
         }
         if (started_ && n > from) {
             concealed_.fetch_add(n - from, std::memory_order_relaxed);
+            replayed_.fetch_add(replayed, std::memory_order_relaxed);
+            synthesized_.fetch_add(synthesized, std::memory_order_relaxed);
+            silence_.fetch_add(n - from - replayed - synthesized, std::memory_order_relaxed);
             played_.fetch_add(n - from, std::memory_order_relaxed);
         }
     }
@@ -317,7 +331,7 @@ private:
     size_t tail_n_ = 0;
     int16_t last_[2] = {0, 0};
     std::atomic<uint64_t> reads_{0}, played_{0}, underruns_{0}, concealed_{0}, dropped_{0}, starts_{0}, fill_sum_{0},
-        fill_reads_{0}, fill_min_{0}, fill_max_{0}, fill_{0};
+        fill_reads_{0}, fill_min_{0}, fill_max_{0}, fill_{0}, replayed_{0}, synthesized_{0}, silence_{0};
     std::atomic<int64_t> ratio_ppm_{0};
     std::atomic<bool> playing_flag_{false};
 };

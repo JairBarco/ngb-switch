@@ -149,6 +149,9 @@ TEST(audio_line) {
     ps.fill_max = 4800;
     ps.fill = 2400;
     ps.ratio_ppm = -120;
+    ps.replayed_frames = 2400;
+    ps.synthesized_frames = 96;
+    ps.silence_frames = 2304;
     AudioCounters c = audio_counters(ps, 2880, 1792);
     c.paced = true;
     c.out_frames = 4800000;
@@ -160,7 +163,8 @@ TEST(audio_line) {
     CHECK(format_audio_counters(c) ==
           "AUDIO vp_pace=wall secs=100.0 underruns=5 underruns_per_s=0.05 latency_ms=97.3 fill_ms=50.0 fill_avg_ms=60.0 "
           "fill_min_ms=20.0 fill_max_ms=100.0 target_ms=60.0 drift_ppm=-120 concealed_ms=100.0 dropped_ms=10.0 starts=6 "
-          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0 clipped=77 clipped_blocks=9");
+          "out_frames=4800000 nonsilent=4000000 vp_frames=150000 vp_skipped=12 sink_dropped=0 clipped=77 clipped_blocks=9 "
+          "replayed_ms=50.0 synth_ms=2.0 silence_ms=48.0");
 }
 
 TEST(apu_voices_line) {

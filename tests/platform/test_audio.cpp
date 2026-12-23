@@ -629,6 +629,38 @@ TEST(pacer_underrun_replays_the_tail_then_fades_to_silence_without_clicks) {
     CHECK(clicks == 0);
     CHECK(loud > 300);      // replayed, not an instant cut to silence
     CHECK(tail_loud == 0);  // and silent once the hold has faded
+    // RC12 accounting: the 50 ms hold is repeated audio, the rest is missing; nothing is unaccounted for.
+    CHECK(st.replayed_frames == c.hold_frames && st.synthesized_frames == 0);
+    CHECK(st.silence_frames > 0 && st.replayed_frames + st.synthesized_frames + st.silence_frames == st.concealed_frames);
+}
+
+// NGB_APU_CONCEAL=fade (hold_frames = 0): the same starvation with no repeated audio: a 2 ms decay, then silence.
+TEST(pacer_fade_recovery_repeats_nothing_and_accounts_for_every_concealed_frame) {
+    AudioRing r(9600);
+    PacerConfig c;
+    c.hold_frames = 0;
+    AudioPacer p(r, c);
+    std::vector<int16_t> in(2 * 4800), out(2 * 256);
+    double ph = 0;
+    for (size_t i = 0; i < 4800; ++i, ph += kTwoPi * 220 / 48000) in[2 * i] = in[2 * i + 1] = int16_t(8000 * std::sin(ph));
+    r.write(in.data(), 4800);
+    int prev = 0, worst = 0;
+    unsigned late_loud = 0;
+    for (int k = 0; k < 60; ++k) {
+        p.read(out.data(), 256);
+        for (int i = 0; i < 256; ++i) {
+            worst = std::max(worst, std::abs(out[2 * i] - prev));
+            prev = out[2 * i];
+            if (k >= 20 && out[2 * i]) ++late_loud;  // 13 ms after the ring ran dry: already silent
+        }
+    }
+    const auto st = p.stats();
+    CHECK(st.underruns == 1);
+    CHECK(st.replayed_frames == 0);
+    CHECK(st.synthesized_frames > 0 && st.synthesized_frames <= c.fade_frames);
+    CHECK(st.replayed_frames + st.synthesized_frames + st.silence_frames == st.concealed_frames);
+    CHECK(late_loud == 0);
+    CHECK(worst < 8000 * kTwoPi * 220 / 48000 * 1.1 + 8000.0 / 96 + 2);  // no step larger than the tone's slope plus the decay's
 }
 
 TEST(pacer_fast_producer_is_cut_back_without_overflow) {
