@@ -169,6 +169,18 @@ performance. rc10.1 (`gfx::dyn_res_plan_for`, `src/gfx/quality_map.hpp`):
 - Budget = the lock's frame time capped by the GPU knee (`dyn_res_budget_ms`, 20 ms): 16.7 ms at 60, 20 ms at 30 (the
   rc6/rc10 fence wait grows past about 20 GPU ms per flip). `NGB_DYN_RES_KNEE_MS` moves the knee, `NGB_DYN_RES_LEGACY=1`
   restores the rc10 controller (start at the ceiling, floor 1.0, 1000 / fps).
+- rc11c (default on, supervisor 2026-12-23): three changes to when the scale steps down.
+  - Fence wait. The render thread's fence wait per flip is a second "over budget" signal (4 ms; `NGB_DYN_RES_FENCE_MS`
+    moves it, `=0` is off). The timestamp queries cover the game's own passes only: in the rc11b console log (diag-007)
+    one minute at scale 2.25 has `gpu_ms=10.75` per flip, under 0.95 x 16.7, with `fence_ms=15.12` (55 flips a second),
+    and the scale stayed at 2.25 for 86.8 s. A window at or over the threshold counts as over budget (one step per
+    cooldown, no jump); a step up needs the wait under half of it. In-level blocks of the same log wait 0.03-1.8 ms.
+    `DYN_RES` lines carry `fence_ms= fence_at_ms= fence_downs=`.
+  - Headroom. At a 60 fps target the step-down threshold is 85 % of the budget (14.2 ms), not 95 % (15.9 ms, which left
+    0.8 ms of the frame for everything the timestamps do not cover). At 30 the 20 ms knee already is the headroom.
+  - Panic step. One window over 1.5 x budget steps at once instead of after two (the 2 s cooldown still spaces changes).
+  `NGB_DYN_RES_HEADROOM=0` restores the rc11b thresholds; `NGB_DYN_RES_LEGACY=1` turns all three off with the rest.
+  Not console-tested: the host harness has no dynamic resolution, so the proof is the next console log.
 - `RENDER_SCALE` gains `floor=`, `budget_ms=` and `time_s=` (seconds at each scale over the session); `scripts/diag-summary`
   prints them as "render scale ... time at scale".
 - Shadows stay on in every preset (the lit fallback looked wrong on the console). Cost per level: Low compares once,
