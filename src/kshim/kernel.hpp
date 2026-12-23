@@ -204,6 +204,10 @@ public:
         // blocked_ns by cause (the rest is worker_wait_ns): synchronous reads on the guest thread, and overlapped
         // reads the completion point read itself (the worker had not started them).
         uint64_t sync_blocked_ns = 0, stolen_blocked_ns = 0;
+        // File opens (NtCreateFile/IoCreateFile/NtOpenFile: path resolve, stat, open, the zpack container open), host
+        // time on the guest thread while guest time stands still; not part of blocked_ns (rc12: rule IO in or out).
+        uint64_t opens = 0, open_ns = 0, max_open_ns = 0;
+        uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
     };
@@ -221,6 +225,7 @@ public:
     // IWaitTarget (dispatcher state lives in guest memory)
     bool try_satisfy(uint32_t key, uint32_t tid) override;
     bool is_signalled(uint32_t key, uint32_t tid) override;
+    bool take_abandoned(uint32_t key) override;
 
     // ================= exports (typed; names match xboxkrnl.exe) =================
     // Ex / pool

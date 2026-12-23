@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
+import fnmatch
 import hashlib
 import json
 import os
@@ -180,8 +181,9 @@ def _encode_block(backend: Backend, raw: bytes, level: int) -> Tuple[bytes, bool
 
 
 def pack_file(src: str, dst: str, backend: Backend, level: int = DEFAULT_LEVEL, shift: int = DEFAULT_SHIFT,
-              pool: Optional[concurrent.futures.Executor] = None, batch: int = 64) -> Tuple[int, int]:
-    """Write the container for `src` to `dst`. Returns (original bytes, container bytes)."""
+              pool: Optional[concurrent.futures.Executor] = None, batch: int = 64, store_raw: bool = False) -> Tuple[int, int]:
+    """Write the container for `src` to `dst`. Returns (original bytes, container bytes). store_raw: every block stored
+    uncompressed (POLICY_RAW)."""
     if not MIN_SHIFT <= shift <= MAX_SHIFT:
         raise ZpackError("block shift %d outside %d..%d" % (shift, MIN_SHIFT, MAX_SHIFT))
     bs = 1 << shift
@@ -213,7 +215,8 @@ def pack_file(src: str, dst: str, backend: Backend, level: int = DEFAULT_LEVEL, 
                     k = hashlib.blake2b(raw, digest_size=20).digest()
                     keys.append(k)
                     todo.append(raw if k not in seen else None)
-                enc = list(mapper(lambda r: None if r is None else _encode_block(backend, r, level), todo))
+                enc = list(mapper(lambda r: None if r is None else ((r, True) if store_raw else _encode_block(backend, r, level)),
+                                  todo))
                 for raw, k, e in zip(raws, keys, enc):
                     if k in seen:
                         off, word = seen[k]
@@ -624,8 +627,11 @@ def _prep(args):
     return _encode_block(backend, raw, level), _chunk_hashes(raw)
 
 
-def _pack_file_v2(st: _V2State, src: str, rel: str, dst: str, batch: int = 64) -> Tuple[int, int]:
-    """Write the v2 container for `src` (tree path `rel`) to `dst`. Returns (original bytes, container bytes)."""
+def _pack_file_v2(st: _V2State, src: str, rel: str, dst: str, batch: int = 64, policy: Optional[str] = None) -> Tuple[int, int]:
+    """Write the v2 container for `src` (tree path `rel`) to `dst`. Returns (original bytes, container bytes).
+    policy POLICY_INDEPENDENT / POLICY_RAW: no block names another file or a prefix (every block decodes on its own;
+    same-file duplicates still share bytes), and with POLICY_RAW every block is stored uncompressed."""
+    alone = policy in (POLICY_INDEPENDENT, POLICY_RAW)
     shift, bs, backend, level, pool = st.shift, 1 << st.shift, st.backend, st.level, st.pool
     mapper = pool.map if pool is not None else map
     size = os.path.getsize(src)
@@ -655,7 +661,7 @@ def _pack_file_v2(st: _V2State, src: str, rel: str, dst: str, batch: int = 64) -
                     key = (hashlib.blake2b(raw, digest_size=20).digest(), len(raw))
                     if key in seen:
                         cls.append(("same", seen[key]))
-                    elif key in st.blk_index:
+                    elif key in st.blk_index and not alone:
                         cls.append(("dup", st.blk_index[key]))
                         seen[key] = first + k
                     else:
@@ -663,6 +669,8 @@ def _pack_file_v2(st: _V2State, src: str, rel: str, dst: str, batch: int = 64) -
                         seen[key] = first + k
                 enc_ix = [k for k, c in enumerate(cls) if c[0] == "enc"]
                 prepped = dict(zip(enc_ix, mapper(_prep, [(raws[k], backend, level) for k in enc_ix])))
+                if policy == POLICY_RAW:
+                    prepped = {k: ((raws[k], True), h) for k, (_, h) in prepped.items()}
                 # 2. decide (sequential, in block order): candidate by chunk votes, trial compress on the pool
                 ids: Dict[int, int] = {}
                 by_id: Dict[int, int] = {}
@@ -681,7 +689,7 @@ def _pack_file_v2(st: _V2State, src: str, rel: str, dst: str, batch: int = 64) -
                         if t is not None:
                             votes[t] += 1
                     cand = None
-                    if votes:
+                    if votes and not alone:
                         cand, n = min(votes.items(), key=lambda kv: (-kv[1], kv[0]))
                         if n < MIN_VOTES:
                             cand = None
@@ -848,22 +856,51 @@ def _test_corrupt_v2(container: str, field: str, value) -> str:
 
 # ---- trees ------------------------------------------------------------------------------------------------------
 
+POLICY_INDEPENDENT = "independent"   # every block decodes on its own (no reference to another file or a prefix)
+POLICY_RAW = "raw"                   # independent and stored uncompressed (no decode at all; byte-identical either way)
+POLICIES = (POLICY_INDEPENDENT, POLICY_RAW)
+
+
+def parse_policy(text: str) -> List[Tuple[str, str]]:
+    """RC12 5.1 latency policy file: one rule per line, `<independent|raw> <glob>` (relative tree path, '/', matched
+    case-insensitively with fnmatch), '#' comments. The first matching rule wins. Local only: the globs name game files."""
+    rules = []
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0] not in POLICIES:
+            raise ZpackError("latency policy line %d: expected '<independent|raw> <glob>'" % n)
+        rules.append((parts[0], parts[1].strip().replace("\\", "/").lower()))
+    return rules
+
+
+def policy_for(rules, relf: str) -> Optional[str]:
+    low = relf.lower()
+    for pol, glob in rules:
+        if fnmatch.fnmatchcase(low, glob):
+            return pol
+    return None
+
+
 def pack_tree(src_root: str, dst_root: str, backend: Backend, level: int = DEFAULT_LEVEL,
               jobs: Optional[int] = None, shift: int = DEFAULT_SHIFT, keep_raw: Tuple[str, ...] = (),
-              version: int = VERSION) -> Dict:
+              version: int = VERSION, policy: Tuple[Tuple[str, str], ...] = ()) -> Dict:
     """Pack every regular file under src_root into the same relative path under dst_root. Totals only.
 
     keep_raw: relative paths ('/'-separated, compared case-insensitively) copied as they are instead of packed, for
     files the console reads outside the VFS (default.xbe: the boot loader and the save-path setup read it directly).
     version 1 (default) writes one independent container per file; version 2 (ADR 0034) lets a block name a block of
     an earlier file or of its own file (delta and dedupe) and writes the v2 layout for every file, so one tree has one
-    version. The output depends only on the input, the level, the backend and libzstd, never on `jobs`."""
+    version. The output depends only on the input, the level, the backend and libzstd, never on `jobs`.
+    policy: (POLICY_*, glob) rules (parse_policy) for latency-critical files: independent blocks, or raw storage."""
     if version not in (VERSION, VERSION_2):
         raise ZpackError("unsupported zpack version %r" % (version,))
     if not MIN_SHIFT <= shift <= MAX_SHIFT:
         raise ZpackError("block shift %d outside %d..%d" % (shift, MIN_SHIFT, MAX_SHIFT))
     t0 = time.monotonic()
-    files = orig = stored = raw_files = 0
+    files = orig = stored = raw_files = policy_files = 0
     raw_set = {k.replace(os.sep, "/").lower() for k in keep_raw}
     jobs = jobs or os.cpu_count() or 1
     src_root = os.path.realpath(src_root)
@@ -883,16 +920,19 @@ def pack_tree(src_root: str, dst_root: str, backend: Backend, level: int = DEFAU
                     shutil.copyfile(sp, os.path.join(out, f))
                     a = b = os.path.getsize(sp)
                     raw_files += 1
-                elif st is not None:
-                    a, b = _pack_file_v2(st, sp, relf, os.path.join(out, f))
                 else:
-                    a, b = pack_file(sp, os.path.join(out, f), backend, level, shift, pool)
+                    pol = policy_for(policy, relf)
+                    policy_files += pol is not None
+                    if st is not None:
+                        a, b = _pack_file_v2(st, sp, relf, os.path.join(out, f), policy=pol)
+                    else:
+                        a, b = pack_file(sp, os.path.join(out, f), backend, level, shift, pool, store_raw=pol == POLICY_RAW)
                 files += 1
                 orig += a
                 stored += b
     res = {"files": files, "original_bytes": orig, "stored_bytes": stored, "seconds": round(time.monotonic() - t0, 1),
            "backend": backend.name, "level": level, "block_shift": shift, "kept_raw": raw_files,
-           "zpack_version": version}
+           "zpack_version": version, "policy_files": policy_files}
     if st is not None:
         res.update({"ref_blocks": st.refs, "dup_blocks": st.dups, "base_files": len(st.base_files)})
     return res
@@ -938,21 +978,31 @@ def ensure_venv(cache_dir: str, offline: bool, log: Callable[[str], None] = lamb
 
 def pack_tree_any(src_root: str, dst_root: str, cache_dir: str, offline: bool = False, level: int = DEFAULT_LEVEL,
                   log: Callable[[str], None] = lambda s: None, keep_raw: Tuple[str, ...] = (),
-                  version: int = VERSION) -> Dict:
-    """pack_tree with the first backend found here, else inside the hash-locked virtualenv (as a subprocess)."""
+                  version: int = VERSION, policy: Tuple[Tuple[str, str], ...] = ()) -> Dict:
+    """pack_tree with the first backend found here, else inside the hash-locked virtualenv (as a subprocess).
+    NGB_ZPACK_POLICY=<file> (local packaging knob, off by default) supplies the latency policy (parse_policy) when the
+    caller passes none: `ngb install` / `ngb package` then store the listed files with independent or raw blocks."""
     keep_raw = tuple(str(k) for k in keep_raw)
+    if not policy and os.environ.get("NGB_ZPACK_POLICY"):
+        path = os.environ["NGB_ZPACK_POLICY"]
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                policy = tuple(parse_policy(fh.read()))
+        except OSError as e:
+            raise ZpackError("NGB_ZPACK_POLICY: cannot read %s (%s)" % (path, e))
+        log("zpack: latency policy %s: %d rule(s)" % (path, len(policy)))
     be = find_backend()
     if be is not None:
         log("zpack: zstd backend %s, level %d, version %d" % (be.name, level, version))
-        return pack_tree(src_root, dst_root, be, level, keep_raw=keep_raw, version=version)
+        return pack_tree(src_root, dst_root, be, level, keep_raw=keep_raw, version=version, policy=tuple(policy))
     py = ensure_venv(cache_dir, offline, log)
     log("zpack: zstd backend zstandard (virtualenv %s), level %d" % (os.path.dirname(os.path.dirname(py)), level))
     # The child imports this file by path and calls pack_tree; the folders travel inside the code string (repr),
     # already validated by the package stage, so the child parses no arguments.
     code = ("import json, sys; sys.path.insert(0, %r); import zpack; "
-            "print(json.dumps(zpack.pack_tree(%r, %r, zpack.find_backend(), %d, keep_raw=%r, version=%d)))"
+            "print(json.dumps(zpack.pack_tree(%r, %r, zpack.find_backend(), %d, keep_raw=%r, version=%d, policy=%r)))"
             % (os.path.dirname(os.path.abspath(__file__)), os.path.realpath(src_root), os.path.realpath(dst_root),
-               int(level), keep_raw, int(version)))
+               int(level), keep_raw, int(version), tuple((str(a), str(b)) for a, b in policy)))
     r = subprocess.run([py, "-I", "-B", "-c", code], capture_output=True, text=True)
     if r.returncode != 0:
         raise ZpackError("zpack in the virtualenv failed (exit %d): %s" % (r.returncode, (r.stderr or "")[-800:]))
