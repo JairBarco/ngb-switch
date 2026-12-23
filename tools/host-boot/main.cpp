@@ -228,7 +228,7 @@ struct HostAudio {
                 if (dev_wav.ok()) dev_wav.write(buf, 512);
                 if (!timeline_path.empty() && ++dev_reads % 94 == 0) {   // about once a second of device time
                     auto p = pacer->stats();
-                    uint64_t f[9], vd[4];
+                    uint64_t f[ngb::boot::kApuFeedCounters], vd[4];
                     ngb::boot::apu_feed_counters(f);
                     ngb::boot::apu_vp_diag(vd);
                     dev_rows.push_back({std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -255,12 +255,15 @@ struct HostAudio {
             }
         }
         {
-            uint64_t f[9];
+            uint64_t f[ngb::boot::kApuFeedCounters];
             ngb::boot::apu_feed_counters(f);
             std::printf("apu_feed: ssl_flips=%llu ssl_stale=%llu ring_voices=%llu ring_stale=%llu held_frames=%llu holds=%llu "
                         "hold_timeouts=%llu stall_pauses=%llu stall_frames=%llu\n", (unsigned long long)f[0],
                         (unsigned long long)f[1], (unsigned long long)f[2], (unsigned long long)f[3], (unsigned long long)f[4],
                         (unsigned long long)f[5], (unsigned long long)f[6], (unsigned long long)f[7], (unsigned long long)f[8]);
+            // rc11 lane C: VP-thread time lost by the front end's mode (a 32-sample frame is 2/3 ms), and idle-voice traps.
+            std::printf("apu_lost: trapped_ms=%.1f halted_ms=%.1f other_ms=%.1f traps=%llu\n", double(f[9]) * 2 / 3,
+                        double(f[10]) * 2 / 3, double(f[11]) * 2 / 3, (unsigned long long)f[12]);
             const auto st = engine->stats();
             std::printf("apu_mix: clipped=%llu clipped_blocks=%llu adpcm_rewrites=%llu gain_steps=%llu hard_starts=%llu "
                         "hard_stops=%llu\n",

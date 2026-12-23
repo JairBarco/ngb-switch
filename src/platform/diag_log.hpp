@@ -113,6 +113,10 @@ struct ApuVoiceCounters {
     bool feed = false;
     uint64_t rings = 0, ring_stale = 0, ssl_stale = 0, held_frames = 0, holds = 0, holds_given_up = 0;
     uint64_t stall_pauses = 0, stall_frames = 0;
+    // rc11 lane C, appended when `feed` is set: " trap_lost_ms=.. halt_lost_ms=.. other_lost_ms=.. traps=..": voice
+    // processor time lost (not run, never made up) while the FE was trapped / halted / otherwise not runnable, and the
+    // idle-voice traps raised.
+    uint64_t lost_trapped = 0, lost_halted = 0, lost_other = 0, traps = 0;
 };
 std::string format_apu_voices(const ApuVoiceCounters& c);
 
