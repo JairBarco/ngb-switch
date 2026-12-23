@@ -417,15 +417,19 @@ bool SchedAdapter::satisfy(Waiter& w, uint32_t key) {
         uint32_t idx = 0;
         while (idx < w.count && w.keys[idx] != key) ++idx;
         if (idx < w.count && w.target->try_satisfy(key, tid)) {
-            w.status = st::WAIT_0 + idx;
+            w.status = (w.target->take_abandoned(key) ? st::ABANDONED_WAIT_0 : st::WAIT_0) + idx;
             ok = true;
         }
     } else {
         ok = true;
         for (uint32_t i = 0; i < w.count && ok; ++i) ok = w.target->is_signalled(w.keys[i], tid);
         if (ok) {
-            for (uint32_t i = 0; i < w.count; ++i) w.target->try_satisfy(w.keys[i], tid);
-            w.status = st::WAIT_0;
+            bool ab = false;
+            for (uint32_t i = 0; i < w.count; ++i) {
+                w.target->try_satisfy(w.keys[i], tid);
+                ab |= w.target->take_abandoned(w.keys[i]);
+            }
+            w.status = ab ? st::ABANDONED_WAIT_0 : st::WAIT_0;
         }
     }
     acting_for_ = nullptr;
@@ -459,13 +463,17 @@ NTSTATUS_ SchedAdapter::wait(kshim::IWaitTarget& target, const uint32_t* keys, u
     // Already satisfiable: take it now (wait-any: lowest index; wait-all: all or nothing).
     if (!wait_all) {
         for (uint32_t i = 0; i < count; ++i)
-            if (target.try_satisfy(keys[i], tid)) return st::WAIT_0 + i;
+            if (target.try_satisfy(keys[i], tid)) return (target.take_abandoned(keys[i]) ? st::ABANDONED_WAIT_0 : st::WAIT_0) + i;
     } else {
         bool all = true;
         for (uint32_t i = 0; i < count && all; ++i) all = target.is_signalled(keys[i], tid);
         if (all) {
-            for (uint32_t i = 0; i < count; ++i) target.try_satisfy(keys[i], tid);
-            return st::WAIT_0;
+            bool ab = false;
+            for (uint32_t i = 0; i < count; ++i) {
+                target.try_satisfy(keys[i], tid);
+                ab |= target.take_abandoned(keys[i]);
+            }
+            return ab ? st::ABANDONED_WAIT_0 : st::WAIT_0;
         }
     }
     if (timeout && *timeout == 0) {

@@ -225,6 +225,7 @@ public:
     // IWaitTarget (dispatcher state lives in guest memory)
     bool try_satisfy(uint32_t key, uint32_t tid) override;
     bool is_signalled(uint32_t key, uint32_t tid) override;
+    bool take_abandoned(uint32_t key) override;
 
     // ================= exports (typed; names match xboxkrnl.exe) =================
     // Ex / pool

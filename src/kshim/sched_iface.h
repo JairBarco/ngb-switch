@@ -27,6 +27,9 @@ public:
     virtual bool try_satisfy(uint32_t key, uint32_t tid) = 0;
     // Non-consuming test (used for WaitAll before consuming any object).
     virtual bool is_signalled(uint32_t key, uint32_t tid) = 0;
+    // After a successful try_satisfy: true once if the object was an abandoned mutant (its owner exited holding it),
+    // clearing the mark, so the wait returns STATUS_ABANDONED_WAIT_0 + index as on NT.
+    virtual bool take_abandoned(uint32_t key) { (void)key; return false; }
 };
 
 struct ThreadStart {
