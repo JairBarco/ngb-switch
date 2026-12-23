@@ -32,6 +32,21 @@ WAIT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)?WAIT\b")
 HEAP_KEYS = ("heap", "textures", "targets", "rings", "guest_window", "code", "zpack", "audio", "stacks")
 
 
+def guest_clock_lines(r):
+    """RC12 3.1: per block, guest time against what the guest thread did (CPU, idle jumps, device waits)."""
+    out = []
+    prev = {}
+    for g in r.guest_clock:
+        d = {k: num(g.get(k)) - num(prev.get(k)) for k in ("guest_ms", "guest_cpu_ms", "idle_jump_ms", "device_wait_ms",
+                                                           "device_waits", "hold_releases")}
+        out.append("guest clock block: guest +%.0f ms | guest-thread cpu +%.0f ms | idle jumps +%.0f ms | device waits "
+                   "+%.0f (%.0f ms wall, guest time still) | hold releases +%.0f" % (
+                       d["guest_ms"], d["guest_cpu_ms"], d["idle_jump_ms"], d["device_waits"], d["device_wait_ms"],
+                       d["hold_releases"]))
+        prev = g
+    return out
+
+
 def num(s, default=0.0):
     try:
         return float(s)
@@ -82,6 +97,7 @@ class Run:
         self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
         self.gs_backoff = None  # last GAME_SPEED_BACKOFF line (rc7: the controller's step-down backoff)
         self.waits_line = None  # last WAITS line (diag log)
+        self.guest_clock = []  # GUEST_CLOCK lines (RC12: where guest time came from), cumulative, one per block
         self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
         self.pusher_line = None  # last PUSHER line (ADR 0041)
         self.guest_stats = []   # GUEST_STATS lines (boot-ui.log), one per 10 s of presented frames
@@ -208,6 +224,8 @@ def parse(name, text):
             r.gs_backoff = rest
         elif word == "WAITS":
             r.waits_line = rest
+        elif word == "GUEST_CLOCK":
+            r.guest_clock.append(kv(rest))
         elif word == "RENDER_PHASES":
             if rest.startswith("flips="):
                 r.phases.append(rest)
@@ -653,6 +671,8 @@ def render(r, syms=None, top=8):
         tl = tick_timeline(r.ticks)
         p("game fps (10 s windows, from TICK lines): %s" % tl[:200] if tl else "game fps: not logged")
     for line in under30_lines(r):
+        p(line)
+    for line in guest_clock_lines(r):
         p(line)
     if r.game_speed:
         gd = kv(r.game_speed)

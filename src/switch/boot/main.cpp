@@ -1820,6 +1820,17 @@ int main(int argc, char** argv) {
                           (unsigned long long)tc.flip_timeouts, (unsigned long long)(tc.full_wait_us / 1000),
                           (unsigned long long)tc.full_waits, waited / 1000000, rean, vb);
             diag_note(b);
+            // RC12 3.1: where guest time came from, so a slow guest (reanchors with little flip or vblank wait) splits
+            // into guest-thread CPU, idle jumps and device waits (the idle dispatcher waiting for a busy pusher while
+            // guest time stands still, ADR 0033). Cumulative, like WAITS; wall time is the block's t.
+            long long gc[NGB_BOOT_GUEST_CLOCK] = {};
+            ngb_boot_guest_clock(gc);
+            const std::int64_t gcpu = thread_cpu_ns(boot_thread.handle);
+            std::snprintf(b, sizeof b,
+                          "GUEST_CLOCK guest_ms=%lld guest_cpu_ms=%lld idle_jump_ms=%lld device_wait_ms=%lld device_waits=%lld "
+                          "device_wait_timeouts=%lld hold_releases=%lld",
+                          gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
+            diag_note(b);
             // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
             std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
