@@ -50,6 +50,7 @@
 #include "diag_log.hpp"
 #include "prof_sampler.hpp"
 #include "profiler.hpp"
+#include "stall_watch.hpp"   // RC12 event trace + stall watchdog, carried by the profiler toggle (docs/perf/EVENT_TRACE.md)
 #include "display_stack.hpp"
 #include "game_frames.hpp"
 #include "../../pgraph/pgraph_tap.hpp"
@@ -379,6 +380,9 @@ std::int64_t thread_cpu_ns(Handle h) {
         return static_cast<std::int64_t>(armTicksToNs(t));
     return -1;
 }
+// RC12 stall watchdog: the guest thread's CPU time (on-CPU vs off-CPU during a stall). Set before the sampler starts.
+Handle g_trace_guest_thread = INVALID_HANDLE;
+std::int64_t trace_guest_cpu_ns() { return thread_cpu_ns(g_trace_guest_thread); }
 // Self-profiler PC source (docs/perf/PROFILER.md): pause the guest thread, read its context, resume it. Nothing here
 // allocates or takes a lock while the target is stopped. When the kernel refuses every attempt the profiler keeps
 // running on zones and render phases alone (nopc counts the samples without a pc) and the log says which result code.
@@ -1031,6 +1035,7 @@ int main(int argc, char** argv) {
     // 10 us per tick and sleeps otherwise, so it is never starved). PROF/HOT/WORST lines go to the diag log every 10 s.
     std::unique_ptr<ngb::prof::Profiler> profiler;
     std::unique_ptr<ngb::prof::Sampler> sampler;
+    std::unique_ptr<ngb::etrace::Watchdog> stall_watch;
     if (threaded) {
         const settings::General pg = settings::load_from_file(root + "/settings.toml").settings.general;
         struct stat psb;
@@ -1055,17 +1060,33 @@ int main(int argc, char** argv) {
                 svcSetThreadPriority(CUR_THREAD_HANDLE, platform::kProfilerThreadPriority);
             }));
             sampler->set_render_source(nx_render_pc_source());
+            // RC12 event trace and the 100 ms stall watchdog ride on the profiler toggle: the rings are allocated here
+            // (8 MiB, once), the watchdog runs on the sampler thread, STALL_* lines go to the diag log with PROF.
+            // NGB_EVENT_TRACE=0 keeps the profiler without them (A/B of the trace's own cost).
+            const char* et = std::getenv("NGB_EVENT_TRACE");
+            if (!(et && et[0] == '0') && ngb::etrace::enable()) {
+                g_trace_guest_thread = boot_thread.handle;
+                ngb::etrace::g_guest_cpu_ns.store(&trace_guest_cpu_ns, std::memory_order_release);
+                stall_watch.reset(new ngb::etrace::Watchdog());
+                ngb::etrace::Watchdog* w = stall_watch.get();
+                sampler->set_tick_hook([w](std::int64_t t, std::uint32_t pc) { w->feed(ngb::etrace::sample_now(t, pc)); });
+            }
             const bool started = sampler->start();
             milestone("PROFILER", std::string(started ? "on" : "thread failed") + " hz=" + std::to_string(profiler->config().hz) +
                                       (has_file ? " (profile file)" : " (settings)"));
             diag_note(std::string("PROF_START ") + (started ? "on" : "failed") + " hz=" + std::to_string(profiler->config().hz));
-            if (!started) { sampler.reset(); profiler.reset(); }
+            if (started && stall_watch) diag_note("EVENT_TRACE on rings=16x16384 stall_ms=100");
+            if (!started) { sampler.reset(); profiler.reset(); stall_watch.reset(); ngb::etrace::disable(); }
         }
     }
     auto prof_flush = [&] {
         if (!profiler) return;
         const std::string s = profiler->take_output();
         if (!s.empty()) diag_note(s);
+        if (stall_watch) {
+            const std::string st = stall_watch->take_output();
+            if (!st.empty()) diag_note(st);
+        }
     };
     auto services_failed = [&](const char* why) {   // the guest must never wait for a service that will not come
         ngb_boot_gate_unavailable(NGB_GATE_RENDERER);
@@ -2194,6 +2215,10 @@ int main(int argc, char** argv) {
                 if (stable30_on && ws.cpu_ms > 0) s30_acc.cpu_ms += ws.cpu_ms;
                 if (have_game_frame) {
                     frame_stats.add(preset_label, pres->mode() == present::OutputMode::Docked, frame_ms);
+                    {   // RC12 event trace / stall watchdog: a frame presented (the host harness counts it in host_frames)
+                        const std::uint32_t np = ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+                        ngb::etrace::event(ngb::etrace::kPresent, 0, np, 0);
+                    }
                     if (profiler && sampler) {
                         // Per-frame breakdown for the profiler: CPU of the guest and render threads, the guest's waits on the
                         // renderer (flip and full ring) and on the wall clock at vblank, all as differences since the last frame.
@@ -2502,6 +2527,7 @@ int main(int argc, char** argv) {
                 static const platform::ClockDomain kDom[3] = {platform::ClockDomain::Cpu, platform::ClockDomain::Gpu, platform::ClockDomain::Emc};
                 uint32_t hz[3] = {0, 0, 0};
                 for (int i = 0; i < 3; ++i) if (!clocks.get_hz(kDom[i], &hz[i])) hz[i] = 0;
+                ngb::etrace::event(ngb::etrace::kClock, 0, hz[0] / 1000000u, (hz[1] / 1000000u) | (std::uint64_t(hz[2] / 1000000u) << 32));
                 platform::ClockSensors sn;
                 const bool have_sn = clocks.read_sensors(&sn);
                 const std::string line = platform::oc_sample_line(tn - oc_sample_t0, session.overclock_status(), hz, sn, have_sn);
@@ -2861,6 +2887,10 @@ int main(int argc, char** argv) {
     if (sampler && profiler) {
         sampler->stop();
         profiler->finish(sampler->now_ms());
+        if (stall_watch) {
+            stall_watch->finish(ngb::etrace::now_ns());
+            ngb::etrace::disable();
+        }
         prof_flush();
         diag_note(sampler->cost_line());
         char pcs[240];

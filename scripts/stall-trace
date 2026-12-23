@@ -28,12 +28,13 @@ import collections
 import sys
 
 GUEST = ["lifted", "shim", "flip", "vblank", "object", "ring", "pusher", "sched", "isr", "dpc", "io", "gamespeed", "idle",
-         "zpack"]
+         "zpack", "mmio", "lock"]
 RENDER = ["idle", "parse", "state", "vertex", "texture", "record", "submit", "wait", "texdecode", "pipewait", "drain"]
 
 GUEST_CAUSE = {
     "lifted": "guest: lifted code", "shim": "guest: kernel shim", "pusher": "guest: pusher", "sched": "guest: scheduler",
-    "isr": "guest: scheduler", "dpc": "guest: scheduler", "io": "guest: file read (blocked)", "zpack": "guest: zpack decode",
+    "isr": "guest: scheduler", "dpc": "guest: scheduler",
+    "mmio": "guest: MMIO access (device register)", "lock": "guest: device lock wait", "io": "guest: file read (blocked)", "zpack": "guest: zpack decode",
     "vblank": "guest: vblank pacing sleep", "object": "guest: object wait (idle / I/O completion)",
     "flip": "guest: flip wait (renderer idle)", "ring": "guest: ring wait (renderer idle)", "gamespeed": "guest: game speed",
     "idle": "guest: idle",

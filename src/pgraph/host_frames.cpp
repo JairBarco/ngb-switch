@@ -400,7 +400,10 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         }
         const auto t0 = std::chrono::steady_clock::now();
         ++flips;
-        ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed);   // frame boundary for the raw sample trace
+        {   // frame boundary for the raw sample trace and the RC12 event trace / stall watchdog
+            const std::uint32_t np = ngb::prof::g_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+            ngb::etrace::event(ngb::etrace::kPresent, 0, np, 0);
+        }
         log_frame(kst);
         gpu_pass_window();
         {   // GPU time of the newest flip with timestamps (cumulative counter, lags the flip by a frame or two): for the
