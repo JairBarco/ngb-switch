@@ -626,7 +626,11 @@ int run(const BootOptions& opt, BootReport& rep) {
         sc.device_progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
         // rc11c (off by default): NGB_SCHED_DEVICE_HOLD_MS=N caps how long guest time may stand still behind a busy
         // pusher (sched::Config::device_hold_ns; ADR 0033 amendment).
-        if (const char* hm = std::getenv("NGB_SCHED_DEVICE_HOLD_MS"); hm && *hm) {
+        if (opt.deterministic_device) {
+            sc.device_wait_budget_ns = -1;   // progress only: a loaded host must not move guest time
+            if (std::getenv("NGB_SCHED_DEVICE_HOLD_MS"))
+                rt->log("[boot] NGB_SCHED_DEVICE_HOLD_MS ignored: deterministic capture (the hold is wall-clock based)");
+        } else if (const char* hm = std::getenv("NGB_SCHED_DEVICE_HOLD_MS"); hm && *hm) {
             char* end = nullptr;
             const long v = std::strtol(hm, &end, 10);
             if (end && *end == '\0' && v >= 0 && v <= 1000) sc.device_hold_ns = static_cast<int64_t>(v) * 1'000'000;
