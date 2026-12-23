@@ -711,7 +711,7 @@ bool Apu::vp_frame_lists() {
             if (!(voice_rd(v, kVoState) & kStateActive)) {
                 if (reg(kFeTForce1) & kForceIdleVoice) {
                     // The driver asked to be told about idle voices: trap the front end with SE2FE_IDLE_VOICE. Off, the
-                    // frame ends here and the VP stops until the guest clears the trap. NGB_APU_TRAP=run (VP thread): only
+                    // frame ends here and the VP stops until the guest clears the trap. trap run (VP thread, NGB_APU_TRAP): only
                     // when no trap is pending (the next idle voice is reported once the guest acknowledged this one), and
                     // the frame plays on.
                     const bool run_on = trap_run_ && vp_threaded();
