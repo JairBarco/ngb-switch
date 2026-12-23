@@ -22,6 +22,7 @@
 //     in parallel with the display, renderer and audio; the guest waits only at the ready gates (first push-buffer kick,
 //     first audio frame).
 // Without a display (no backend opens) it falls back to the console report.
+#include <cmath>
 #include <switch.h>
 #include <sys/stat.h>
 #include <cerrno>
@@ -62,6 +63,7 @@
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
 #include "cadence_follow.hpp"
+#include "present_scheduler.hpp"
 #include "stable30.hpp"
 #include "stable30_under30.hpp"
 #include "quality_map.hpp"
@@ -1479,6 +1481,27 @@ int main(int argc, char** argv) {
     follow.set_enabled([] { const char* e = std::getenv("NGB_PACE_FOLLOW"); return e && e[0] == '1'; }());
     if (follow.enabled()) milestone("PACE_FOLLOW", "on env=NGB_PACE_FOLLOW");
     int profile_interval = 1;      // the profile's own swap interval (what the follower starts from)
+    // rc12, opt-in (NGB_PRESENT_SCHED=1 in ngb-env.txt): one presentation scheduler (present::PresentScheduler,
+    // docs/perf/FRAME_PACING.md). The display stays at swap interval one and the scheduler decides on every vsync wake
+    // whether to present, with which frame, and at which cadence (it owns the 60 / 30 hand-over and the 30 grid's phase,
+    // so NGB_PACE_FOLLOW is ignored with it). Unset or 0: off, the loop below is unchanged.
+    // Not proven on the console: PRESENT_SCHED lines carry what one run needs to judge it (see the doc).
+    const bool sched_on = [] { const char* e = std::getenv("NGB_PRESENT_SCHED"); return e && e[0] == '1'; }();
+    present::PresentScheduler sched;
+    struct SchedLoop {
+        bool active = false, fresh = true;        // this cycle was decided by the scheduler; it allows a new game frame
+        unsigned long long taken_flips = 0;       // the guest flip count when the last frame was taken
+        std::int64_t last_fresh_ns = 0;           // when the last present with a new frame returned
+        unsigned long long wall_held[6] = {};     // new frames by the wall time since the previous one, in vblanks (1..4, 5+)
+        unsigned long long denied = 0;            // presents where the scheduler allowed a new frame and none could be taken
+        double present_ms_max = 0, present_ms_sum = 0;
+        unsigned long long present_n = 0;
+        std::int64_t present_start_ns = 0;
+    } sl;
+    if (sched_on) {
+        follow.set_enabled(false);
+        milestone("PRESENT_SCHED", "on env=NGB_PRESENT_SCHED");
+    }
     unsigned long long follow_flips = 0;
     auto apply_pacing = [&](const settings::ResolvedGraphics& g, bool force) {
         present::PacingPlan p = present::plan_pacing(g.profile.fps_mode);
@@ -1493,8 +1516,16 @@ int main(int argc, char** argv) {
         plan_set = true;
         // ADR 0040: the game's ticks per frame follow the wall clock (auto); "30 (full speed)" holds at least two.
         ngb_boot_set_game_speed(p.two_tick_requested ? 3 : 2);
-        const bool hw = pres->set_swap_interval(p.swap_interval);
-        pacer.configure(p.swap_interval, hw);
+        // With the scheduler the display takes a frame on any vsync and the scheduler skips the ones between two slots.
+        const int display_interval = sched_on ? 1 : p.swap_interval;
+        const bool hw = pres->set_swap_interval(display_interval);
+        pacer.configure(display_interval, hw);
+        if (sched_on) {
+            present::PresentSchedulerConfig sc;
+            sc.profile_interval = present::plan_pacing(g.profile.fps_mode).swap_interval;
+            sc.grace_ns = static_cast<std::int64_t>(grace.grace_ms()) * 1'000'000;
+            sched = present::PresentScheduler(sc);
+        }
         pacer.set_vsync_locked(hw && vsync.ok);
         phase_lock.configure(present::kVblankNs * p.swap_interval, 8'000'000);
         char b[192];
@@ -1892,6 +1923,27 @@ int main(int argc, char** argv) {
                 if (ngb_boot_entry_gaps(eg, sizeof eg)) diag_note(eg);
             }
             // rc11: the game's flip spacing in vblanks (cumulative). 30 fps = n2; n3 with as many n1 = judder.
+            if (sched_on) {
+                // sched_held: vsync wakes the frame before each new one stayed (the scheduler's count); wall_held: the
+                // same from the wall clock at the present's return. They agree when the display shows each present at
+                // the next vblank; wall_held shifted towards longer holds, or present_ms_max near a vblank or more, means
+                // the display queue is holding frames (the open question of docs/perf/FRAME_PACING.md).
+                const present::PresentSchedulerStats& ss = sched.stats();
+                std::snprintf(b, sizeof b,
+                              "PRESENT_SCHED interval=%d vsyncs=%llu presents=%llu unique=%llu repeats=%llu dropped=%llu "
+                              "sched_held=%llu,%llu,%llu,%llu,%llu wall_held=%llu,%llu,%llu,%llu,%llu rephases=%llu "
+                              "cadence_changes=%llu grace=%llu/%llu repeat_run_max=%llu denied=%llu present_ms_avg=%.2f "
+                              "present_ms_max=%.2f",
+                              sched.interval(), (unsigned long long)ss.vsyncs, (unsigned long long)ss.presents,
+                              (unsigned long long)ss.unique, (unsigned long long)ss.repeats, (unsigned long long)ss.dropped,
+                              (unsigned long long)ss.held[1], (unsigned long long)ss.held[2], (unsigned long long)ss.held[3],
+                              (unsigned long long)ss.held[4], (unsigned long long)ss.held[5], sl.wall_held[1], sl.wall_held[2],
+                              sl.wall_held[3], sl.wall_held[4], sl.wall_held[5], (unsigned long long)ss.rephases,
+                              (unsigned long long)ss.cadence_changes, (unsigned long long)ss.grace_hits,
+                              (unsigned long long)ss.grace_offers, (unsigned long long)ss.repeat_run_max, sl.denied,
+                              sl.present_n ? sl.present_ms_sum / static_cast<double>(sl.present_n) : 0.0, sl.present_ms_max);
+                diag_note(b);
+            }
             std::snprintf(b, sizeof b, "GFRAME_VBL n1=%llu n2=%llu n3=%llu n4=%llu n5p=%llu", (unsigned long long)tc.flip_vbl[0],
                           (unsigned long long)tc.flip_vbl[1], (unsigned long long)tc.flip_vbl[2], (unsigned long long)tc.flip_vbl[3],
                           (unsigned long long)tc.flip_vbl[4]);
@@ -2061,6 +2113,7 @@ int main(int argc, char** argv) {
         // A timeout (no vsync for 50 ms) presents anyway; PresentPacer::kVsyncSilentLimit timeouts in a row mean the
         // event never fires for us: the lock turns off for good (queue depth 2, blocking on the acquire as before).
         bool vsync_woke = false;   // this cycle starts on a real display vsync (not a timeout, not unlocked)
+        sl.active = false;         // set again below when the scheduler decides this cycle
         if (pacer.vsync_locked()) {
             for (;;) {
                 if (!vsync.wait(50'000'000ull)) {
@@ -2072,13 +2125,39 @@ int main(int argc, char** argv) {
                 }
                 if (pacer.on_vsync(now_ns())) {
                     vsync_woke = true;
+#if NGB_HAVE_PGRAPH_VK
+                    sl.active = false;
+                    if (sched_on) {
+                        // Gameplay frames only: with the menu open, a parked guest or no GPU frames the loop presents on
+                        // every vsync as before and the scheduler starts clean afterwards.
+                        if (!frames.gpu_present() || ngb_boot_parked() || session.menu().is_open()) {
+                            sched.reset();
+                        } else {
+                            auto done_now = [&] {   // a new finished frame waits: the guest's flip count, else the last taken one
+                                unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+                                ngb_boot_live_counters(c, NGB_BOOT_LIVE_COUNTERS);
+                                if (frames.gpu_fresh() && c[6] > sl.taken_flips) return c[6];
+                                return frames.gpu_fresh() ? sl.taken_flips + 1 : sl.taken_flips;
+                            };
+                            present::PresentDecision sd = sched.on_vsync(now_ns(), done_now());
+                            if (sd.act == present::PresentDecision::Act::Skip) continue;   // not a slot: the next vsync
+                            if (sd.act == present::PresentDecision::Act::Wait) {
+                                const std::int64_t w0 = now_ns();
+                                while (!frames.gpu_fresh() && now_ns() - w0 < sd.grace_ns) svcSleepThread(250'000);
+                                sd = sched.after_grace(now_ns(), done_now());
+                            }
+                            sl.active = true;
+                            sl.fresh = sd.fresh;
+                        }
+                    }
+#endif
                     break;
                 }
             }
         }
         vsync_start_ns = now_ns();
 #if NGB_HAVE_PGRAPH_VK
-        if (grace.enabled()) {
+        if (grace.enabled() && !sched_on) {   // the scheduler does its own bounded wait
             // No fresh game frame at the wake although the game was keeping the cadence: wait up to the grace for it,
             // counted from the wake, so it is shown at the coming vblank and not one cadence later.
             const bool live = vsync_woke && have_gpu_frame && frames.gpu_present() && !ngb_boot_parked();
@@ -2334,7 +2413,18 @@ int main(int argc, char** argv) {
 #if NGB_HAVE_PGRAPH_VK
         gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
                    pres->gpu_capable();
-        const bool took_gpu = gpu_path && frames.take_gpu(&gpu_frame);
+        // The scheduler (when it decided this cycle) says whether a new game frame goes in; a repeat leaves it queued.
+        const bool took_gpu = gpu_path && (!sl.active || sl.fresh) && frames.take_gpu(&gpu_frame);
+        if (sl.active) {
+            if (took_gpu) {
+                unsigned long long c[NGB_BOOT_LIVE_COUNTERS] = {};
+                ngb_boot_live_counters(c, NGB_BOOT_LIVE_COUNTERS);
+                sl.taken_flips = std::max(sl.taken_flips + 1, c[6]);
+            } else if (sl.fresh) {
+                ++sl.denied;
+            }
+            sl.present_start_ns = now_ns();
+        }
         if (took_gpu) last_frame_ms = now_ms();
         if (gpu_path) {
             ++present_count.total;
@@ -2622,6 +2712,26 @@ int main(int argc, char** argv) {
             break;
         }
         pacer.on_presented(now_ns());
+#if NGB_HAVE_PGRAPH_VK
+        if (sl.active) {
+            // What the display really did: the wall time between two presents that carried a new frame, in vblanks, and
+            // how long this cycle took from the take to the present's return (a FIFO queue that backs up shows here).
+            const std::int64_t pn = now_ns();
+            const double pms = (pn - sl.present_start_ns) / 1e6;
+            sl.present_ms_max = std::max(sl.present_ms_max, pms);
+            sl.present_ms_sum += pms;
+            ++sl.present_n;
+            if (took_gpu) {
+                if (sl.last_fresh_ns) {
+                    const long vb = std::lround(static_cast<double>(pn - sl.last_fresh_ns) / static_cast<double>(present::kVblankNs));
+                    ++sl.wall_held[std::min<long>(std::max<long>(vb, 1), 5)];
+                }
+                sl.last_fresh_ns = pn;
+            }
+        } else {
+            sl.last_fresh_ns = 0;   // menu, park: the next interval is not a frame
+        }
+#endif
         if (follow.enabled()) {
             // The game's flips since the previous present decide the presenter's interval (60 target only; a 30 profile,
             // an open menu or a parked guest keep the profile's own).
