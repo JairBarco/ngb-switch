@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "audio_ring.hpp"
 
+#include "event_trace.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -45,6 +47,10 @@ size_t AudioRing::read(int16_t* out, size_t n) {
         std::memset(out + r * 2, 0, (n - r) * 2 * sizeof(int16_t));
         underrun_frames_.fetch_add(n - r, std::memory_order_relaxed);
         underrun_events_.fetch_add(1, std::memory_order_relaxed);
+        if (etrace::on()) {   // RC12 event trace: the underrun (missing / available frames) and the watchdog's trigger
+            etrace::g_underruns.fetch_add(1, std::memory_order_relaxed);
+            etrace::event(etrace::kAudio, 1, static_cast<uint32_t>(n - r), r);
+        }
     }
     return r;
 }
