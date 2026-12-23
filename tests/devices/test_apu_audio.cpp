@@ -424,6 +424,15 @@ TEST(ab_flags_default_off_and_parse) {
     CHECK(one("NGB_APU_SCALAR", "1").describe() == "NGB_APU_SCALAR=1");
     CHECK(one("NGB_APU_CONCEAL", "fade").conceal_fade && one("NGB_APU_CONCEAL", "fade").describe() == "NGB_APU_CONCEAL=fade");
     CHECK(!one("NGB_APU_CONCEAL", "replay").any() && one("NGB_APU_CONCEAL", "x").warn == "NGB_APU_CONCEAL=x");
+    CHECK(one("NGB_APU_DRIFT", "v2").drift_v2 && one("NGB_APU_DRIFT", "v2").describe() == "NGB_APU_DRIFT=v2");
+    CHECK(one("NGB_APU_DRIFT", "off").drift_off && !one("NGB_APU_DRIFT", "v1").any() && one("NGB_APU_DRIFT", "x").warn == "NGB_APU_DRIFT=x");
+    {
+        platform::PacerConfig pc;
+        one("NGB_APU_DRIFT", "v2").apply_pacer(pc);
+        CHECK(pc.drift_v2 && pc.max_ppm == 5000 && pc.interp == platform::Interp::Sinc);
+        one("NGB_APU_DRIFT", "off").apply_pacer(pc);
+        CHECK(pc.max_ppm == 0);
+    }
     // rc10: the windowed sinc is the default; NGB_APU_SRC=linear is the rc9 path.
     CHECK(d.src == platform::Interp::Sinc && one("NGB_APU_SRC", "sinc").src == platform::Interp::Sinc);
     CHECK(one("NGB_APU_SRC", "linear").src == platform::Interp::Linear && one("NGB_APU_SRC", "linear").any());

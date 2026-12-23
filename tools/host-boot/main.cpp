@@ -82,9 +82,7 @@ namespace {
 // NGB_APU_SRC (apu_ab.hpp, default sinc): the pacer's drift resampler kernel, as on the console.
 ngb::platform::PacerConfig pacer_config_from_env() {
     ngb::platform::PacerConfig c;
-    const ngb::dev::ApuAbFlags ab = ngb::dev::ApuAbFlags::from_env();
-    c.interp = ab.src;
-    if (ab.conceal_fade) c.hold_frames = 0;  // NGB_APU_CONCEAL=fade, as on the console
+    ngb::dev::ApuAbFlags::from_env().apply_pacer(c);  // NGB_APU_SRC, NGB_APU_CONCEAL, NGB_APU_DRIFT
     return c;
 }
 // Crash report (opt-in: --crash-handler or NGB_CRASH_HANDLER=1; off by default, so a crash reaches the debugger or

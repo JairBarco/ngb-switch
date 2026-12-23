@@ -504,7 +504,11 @@ constexpr double kTwoPi = 6.28318530717958647692;
 // A 220 Hz sine source written to the ring in bursts; the device reads 512 frames whenever due. Simulated time.
 struct PaceSim {
     AudioRing ring{9600};
-    AudioPacer pacer{ring};
+    AudioPacer pacer;
+    PaceSim() : PaceSim(PacerConfig()) {}
+    explicit PaceSim(const PacerConfig& c) : pacer(ring, c) {}
+    int64_t max_ppm_step = 0, last_ppm = 0;  // largest change of the correction between two device reads
+    std::vector<int64_t>* trace = nullptr;   // the correction at each device read (one per 10.67 ms)
     double phase = 0, amp = 8000;
     uint64_t clicks = 0, overrun = 0;
     int prev = 0;
@@ -532,6 +536,12 @@ struct PaceSim {
             }
             if (t >= next_dev) {
                 pacer.read(out.data(), 512);
+                {
+                    const int64_t ppm = pacer.stats().ratio_ppm;
+                    max_ppm_step = std::max<int64_t>(max_ppm_step, std::llabs(ppm - last_ppm));
+                    last_ppm = ppm;
+                    if (trace) trace->push_back(ppm);
+                }
                 for (int i = 0; i < 512; ++i) {
                     // The resampler moves the pitch by at most 0.5 %, a crossfade or fade by amp / 96 per frame.
                     if (count_clicks && have && std::abs(out[2 * i] - prev) > slope * 1.1 + amp / 96.0 + 2) ++clicks;
@@ -729,4 +739,88 @@ TEST(device_queue_monitor_reports_played_against_wall_time) {
     CHECK(DeviceQueueMonitor::format(m.stats()) ==
           "AUDIO_DEV polls=1 dry_polls=0 dry_ms=0.0 min_held=0 max_poll_gap_ms=0.0 submitted_ms=42.7 played_ms=980.0 wall_ms=1000.0 "
           "shortfall_ms=20.0");
+}
+// ---- NGB_APU_DRIFT=v2 (RC12 spec 4.5): bounded, slew-limited, anti-windup, reset after a discontinuity ----
+namespace {
+PacerConfig drift_v2_config() {
+    PacerConfig c;
+    c.drift_v2 = true;
+    return c;
+}
+}  // namespace
+
+TEST(drift_v2_holds_the_target_under_standing_drift_like_the_shipped_controller) {
+    for (double rate : {0.997, 1.003}) {
+        PaceSim s(drift_v2_config());
+        s.run(120, rate, 33.3);
+        const auto a = s.pacer.stats();
+        s.run(600, rate, 33.3);
+        const auto b = s.pacer.stats();
+        const double avg_ms = double(b.fill_sum - a.fill_sum) / double(b.fill_reads - a.fill_reads) / 48.0;
+        std::printf("  v2, 10 min at %.3f x: fill avg %.1f ms, drift %lld ppm, underruns %llu, dropped %llu, largest step %lld ppm\n",
+                    rate, avg_ms, (long long)b.ratio_ppm, (unsigned long long)b.underruns,
+                    (unsigned long long)b.dropped_frames, (long long)s.max_ppm_step);
+        CHECK(avg_ms > 54 && avg_ms < 66);
+        CHECK(b.underruns == 0 && b.dropped_frames == 0 && s.clicks == 0);
+        CHECK(std::llabs(b.ratio_ppm) <= 5000);
+    }
+}
+
+TEST(drift_v2_is_slew_limited) {
+    // 512 frames per read at 1000 ppm/s: at most 10.7 ppm per read (+1 for the rounding of the reported value). The
+    // shipped controller jumps by hundreds of ppm on a burst.
+    PaceSim v1, v2(drift_v2_config());
+    for (PaceSim* s : {&v1, &v2}) {
+        s->run(20, 1.0, 33.3);
+        s->run(20, 1.001, 33.3);  // the producer's clock steps by 0.1 %, then by 0.2 % the other way
+        s->run(20, 0.999, 33.3);
+    }
+    std::printf("  largest change of the correction between two reads: shipped %lld ppm, v2 %lld ppm\n",
+                (long long)v1.max_ppm_step, (long long)v2.max_ppm_step);
+    CHECK(v2.max_ppm_step <= 12);
+    CHECK(v1.max_ppm_step > v2.max_ppm_step);
+    CHECK(v2.pacer.stats().underruns == 0);
+}
+
+TEST(drift_v2_does_not_wind_up_in_a_stall_and_returns_to_its_settled_value) {
+    // A long quiet stretch at +0.1 % teaches the integral the clocks; then the producer starves for 20 s (a guest
+    // stall: 60 % of real time), then it is back. The shipped controller leaves the stall with its integral bent
+    // towards the rail; v2 restarts from what it had learned.
+    int64_t before[2] = {0, 0}, peak[2] = {0, 0};
+    double mean_dev[2] = {0, 0};
+    uint64_t underruns[2] = {0, 0};
+    for (int v = 0; v < 2; ++v) {
+        PaceSim s(v ? drift_v2_config() : PacerConfig());
+        s.run(180, 1.001, 8);
+        before[v] = s.pacer.stats().ratio_ppm;
+        s.run(30, 0.992, 8, false);  // 0.8 % slow: more than the controller may correct
+        std::vector<int64_t> tr;
+        s.trace = &tr;
+        const uint64_t u0 = s.pacer.stats().underruns;
+        s.run(30, 1.001, 8, false);
+        underruns[v] = s.pacer.stats().underruns - u0;
+        // The 15 s after the stall (1406 reads): how far the correction is from what the clocks need, and for how long.
+        const size_t n = std::min<size_t>(tr.size(), 1406);
+        for (size_t i = 0; i < n; ++i) {
+            const int64_t d = std::llabs(tr[i] - before[v]);
+            peak[v] = std::max(peak[v], d);
+            mean_dev[v] += double(d) / double(n);
+        }
+        std::printf("  %s: settled %lld ppm; 15 s after a 30 s stall: mean pitch error %.0f ppm, peak %lld ppm; underruns %llu\n",
+                    v ? "v2     " : "shipped", (long long)before[v], mean_dev[v], (long long)peak[v],
+                    (unsigned long long)underruns[v]);
+    }
+    CHECK(std::llabs(before[0] - 1000) < 400 && std::llabs(before[1] - 1000) < 400);  // both learned +0.1 %
+    CHECK(peak[0] > 5500);                       // shipped: left at the rail (-5000 against +1000 needed)
+    CHECK(peak[1] < 3500);                       // v2: never near it
+    CHECK(mean_dev[1] < 0.6 * mean_dev[0]);
+    CHECK(underruns[1] <= underruns[0]);
+}
+
+TEST(drift_off_is_ratio_one) {
+    PacerConfig c;
+    c.max_ppm = 0;
+    PaceSim s(c);
+    s.run(30, 1.001, 8);
+    CHECK(s.pacer.stats().ratio_ppm == 0 && s.max_ppm_step == 0);
 }

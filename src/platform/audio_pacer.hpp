@@ -43,6 +43,15 @@ struct PacerConfig {
     double smooth_s = 0.5;          // fill smoothing time constant
     double integral_s = 15.0;       // integral time of the drift controller; 0 = proportional only
     Interp interp = Interp::Linear;  // drift resampler kernel (NGB_APU_SRC)
+    // NGB_APU_DRIFT=v2 (RC12 spec 4.5, default off = the shipped controller, bit for bit):
+    //  - slew limit: the correction moves by at most slew_ppm_per_s (no audible pitch step);
+    //  - anti-windup: the integral does not grow while the output is at its bound and the error pushes further;
+    //  - discontinuities (a restart after an underrun, an overflow cut): the integral returns to its last settled value
+    //    (what it had learned of the two clocks before the stall bent it) and holds still for settle_s while the fill
+    //    average recovers. Rate control never chases a stall.
+    bool drift_v2 = false;
+    unsigned slew_ppm_per_s = 1000;
+    double settle_s = 1.0;
 };
 
 class AudioPacer {
@@ -75,7 +84,15 @@ public:
         if (c_.target_frames > c_.high_frames) c_.target_frames = c_.high_frames;
         if (!c_.fade_frames) c_.fade_frames = 1;
         fill_min_.store(UINT64_MAX, std::memory_order_relaxed);
+        // RC12 spec 4.3: no allocation on the device thread for any request up to kPreallocFrames (audout asks for
+        // 512): the scratch buffers are sized here; a larger request still grows them once.
+        const size_t need = kPreallocFrames + kPreallocFrames / 100 + InterpKernel::kMaxTaps + 2;  // +1 % drift, kernel look-ahead
+        in_.resize(need * 2);
+        xf_.resize(size_t(c_.fade_frames) * 2);
+        if (kern_) { fl_.resize(kHist + need); fr_.resize(kHist + need); }
+        if (c_.replay_frames && c_.hold_frames) tail_.assign(size_t(c_.replay_frames) * 2, 0);
     }
+    static constexpr size_t kPreallocFrames = 4096;
     AudioPacer(const AudioPacer&) = delete;
     AudioPacer& operator=(const AudioPacer&) = delete;
 
@@ -102,6 +119,7 @@ public:
             fade_in_ = c_.fade_frames;
             decay_left_ = 0;
             clear_history();
+            drift_discontinuity();
         }
         // Fill statistics and the drift controller.
         fill_sum_.fetch_add(fill, std::memory_order_relaxed);
@@ -117,11 +135,29 @@ public:
         const double kp = 2.0 * c_.max_ppm;
         double ppm = err * kp;
         if (c_.integral_s > 0.0) {
-            i_ppm_ += err * kp * (static_cast<double>(n) / kOutputRate) / c_.integral_s;
+            bool integrate = true;
+            if (c_.drift_v2) {
+                const double un = ppm + i_ppm_;  // unclamped output
+                if ((un > double(c_.max_ppm) && err > 0) || (un < -double(c_.max_ppm) && err < 0)) integrate = false;
+                if (settle_left_ > 0.0) integrate = false;
+            }
+            if (integrate) i_ppm_ += err * kp * (static_cast<double>(n) / kOutputRate) / c_.integral_s;
             i_ppm_ = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), i_ppm_));
             ppm += i_ppm_;
         }
         ppm = std::max(-double(c_.max_ppm), std::min(double(c_.max_ppm), ppm));
+        if (c_.drift_v2) {
+            const double dt = static_cast<double>(n) / kOutputRate;
+            const double step = double(c_.slew_ppm_per_s) * dt;
+            ppm = std::max(out_ppm_ - step, std::min(out_ppm_ + step, ppm));
+            out_ppm_ = ppm;
+            if (settle_left_ > 0.0) {
+                settle_left_ -= dt;
+            } else if (std::fabs(err) < 0.25) {
+                // The integral while the loop is quiet: what it knows of the clocks (5 s average).
+                i_settled_ += (i_ppm_ - i_settled_) * std::min(1.0, dt / 5.0);
+            }
+        }
         const double ratio = 1.0 + ppm * 1e-6;
         ratio_ppm_.store(static_cast<int64_t>(std::lround(ppm)), std::memory_order_relaxed);
 
@@ -138,6 +174,7 @@ public:
             frac_ = 0.0;
             ema_ = static_cast<double>(fill);
             clear_history();
+            drift_discontinuity();
         }
 
         const size_t need = static_cast<size_t>(std::floor(frac_ + double(n - 1) * ratio)) + 1 + (kern_ ? kern_->after() : 1);
@@ -187,6 +224,13 @@ public:
         played_.fetch_add(n, std::memory_order_relaxed);
     }
 
+    // NGB_APU_DRIFT=v2: after a restart or an overflow cut the integral goes back to its settled value and waits.
+    void drift_discontinuity() {
+        if (!c_.drift_v2) return;
+        i_ppm_ = i_settled_;
+        out_ppm_ = i_settled_;  // a restart fades in from silence, a cut crossfades: no pitch step to hide
+        settle_left_ = c_.settle_s;
+    }
     void clear_history() {
         std::fill(std::begin(hist_l_), std::end(hist_l_), 0.0f);
         std::fill(std::begin(hist_r_), std::end(hist_r_), 0.0f);
@@ -326,6 +370,7 @@ private:
     float hist_l_[kHist] = {}, hist_r_[kHist] = {};
     bool playing_ = false, started_ = false;
     double frac_ = 0.0, ema_ = 0.0, i_ppm_ = 0.0;
+    double out_ppm_ = 0.0, i_settled_ = 0.0, settle_left_ = 0.0;  // drift_v2
     unsigned fade_in_ = 0, decay_left_ = 0, decay_total_ = 0;
     std::vector<int16_t> tail_;  // newest replay_frames played (oldest first, right-aligned)
     size_t tail_n_ = 0;
