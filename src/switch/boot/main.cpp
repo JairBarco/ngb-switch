@@ -2286,7 +2286,8 @@ int main(int argc, char** argv) {
             session.apply_remembered_overclock();
             diag_note(std::string("OC_BOOT remembered_applied=") + (session.overclock_profile() != settings::OverclockProfile::Off ? "1" : "0") +
                       " skipped=" + (session.overclock_skipped() ? "1" : "0") + " safe_mode=" + (session.overclock_safe_mode() ? "1" : "0") +
-                      " overclock=" + oc_name());
+                      " oc_crashes=" + std::to_string(session.overclock_crashes()) + " last_crashed=" + (session.overclock_marker_crash() ? "1" : "0") +
+                      " crash_loop=" + (session.crash_loop() ? "1" : "0") + " overclock=" + oc_name());
         }
         dl.clear();
         {

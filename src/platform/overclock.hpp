@@ -287,5 +287,8 @@ void overclock_set_emergency(OverclockController* c);
 // `where`: "crash", "abort", "applet-exit", "focus-lost"; with a log sink set, the OC_RESTORE lines go there (the diag log).
 void overclock_emergency_restore(const char* where = "crash");
 void overclock_set_restore_log(void (*sink)(const std::string&));
+// Called by overclock_emergency_restore on the crash paths ("crash", "abort"; not "applet-exit" / "focus-lost") before the
+// restore: the Session marks its overclock marker so the next launch counts a crash, not a HOME close. Null unregisters.
+void overclock_set_crash_note(void (*note)());
 
 }  // namespace ngb::platform

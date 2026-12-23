@@ -1370,16 +1370,20 @@ inline Stream scene_vp_ops() {
 // Bump-env (NGB_PGRAPH_BUMPMAP=1): stage 0 is an SZ_G8B8 du/dv map with du = 0, dv = 1 (G = 127) everywhere, stage 1
 // the checker of put_texture in mode BUMPENVMAP (bump) or project2d, m10 = 1/8 (the fourth matrix method: the order is
 // m00 m01 m11 m10): bumped, every pixel reads the checker one texel to the right. The combiner outputs t1.
-inline Stream scene_bumpenv(bool bump) {
+// read_dudv: the final combiner outputs the du/dv stage itself (out = t0, alpha t0.a) over a flat map (du = dv = 0),
+// like the level-2 lake of the rc11 console report: must draw (0, 0, 0), never the constant red of r = 1.
+// lum: stage 1 is BUMPENVMAP_LUMINANCE with scale 0.5, offset 0.25 over the G8B8 map (no luminance of its own): rgb
+// times 0.75, clamp(scale + offset), as when its r decoded to 1.
+inline Stream scene_bumpenv(bool bump, bool read_dudv = false, bool lum = false) {
     Stream s;
-    s.name = "nv_bumpenv";
+    s.name = read_dudv ? "nv_bumpenv_dudv" : "nv_bumpenv";
     surface_setup(s, 0x0);
     clear(s, 0xFF202020u, 0, 0, kW - 1, kH - 1, 0xF0);
     ff_identity(s);
     put_texture(s.ram, 0x8000);
     for (int i = 0; i < 64; ++i) {   // du = 0, dv = 1 everywhere
         s.ram.bytes[0x8400 + 2 * i] = 0x00;
-        s.ram.bytes[0x8400 + 2 * i + 1] = 0x7F;
+        s.ram.bytes[0x8400 + 2 * i + 1] = read_dudv ? 0x00 : 0x7F;
     }
     s.op(0x0184, 0x2000);
     // Stage 0: the du/dv map (SZ_G8B8 8x8); stage 1: the checker (SZ_A8R8G8B8 8x8), nearest, clamped.
@@ -1397,8 +1401,13 @@ inline Stream scene_bumpenv(bool bump) {
     s.opf(0x1B6C, 0.0f);
     s.opf(0x1B70, 0.0f);
     s.opf(0x1B74, 0.125f);
-    s.op(0x1E70, 1u | (bump ? 6u : 1u) << 5);
-    combiner_final(s, 0x09, 0x19u << 8);   // out = t1
+    s.opf(0x1B78, 0.5f);    // SET_TEXTURE_SET_BUMP_ENV_SCALE stage 1
+    s.opf(0x1B7C, 0.25f);   // SET_TEXTURE_SET_BUMP_ENV_OFFSET stage 1
+    s.op(0x1E70, 1u | (bump ? (lum ? 7u : 6u) : 1u) << 5);
+    if (read_dudv)
+        combiner_final(s, 0x08, 0x18u << 8);   // out = t0 (the du/dv stage), alpha t0.a
+    else
+        combiner_final(s, 0x09, 0x19u << 8);   // out = t1
     attr_formats(s, 4, false, 2, 32);
     s.op(0x1760 + 4 * 10, 2u | 2u << 4 | 32u << 8);   // texcoord 1
     s.op(0x019C, 0x3000);
