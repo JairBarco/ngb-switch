@@ -45,6 +45,15 @@ Batched console visits (founder, 10 minutes or less of hands-on each, plus optio
 Critical path: deko3d (D-infra -> V1 -> D-render slices -> V2 -> V3 -> V4). Lex/UI and graphics finish inside it.
 If deko3d misses parity when everything else is ready, the supervisor decides: slip, or ship RC13 with deko3d opt-in.
 
+## Testing policy (founder, 2026-12-24)
+
+- The founder tests on the console first; no more 6-hour gates.
+- Per PR: unit tests/ctest, TSan on the touched modules, and only the short identity routes the change can affect
+  (card, fight 840, movie 3582; sync pusher, frames + WAV).
+- Per batch, before a build goes to the founder: ~/ngb-local/rc13-fast-gate.sh, target 60-75 min. It does the candidate build
+  (base runs cached per base commit), 4 short identity routes, TSan subset, SPIR-V pin, short stall run, 10-min soak, table.
+- Full gate (FULL=1: all routes, 60-min soak, full TSan): once, for a final release candidate, and only if the founder asks.
+
 ## Summary
 
 | Workstream | Goal | Primary metric (RC13 target) | Critical path | Founder console time |
