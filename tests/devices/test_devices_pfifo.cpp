@@ -5,6 +5,7 @@
 // NOP interrupt, FLIP_STALL, and the idle status the guest's wait loops read. All values are synthetic.
 #include "nv2a.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <vector>
@@ -28,6 +29,13 @@ uint32_t hdr_ni(uint32_t subch, uint32_t method, uint32_t count) { return 0x4000
 uint32_t jmp(uint32_t to) { return to | 1; }
 uint32_t call(uint32_t to) { return to | 2; }
 constexpr uint32_t kRet = 0x00020000;
+
+// NGB_TEST_PUSHER_FAST=1 runs every test with NGB_PUSHER_FAST's runs of plain methods (the Makefile runs this binary
+// both ways): the registers, counters and method order the tests check are the same in both modes.
+bool fast_all() {
+    static const bool on = [] { const char* e = std::getenv("NGB_TEST_PUSHER_FAST"); return e && e[0] == '1'; }();
+    return on;
+}
 
 struct Rig {
     Nv2a n;
@@ -74,6 +82,7 @@ struct Rig {
     explicit Rig(bool context_ok = true) {
         n.set_ram(RamView{&ram, &Rig::map}, uint32_t(ram.size()));
         n.set_method_sink(&rec);
+        n.set_fast_pull(fast_all());
         n.set_irq_sink(&irq);
         w(PMC_INTR_EN_0, 1);
         w(PGRAPH_INTR_EN, PGRAPH_INTR_ERROR | PGRAPH_INTR_CONTEXT_SWITCH);

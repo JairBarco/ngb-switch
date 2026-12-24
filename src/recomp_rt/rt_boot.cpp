@@ -618,6 +618,14 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     // NGB_PUSHER_PARK=1 (off by default): adaptive spin-then-park for the device lock and the idle pusher (async only).
     if (const char* pk = std::getenv("NGB_PUSHER_PARK"); pk && pk[0] == '1' && pk[1] == '\0') pusher.park = true;
+    // NGB_PUSHER_FAST (RC13 C1): "1" pulls runs of plain methods in one go, "0" keeps the per-word path; both modes.
+    // Off by default until the identity routes and the CPU A/B (docs/perf/CPU_METRICS.md) say otherwise.
+    {
+        const char* pf = std::getenv("NGB_PUSHER_FAST");
+        const bool fast = pf && pf[0] ? (pf[0] == '1' && pf[1] == '\0') : false;
+        rt->devices.nv2a.set_fast_pull(fast);
+        if (fast) rt->log("[boot] NV2A pusher: runs of plain methods (NGB_PUSHER_FAST=1)");
+    }
     if (pusher.mode == dev::PusherMode::Async) {
         // Hooks only in async mode: with them null the scheduler is the deterministic one, bit for bit.
         sc.device_user = &rt->devices.nv2a;
@@ -1114,8 +1122,10 @@ static std::string nv2a_summary(const dev::Nv2a& n, const dev::MethodRecorder& m
     n.pusher_summary(p, sizeof p);
     std::string line = b;
     if (!line.empty() && line.back() == '\n') line.pop_back();
-    line += std::string(" ") + p + " runaways=" + std::to_string(st.runaways) + "\n";
-    return line;
+    line += std::string(" ") + p + " runaways=" + std::to_string(st.runaways);
+    // NGB_PUSHER_FAST: data words taken as runs of plain methods (absent while off, so the line stays as before).
+    if (st.fast_words) line += " fast_words=" + std::to_string(st.fast_words);
+    return line + "\n";
 }
 
 std::string pusher_live_summary() {

@@ -58,6 +58,12 @@ struct HashSink final : MethodSink {
     }
 };
 
+// NGB_TEST_PUSHER_FAST=1: the same with NGB_PUSHER_FAST's runs of plain methods (also run both ways, also under TSan).
+bool fast_all() {
+    static const bool on = [] { const char* e = std::getenv("NGB_TEST_PUSHER_FAST"); return e && e[0] == '1'; }();
+    return on;
+}
+
 struct Rig {
     // Declared before the model so they outlive it: ~Nv2a joins the pusher, which may still touch RAM and sinks.
     std::vector<uint8_t> ram = std::vector<uint8_t>(4u << 20);
@@ -107,6 +113,7 @@ struct Rig {
     Rig() {
         n.set_ram(RamView{&ram, &Rig::map}, uint32_t(ram.size()));
         n.set_method_sink(&hash);
+        n.set_fast_pull(fast_all());
         n.set_irq_sink(&irq);
         w(PMC_INTR_EN_0, 1);
         w(PGRAPH_INTR_EN, PGRAPH_INTR_ERROR | PGRAPH_INTR_CONTEXT_SWITCH);
