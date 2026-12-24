@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "../../pgraph/gpu_backend.hpp"
+#include "dk_cmd_mem.hpp"
 #include "../../pgraph/movie_ring.hpp"
 #include "../../pgraph/raw_draw.hpp"
 #include "../../pgraph/stage_info.hpp"
@@ -131,11 +132,19 @@ public:
     bool snapshots() const override { return false; }
 
     std::uint64_t submits() const { return submits_; }
+    // Command memory: the most one submitted list used (slice granularity), and the submits forced by it.
+    std::uint64_t cmd_peak_bytes() const { return cmd_slices_.peak_bytes(); }
+    std::uint64_t cmd_flushes() const { return cmd_slices_.forced_flushes(); }
     std::uint64_t textures() const { return textures_.size(); }
 
 private:
     static constexpr std::uint32_t kCodeBytes = 4u << 20;
-    static constexpr std::uint32_t kCmdBytes = 4u << 20;
+    // Command memory: 16 MB in 256 KB slices handed out on demand (dk_cmd_mem.hpp); a list past 12 MB is submitted
+    // before the next draw (the shim measured about 5.1 MB for a heavy frame's ~6.9k draws in one list).
+public:
+    static constexpr std::uint32_t kCmdBytes = 16u << 20, kCmdSlice = 256u << 10, kCmdHighSlices = 48;
+
+private:
     static constexpr std::uint32_t kDataBytes = 32u << 20;
     static constexpr std::uint32_t kImageChunk = 32u << 20;
     static constexpr std::uint32_t kMaxImages = 2048, kMaxSamplers = 128;
@@ -159,6 +168,13 @@ private:
     static void debug_cb(void* user, const char* context, DkResult result, const char* message);
     static DkResult alloc_cb(void* user, std::size_t alignment, std::size_t size, void** out);
     static void free_cb(void* user, void* mem);
+    static void add_mem_cb(void* user, DkCmdBuf cmdbuf, std::size_t min_bytes);
+    // Before a draw or clear: a list past the high-water mark is submitted first (counted in ring_flushes too).
+    bool flush_if_cmd_full() {
+        if (!cmd_slices_.should_flush()) return true;
+        ++work_.ring_flushes;
+        return flush();
+    }
     bool load_shader(const unsigned char* dksh, std::size_t size, DkShader* out);
     bool alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>* pool, Img* out);
     bool make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out);
@@ -190,6 +206,7 @@ private:
     DkQueue queue_ = nullptr;
     DkCmdBuf cmd_ = nullptr;
     DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
+    CmdMemSlices cmd_slices_{kCmdBytes, kCmdSlice, kCmdHighSlices};
     std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
