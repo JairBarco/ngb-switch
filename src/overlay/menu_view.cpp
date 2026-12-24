@@ -117,13 +117,41 @@ Color policy_color(const Theme& t, ApplyPolicy p) {
     }
 }
 
+// The help strip under the rows (rc13): the focused row's one-line help, in a fixed band so rows never reflow when focus moves.
+// 70 columns hold every help text on one line (1280x720, normal text); narrower panels (large text) reserve two lines and wrap.
+constexpr int kHelpOneLine = 70;
+int help_rows(int inner_chars) { return inner_chars >= kHelpOneLine ? 1 : 2; }
+
+std::vector<std::string> help_lines(const std::string& text, int inner_chars) {
+    const int n = help_rows(inner_chars);
+    std::vector<std::string> out;
+    if (text.empty()) return out;
+    std::string rest = text;
+    while (static_cast<int>(out.size()) + 1 < n && utf8_length(rest.c_str()) > inner_chars) {
+        std::size_t cut = std::string::npos;
+        int cps = 0;
+        for (std::size_t i = 0; i < rest.size() && cps <= inner_chars; ++i) {
+            const unsigned char c = static_cast<unsigned char>(rest[i]);
+            if ((c & 0xC0) == 0x80) continue;
+            if (c == ' ' && cps > 0) cut = i;
+            ++cps;
+        }
+        if (cut == std::string::npos) break;
+        out.push_back(rest.substr(0, cut));
+        rest = rest.substr(cut + 1);
+    }
+    out.push_back(fit_text(rest, inner_chars));
+    return out;
+}
+
+std::string focused_help(const Menu& m, const std::vector<ItemView>& items) {
+    return m.focus() >= 0 && m.focus() < static_cast<int>(items.size()) ? items[m.focus()].help : std::string();
+}
+
 std::string status_line(const Menu& m) {
     const Lang L = m.lang();
     if (!m.status().empty()) return m.status();
     if (!m.notice_text().empty()) return m.notice_text();
-    const auto& items = m.items();
-    if (m.focus() >= 0 && m.focus() < static_cast<int>(items.size()) && items[m.focus()].field == Field::GameLanguage)
-        return tr(L, Str::GameLangHelp);  // row help: restart needed, unsupported disc languages fall back
     if (m.pending_count() > 0) return tr_fmt(L, Str::PendingBanner, {std::to_string(m.pending_count())});
     if (m.dirty()) return tr(L, Str::UnsavedBanner);
     return std::string();
@@ -179,7 +207,7 @@ Layout compute_layout(const Menu& m, int W, int H) {
     auto legend_lines = wrap(legend_segs, inner_chars);
     auto hint_lines = wrap(hint_segments(tr(L, Str::HintMain), th.text_dim), inner_chars);
     const int status_lines = std::max<int>(1, static_cast<int>(status_rows(status_line(m), inner_chars, status_bottom_chars(m, inner_chars)).size()));
-    int footer_lines = static_cast<int>(hint_lines.size()) + status_lines;
+    int footer_lines = static_cast<int>(hint_lines.size()) + status_lines + help_rows(inner_chars);
     const int rows_top = y;
     int avail = l.panel.y + ph - pad - rows_top;
     int with_legend = footer_lines + static_cast<int>(legend_lines.size());
@@ -265,7 +293,10 @@ void draw_menu(const Menu& m, const Layout& l, DrawList& dl) {
         dl.text(rr.r.x + cw, base, S, hc_focus ? th.focus_text : policy_color(th, it.policy), mk);
         if (it.changed) dl.text(rr.r.x + 2 * cw, base, S, hc_focus ? th.focus_text : th.accent, "*");
         const int label_x = rr.r.x + 4 * cw;
-        const int right = rr.r.x + rr.r.w - cw;
+        const int chip_w = 5 * cw;   // right-hand column for the cost chip (text, so it reads without colour)
+        if (!it.chip.empty())
+            dl.text(rr.r.x + rr.r.w - cw - text_width(it.chip, S), base, S, hc_focus ? th.focus_text : th.text_dim, it.chip);
+        const int right = rr.r.x + rr.r.w - cw - chip_w;
         if (it.value.empty()) {
             dl.text(label_x, base, S, txt, fit_text(it.label, (right - label_x) / cw));
             continue;
@@ -315,6 +346,14 @@ void draw_menu(const Menu& m, const Layout& l, DrawList& dl) {
             x += (utf8_length(s.text.c_str()) + 2) * cw;
         }
         fy -= lh;
+    }
+    // help strip: the focused row's help, band height fixed per layout (top-aligned inside it)
+    {
+        const std::vector<std::string> hl = help_lines(focused_help(m, items), inner_chars);
+        const int band = help_rows(inner_chars);
+        for (int i = 0; i < static_cast<int>(hl.size()); ++i)
+            dl.text(l.panel.x + pad, fy - (band - 1 - i) * lh + ty, S, th.accent, hl[i]);
+        fy -= band * lh;
     }
     // legend only if the rows end above it
     std::vector<Seg> legend;

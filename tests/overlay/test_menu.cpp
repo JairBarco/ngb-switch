@@ -1192,3 +1192,42 @@ TEST(export_logs_shows_the_path_or_the_reason) {
     CHECK(page_name(m.lang(), Page::Experiments) == std::string("Lab"));
     CHECK(m.items().back().label == "Registros guardados: sdmc:/switch/ngb-switch/ngb-logs-20261222-041500.txt");
 }
+
+// rc13: every row the user can focus carries a one-line help (en + es) for the fixed help strip, short enough for 70 columns.
+// Hidden / unwired options (caps.show_unwired_options false, the console build) are not listed, so need no help.
+TEST(every_visible_field_has_help_in_both_languages) {
+    int rows = 0;
+    for (const char* lang : {"en", "es"}) {
+        for (OperationMode mode : {OperationMode::Docked, OperationMode::Handheld}) {
+            Settings s;
+            s.general.language = lang;
+            s.input.layout_preset = ngb::settings::ControllerPreset::Custom;   // lists the Xbox mapping rows too
+            Menu m(s, mode);
+            m.caps.show_unwired_options = false;
+            m.hooks.exit_request = [] {};
+            m.hooks.capture_frame = [](std::string*) { return true; };
+            m.hooks.export_logs = [](std::string*) { return true; };
+            m.hooks.experiment = [](const std::string&, const std::string&, bool, std::string*) { return true; };
+            m.open();
+            for (int p = 0; p < kPageCount; ++p) {
+                if (static_cast<Page>(p) == Page::Info) continue;
+                for (const ItemView& it : m.items(static_cast<Page>(p))) {
+                    if (!it.focusable || it.kind == ItemKind::Info) continue;
+                    ++rows;
+                    CHECK(!it.help.empty());
+                    CHECK(ngb::overlay::utf8_length(it.help.c_str()) <= 70);
+                    if (it.help.empty()) std::printf("  no help: lang %s page %d label %s\n", lang, p, it.label.c_str());
+                }
+            }
+        }
+    }
+    CHECK(rows > 80);
+    // the two languages differ and the unwired rows stay hidden
+    Settings en, es;
+    es.general.language = "es";
+    Menu a(en, OperationMode::Docked), b(es, OperationMode::Docked);
+    CHECK(find_item(a.items(Page::Graphics), Field::Aniso)->help != find_item(b.items(Page::Graphics), Field::Aniso)->help);
+    CHECK(find_item(a.items(Page::Graphics), Field::Bloom) == nullptr);
+    CHECK(find_item(a.items(Page::Graphics), Field::Msaa)->chip == "-GPU");
+    CHECK(find_item(a.items(Page::Performance), Field::FpsMode)->chip == "+FPS");
+}
