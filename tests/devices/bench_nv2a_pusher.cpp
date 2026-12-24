@@ -4,7 +4,7 @@
 // methods, 15.5 kicks) is parsed by Nv2a::run_pusher with a MethodRecorder sink; the bench reports the guest-side time
 // per frame (time inside the DMA_PUT writes) and per word. Synthetic data only.
 //
-//   make -C src/devices bench          (-O2, no sanitizers; prints one line per mode)
+//   make -C src/devices bench          (-O2, no sanitizers; prints one line per mode; NGB_PUSHER_FAST=1 for the runs)
 //
 // Rows (ADR 0033): `sync` parses inside the PUT write; `async paced` parses on the pusher thread and the guest waits
 // (untimed) for it between kicks, as a guest that does other work between kicks would, so the guest-side time is the
@@ -91,6 +91,8 @@ Result run(Row row, const std::vector<uint32_t>& pb, uint32_t end) {
     CpuProbe probe;
     n.set_ram(RamView{&ram, &map}, uint32_t(ram.size()));
     n.set_method_sink(&rec);
+    // NGB_PUSHER_FAST=1: runs of plain methods (RC13 C1); compare with the same rows without it.
+    if (const char* e = std::getenv("NGB_PUSHER_FAST")) n.set_fast_pull(e[0] == '1' && e[1] == '\0');
     w(n, PFIFO_RAMHT, (kRamht >> 12) << 4);
     w(n, kPramin + kObj, kKelvin);
     uint32_t h = 0;

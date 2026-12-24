@@ -1743,7 +1743,10 @@ int main(int argc, char** argv) {
         double wait_ms = 0, idle_ms = 0, io_ms = 0, split_ms = 0;
         double gpu_ms = 0, busy_ms = 0, flip_wait_ms = 0, vblank_wait_ms = 0;
         unsigned long long targets = 0, waits = 0;
+        unsigned long long shadow = 0, blended = 0, uber_draws = 0;   // GPU_SPIKES attribution: cumulative at the previous frame
+        double scale_prev = 0;
         unsigned logged = 0, block_logged = 0;
+        unsigned spike_logged = 0, spike_block_logged = 0;   // 33.3-50 ms frames the GPU explains (SPIKE lines)
     } hitch;
     constexpr unsigned kHitchLinesFirst = 30, kHitchLinesPerBlock = 4;
     // rc12 (RC12-SPEC 6.1): presents that showed a new game frame against presents that repeated the previous one, so a
@@ -1785,7 +1788,35 @@ int main(int argc, char** argv) {
         hitch.busy_ms = busy_now;
         hitch.flip_wait_ms = fw_now;
         hitch.vblank_wait_ms = vw_now;
-        if (ms < 50.0) return;
+        // GPU_SPIKES attribution (docs/perf/GPU_SPIKES.md): what the GPU frame held, as deltas since the previous presented frame.
+        const unsigned long long d_shadow = rph.shadow_stages - hitch.shadow, d_blend = rph.blended_draws - hitch.blended,
+                                 d_uber = pc.uber_draws - hitch.uber_draws;
+        hitch.shadow = rph.shadow_stages;
+        hitch.blended = rph.blended_draws;
+        hitch.uber_draws = pc.uber_draws;
+        const boot::GameFrames::QualityNow qn = frames.quality_requested();
+        const double scale_now = qn.scale;
+        const bool scale_changed = hitch.scale_prev > 0 && std::fabs(scale_now - hitch.scale_prev) > 1e-9;
+        hitch.scale_prev = scale_now;
+        auto spike_fields = [&](char* out, std::size_t cap) {
+            uint32_t gmhz = 0;
+            const bool gok = clocks.ok() && clocks.get_hz(platform::ClockDomain::Gpu, &gmhz);
+            std::snprintf(out, cap, " shadow_stages=%llu blended=%llu uber_draws=%llu scale_changed=%d scale=%.3f msaa=%d gpu_mhz=%d",
+                          d_shadow, d_blend, d_uber, scale_changed ? 1 : 0, scale_now, qn.msaa, gok ? static_cast<int>(gmhz / 1000000u) : -1);
+        };
+        if (ms < 50.0) {
+            // A 33.3-50 ms frame whose GPU time alone was over 33.3 ms: the spikes the 50 ms HITCH threshold never shows.
+            if (d_gpu > 33.3 && (hitch.spike_logged < kHitchLinesFirst || hitch.spike_block_logged < kHitchLinesPerBlock)) {
+                if (hitch.spike_logged >= kHitchLinesFirst) ++hitch.spike_block_logged;
+                ++hitch.spike_logged;
+                char b[448], f[160];
+                spike_fields(f, sizeof f);
+                std::snprintf(b, sizeof b, "SPIKE ms=%.1f t=%.1f gpu_ms=%.1f render_busy_ms=%.1f guest_wait_ms=%.1f tex_uploads=%llu targets=%llu",
+                              ms, (now_ms() - diag_t0) / 1000.0, d_gpu, d_busy, d_guest_wait, d_up, d_tgt);
+                diag_note(std::string(b) + f);
+            }
+            return;
+        }
         ++hitch.n50;
         if (ms >= 100.0) ++hitch.n100;
         hitch.max_ms = std::max(hitch.max_ms, ms);
@@ -1814,7 +1845,9 @@ int main(int argc, char** argv) {
                           "gpu_ms=%.1f render_busy_ms=%.1f guest_wait_ms=%.1f",
                           ms, (now_ms() - diag_t0) / 1000.0, d_sync, d_comp, d_skip, d_up, d_rean, (unsigned long long)pc.queued,
                           d_waits, d_wait, d_idle, d_tgt, d_io, d_split, d_gpu, d_busy, d_guest_wait);
-            diag_note(b);
+            char f[160];
+            spike_fields(f, sizeof f);
+            diag_note(std::string(b) + f);
         }
     };
     // One memory/texture-cache/I-O block. Counters only; the same block is written at the periodic tick and at exit.
@@ -1928,6 +1961,7 @@ int main(int argc, char** argv) {
             diag_note(hb);
         }
         hitch.block_logged = 0;   // the next block logs its own first kHitchLinesPerBlock hitches
+        hitch.spike_block_logged = 0;
         diag_note(audio.diag_line());
         diag_note(audio.device_line());
         diag_note(audio.voices_line());
@@ -1944,6 +1978,12 @@ int main(int argc, char** argv) {
             static boot::GameFrames::RenderPhases phases_prev;
             const boot::GameFrames::RenderPhases now = frames.render_phases();
             diag_note(boot::GameFrames::format_render_phases(now, phases_prev));
+            // GPU_SPIKES: presented frames whose GPU time was over 33.3 / 50 ms, per scene class (cumulative + blk_* since the last block)
+            for (std::string sp = frames.gpu_spikes_lines("GPU_SPIKES "); !sp.empty();) {
+                const std::size_t nl = sp.find('\n');
+                diag_note(sp.substr(0, nl));
+                sp.erase(0, nl == std::string::npos ? sp.size() : nl + 1);
+            }
             if (now.valid) phases_prev = now;
             // NGB_PGRAPH_GPU_PASSES=1 only; once per refresh (the table is cumulative: a block without a new one skips it)
             static std::string gp_prev;
@@ -2348,8 +2388,8 @@ int main(int argc, char** argv) {
                             const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
                             char b[256];
-                            int bn = std::snprintf(b, sizeof b, "DYN_RES scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
-                                                   q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
+                            int bn = std::snprintf(b, sizeof b, "DYN_RES t_s=%.1f scale=%.3f ceiling=%.3f gpu_ms=%.2f budget_ms=%.1f changes=%d lockout_ms=%.0f",
+                                                   (now_ms() - diag_t0) / 1000.0, q.scale, dyn_res.ceiling(), gpu, dyn_res.budget_ms(), dyn_res.changes(), dyn_res.lockout_ms());
                             if (dyn_res.fence_at_ms() > 0 && bn > 0 && bn < static_cast<int>(sizeof b))
                                 std::snprintf(b + bn, sizeof b - static_cast<std::size_t>(bn), " fence_ms=%.2f fence_at_ms=%.1f fence_downs=%d",
                                               fence, dyn_res.fence_at_ms(), dyn_res.fence_downs());

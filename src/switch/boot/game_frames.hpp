@@ -116,6 +116,9 @@ public:
     // Renderer quality from the settings (F2): applied by the render thread at the next flip, so a frame is never
     // drawn half at one scale (ADR 0002 apply class LIVE, "next frame"). Any thread.
     void set_quality(const gfx::NvQuality& q);
+    // The scale and MSAA count of the last set_quality (side-effect free; GPU_SPIKES attribution).
+    struct QualityNow { double scale = 0; int msaa = 1; };
+    QualityNow quality_requested() const;
     // rc10.1: what the shipped pipeline-cache seed did at start (VkNvRenderer::pipeline_seed_status; "none" without Vulkan).
     const char* pipeline_seed_status() const;
     std::uint64_t pipeline_cache_bytes() const;
@@ -188,6 +191,7 @@ public:
         // GFX-12 (ADR 0028 amendment 4): transform-program draws on the GPU, vertices the CPU interpreter ran, and the
         // renderer's GPU time (timestamp queries; 0 when the device has none).
         std::uint64_t vp_gpu_draws = 0, vp_cpu_vertices = 0, gpu_us = 0;
+        std::uint64_t shadow_stages = 0, blended_draws = 0;   // cumulative: shadow-map texture stages (Kelvin), blended draws (GPU_SPIKES)
         std::uint64_t movie_frames = 0;   // rc12: movie frames decoded so far (gfx::KelvinStats::movie_frames), for gfx::MovieCap
         // rc11 stall attribution: full GPU drains (count, ns), render targets created, and the guest's waits on a full
         // or two-flips-ahead render split queue (us).
@@ -203,6 +207,8 @@ public:
     // class, cumulative since boot, refreshed every NGB_PGRAPH_GPU_PASSES_SECS, default 60), '\n' separated, for
     // "GPU_PASSES ..." diag lines; empty when it is off or no refresh happened yet.
     std::string gpu_passes_report() const;
+    // GPU_SPIKES lines (src/gfx/gpu_spikes.hpp), one per scene class with frames, '\n' terminated; blk_* count since the last call.
+    std::string gpu_spikes_lines(const char* prefix);
     std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
     // rc10 first-launch prewarm phase (VkNvRenderer::begin_prewarm_phase): main thread, after start_vulkan and before
     // install(). begin returns the recipes in the phase (0: no screen; also on the CPU renderer).

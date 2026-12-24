@@ -120,6 +120,21 @@ pixels". The uber combiner is a long interpreter (86 KB of Maxwell code from a 2
 and its speed on the console are **untested**. The Vulkan path compiles the same GLSL with Mesa 26's NIR back end
 inside NXVK, so the two can differ in both.
 
+**DKSH gate (CI, every PR):** `scripts/dksh_gate.py` compiles every `.vert`/`.frag` in `src/pgraph/shaders` and
+`src/gfx/shaders`, the generated `pgraph.frag` / `pgraph_spec.frag` / `pgraph_bump.frag`, the 56 specialised FF
+variants plus the unspecialised one, and 120 synthetic combiner constant sets (every stage count, every value of
+every field at every constant slot: built from the combiner's encoding, no game data), through the same rewrite and
+uam as the build. It fails on any reject or malformed DKSH, and reports GPRs and per-warp scratch per shader
+(`dksh-gate-report` artefact of the `switch-nro` job). Local runs add real lists: `--recipes <shipped list>
+--recipes <console cache>` (their constant sets and FF vertex keys). `--max-gprs` / `--max-scratch` turn the report
+into a budget. `--write-synthetic-recipes` writes the synthetic list that CI feeds to `gen-combiner-dksh-pack.py`.
+First run (uam 1.1.0, 193 programs, about 6 s): all compile; max 79 GPRs (`pgraph_ff.vert`). **Per-warp scratch:**
+`pgraph.frag` needs 904,704 bytes and `pgraph_bump.frag` 906,240 (`pgraph_vp.vert` 22,528; the specialised combiners
+and every other shader 0). deko3d's queue default is 2,048 (`dkQueueMakerDefaults`, 4 x
+`DK_PER_WARP_SCRATCH_MEM_ALIGNMENT`), so the backend must size `perWarpScratchMemorySize` from these numbers before
+the uber or VP programs run on a console (**untested**: not measured on hardware; the uber shader's local arrays are
+the likely source).
+
 ### 2.3 Recipes, seeds and prewarm
 
 - A recipe (`recipes.bin`, the shipped `shader-recipes.bin`) is a pipeline key plus the specialisation constants of

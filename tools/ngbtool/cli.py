@@ -8,10 +8,10 @@ import sys
 from typing import List, Optional
 
 from . import (annotations, bind_imports, build, doctor, fetch, icallsites, inputs, install, ioprefetch, known_hashes,
-               package, paths, pgo, pkgverify, profile, recipe_record, smoke, xbe, xiso)
+               package, paths, pgo, pkgverify, profile, recipe_record, smoke, titleprofile, xbe, xiso)
 
 REPO_ROOT = paths.REPO_ROOT
-DEFAULT_HASHES = os.path.join(REPO_ROOT, "docs", "known-hashes.md")
+DEFAULT_HASHES = titleprofile.load()["known_hashes"]
 
 
 def cmd_xbe_info(a) -> int:
