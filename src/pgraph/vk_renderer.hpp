@@ -25,6 +25,7 @@
 #include "gpu_backend.hpp"
 #include "gpu_pass_prof.hpp"
 #include "raw_draw.hpp"
+#include "movie_ring.hpp"
 #include "tex_policy.hpp"
 #include "stage_modules.hpp"
 
@@ -836,8 +837,7 @@ private:
     // Movie streams (rc11): per NvTexture::movie, a ring of images; each slot remembers the frame (hash) it holds. A
     // slot is rewritten only once the GPU is done with it (serial <= completed_). Streams unused for kMovieIdle flips
     // are retired.
-    static constexpr int kMovieSlots = 4;
-    static constexpr std::uint64_t kMovieIdle = 30;
+    static constexpr std::size_t kMovieSlots = movie::kSlots;   // slot policy: movie_ring.hpp (shared)
     struct MovieSlot {
         Img im;
         std::uint64_t hash = 0;
