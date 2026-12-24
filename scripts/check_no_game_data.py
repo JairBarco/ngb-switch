@@ -236,7 +236,7 @@ def scan_archive(rel, path, cfg):
                     if not i.is_dir():
                         bad += [("%s!%s" % (rel, i.filename), w) for w in scan(i.filename, i.file_size, _seekable(zf, i), cfg)]
         else:
-            with tarfile.open(path, "r:*") as tf:
+            with tarfile.open(path, "r:*") as tf:  # NOSONAR path comes from the walk of the checked tree
                 for m in tf:
                     if m.isfile():
                         bad += [("%s!%s" % (rel, m.name), w) for w in scan(m.name, m.size, _seekable_tar(path, m.name), cfg)]

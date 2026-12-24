@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "../../devices/nv2a.hpp"
+#include "../../gfx/gpu_spikes.hpp"
 #include "../../gfx/kelvin.hpp"
 #include "../../gfx/nv_renderer.hpp"
 #include "../../gfx/pipeline_cache.hpp"
@@ -119,13 +120,16 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::chrono::steady_clock::time_point gpu_passes_at{}, started_at = std::chrono::steady_clock::now();
     int gpu_passes_secs = 0;
     pgraph::StageModulesByClass stage_cls;
+    gfx::GpuSpikes spikes;   // GPU_SPIKES: per presented frame GPU time over 33.3 / 50 ms, per scene class (render thread writes)
+    double spikes_gpu_ms = 0;
+    gfx::GpuSpikes::Snapshot spikes_prev{};   // the previous diag block's counts (main thread)
     std::string stage_classes = "none";   // stage_cls.format(), under census_mu
     std::atomic<std::uint64_t> st_pipes{0}, st_vs{0}, st_fs{0};
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0}, ph_upload{0}, ph_upload_bytes{0}, ph_staging_flushes{0},
-        ph_upload_deferred{0}, ph_movie_frames{0};
+        ph_upload_deferred{0}, ph_movie_frames{0}, ph_shadow_stages{0}, ph_blended{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_urgent{0}, pc_urgent_us{0}, pc_prewarm_left{0}, pc_prewarm_other{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
@@ -165,6 +169,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
             scene_seen = sc;
             const int cls = static_cast<int>(sc & 15u);
             if (passes) vk.gpu_pass_table().close_scene(cls);
+            spikes.close_scene(cls);
             stage_cls.close_scene(cls, vk.stage_module_counts());
             std::string f = stage_cls.format();
             std::lock_guard<std::mutex> g(census_mu);
@@ -333,6 +338,7 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
                     st(im->ph_vp_gpu_draws, ks.draws_vp_gpu);
                     st(im->ph_movie_frames, ks.movie_frames);
                     st(im->ph_vp_cpu_vertices, fs.vp_cpu_vertices);
+                    st(im->ph_shadow_stages, ks.shadow_stages);
                 }
                 st(im->ph_draw, w.ns_draw);
                 st(im->ph_tex, w.ns_tex);
@@ -350,6 +356,7 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
                 st(im->ph_staging_flushes, w.staging_flushes);
                 st(im->ph_upload_deferred, w.uploads_deferred);
                 st(im->ph_draws, w.draws);
+                st(im->ph_blended, w.blended_draws);
                 st(im->ph_vertex_bytes, w.vertex_bytes);
                 st(im->ph_gpu_us, static_cast<std::uint64_t>(w.gpu_ms * 1000.0));
             }
@@ -362,6 +369,10 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
                 std::string c = fs.census;
                 std::lock_guard<std::mutex> g(im->census_mu);
                 im->census.swap(c);
+            }
+            if (w.gpu_timed) {   // GPU_SPIKES: this frame's GPU time = what the completed submits added since the last flip
+                im->spikes.flip(w.gpu_ms - im->spikes_gpu_ms, ngb::prof::g_prof_active.load(std::memory_order_relaxed));
+                im->spikes_gpu_ms = w.gpu_ms;
             }
             im->scene_flip(*raw);
             const auto ps = raw->pipeline_stats_published();
@@ -555,6 +566,11 @@ void GameFrames::set_quality(const gfx::NvQuality& q) {
     impl_->quality_dirty = true;
 }
 
+GameFrames::QualityNow GameFrames::quality_requested() const {
+    std::lock_guard<std::mutex> g(impl_->slot_mu);
+    return {impl_->quality_pending.scale, impl_->quality_pending.msaa};
+}
+
 GameFrames::Kind GameFrames::kind() const { return impl_->kind_now.load(std::memory_order_acquire); }
 
 bool GameFrames::gpu_lost() const { return impl_->gpu_lost.load(std::memory_order_acquire); }
@@ -698,6 +714,11 @@ std::string GameFrames::texture_bc_status() const {
     return "bc=0 reason=no-vulkan-renderer";
 }
 
+std::string GameFrames::gpu_spikes_lines(const char* prefix) {
+    // Without the profiler only the all class has frames (flip() feeds it alone); classes without frames print nothing.
+    return impl_->spikes.lines(prefix, impl_->spikes_prev);
+}
+
 std::string GameFrames::gpu_passes_report() const {
     std::lock_guard<std::mutex> g(impl_->census_mu);
     return impl_->gpu_passes;
@@ -765,6 +786,8 @@ GameFrames::RenderPhases GameFrames::render_phases() const {
     p.vp_gpu_draws = ld(impl_->ph_vp_gpu_draws);
     p.vp_cpu_vertices = ld(impl_->ph_vp_cpu_vertices);
     p.gpu_us = ld(impl_->ph_gpu_us);
+    p.shadow_stages = ld(impl_->ph_shadow_stages);
+    p.blended_draws = ld(impl_->ph_blended);
     p.movie_frames = ld(impl_->ph_movie_frames);
     p.upload_ns = ld(impl_->ph_upload);
     p.upload_bytes = ld(impl_->ph_upload_bytes);

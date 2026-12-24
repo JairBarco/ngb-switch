@@ -126,6 +126,7 @@ struct GpuPipelineStats {
 
 struct GpuWorkCounters {
     std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+    std::uint64_t blended_draws = 0;   // draws with blending on (GPU_SPIKES attribution)
     std::uint64_t full_clears = 0;   // whole-surface colour clears done as vkCmdClearAttachments (rc8)
     // Ping-pong present (rc9): flips presented by swapping the target with a present image instead of copying it;
     // targets whose owed pixels were copied back (fills) or overwritten whole first (fills skipped).

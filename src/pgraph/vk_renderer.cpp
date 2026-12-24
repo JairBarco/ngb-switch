@@ -4081,6 +4081,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         vk_.CmdDraw(cmd_, static_cast<std::uint32_t>(tris.size()), 1, static_cast<std::uint32_t>(voff / sizeof(NvVertex)), 0);
     }
     ++work_.draws;
+    if (st.blend.enable) ++work_.blended_draws;
     if (GpuSegMeta* g = gpu_seg()) {
         ++g->draws;
         if (st.blend.enable) ++g->blended;
