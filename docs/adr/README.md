@@ -56,5 +56,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0043 | [Guest-fed streams on the wall clock (feed holds)](0043-guest-fed-streams-on-the-wall-clock.md) | Accepted (2026-12-19), default on |
 | 0046 | [The paced voice processor on its own thread](0046-voice-processor-thread.md) | Accepted (2026-12-20), default on (`NGB_APU_VP=guest` back) |
 | 0047 | [Room reverb on the I3DL2 send](0047-room-reverb.md) | Accepted (2026-12-21), default off (Settings "Room reverb", `NGB_APU_REVERB`) |
+| 0048 | [Lex Project: layering and boundaries](0048-lex-project-layering-and-boundaries.md) | Proposed (2026-12-24); extraction starts after RC13 and "stable" |
 
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

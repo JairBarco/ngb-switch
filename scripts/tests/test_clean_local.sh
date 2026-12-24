@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 clean="$here/../clean-local.sh"
 T=$(mktemp -d)
 holder=""
-cleanup() { [ -z "$holder" ] || kill "$holder" 2>/dev/null || true; rm -rf "$T"; }
+cleanup() { [[ -z "$holder" ]] || kill "$holder" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -44,18 +44,18 @@ check() {
   local mode=$1 p
   for p in build host-boot-mvk3 pgo/build plain-root rc7b-runs input annotations disc art keys nsp \
            host-boot-keep host-boot-recent; do
-    [ -d "$NGB_LOCAL/$p" ] || fail "$mode: protected dir removed: $p"
+    [[ -d "$NGB_LOCAL/$p" ]] || fail "$mode: protected dir removed: $p"
   done
-  [ -d "$NGB_LOCAL/host-boot-open" ] || [ -z "$holder" ] || fail "$mode: open-file dir removed"
-  [ ! -d "$NGB_LOCAL/host-boot-old" ] || fail "$mode: old scratch dir survived"
-  [ ! -d "$NGB_LOCAL/zpack" ] || fail "$mode: old zpack survived"
-  if [ -s "$T/docker.log" ]; then
+  [[ -d "$NGB_LOCAL/host-boot-open" ]] || [[ -z "$holder" ]] || fail "$mode: open-file dir removed"
+  [[ ! -d "$NGB_LOCAL/host-boot-old" ]] || fail "$mode: old scratch dir survived"
+  [[ ! -d "$NGB_LOCAL/zpack" ]] || fail "$mode: old zpack survived"
+  if [[ -s "$T/docker.log" ]]; then
     grep -qx 'builder prune -f' "$T/docker.log" || fail "$mode: unexpected docker call: $(cat "$T/docker.log")"
-    [ "$(grep -vcx 'builder prune -f' "$T/docker.log")" -eq 0 ] || fail "$mode: forbidden docker call"
+    [[ "$(grep -vcx 'builder prune -f' "$T/docker.log")" -eq 0 ]] || fail "$mode: forbidden docker call"
   fi
 }
 
-finish() { [ -n "$holder" ] && { kill "$holder"; wait "$holder"; } 2>/dev/null || true; holder=""; }
+finish() { [[ -n "$holder" ]] && { kill "$holder"; wait "$holder"; } 2>/dev/null || true; holder=""; }
 
 build_tree
 "$clean" --aggressive >/dev/null
