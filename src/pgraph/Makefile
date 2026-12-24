@@ -95,6 +95,26 @@ $(BUILD)/test_vk_renderer: $(T)/test_vk_renderer.cpp vk_renderer.cpp render_spli
 		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_renderer.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 
+# Host deko3d stand-in (src/pgraph/dkshim, docs/research/DEKO3D-SHIM.md): the console's DkNvRenderer
+# (src/switch/gfx_dk, unchanged) on Vulkan, with stand-in DKSH headers and the SPIR-V of the same shaders. Host only:
+# no Switch build names these files.
+DKSHIM_SRC := dkshim/dkshim.cpp dkshim/pgraph_programs.cpp
+DKSHIM_HDR := $(wildcard dkshim/*.hpp) dkshim/deko3d.h ../switch/gfx_dk/dk_renderer.hpp
+DKSHIM_GEN := $(BUILD)/gen/dkshim/pgraph_frag_dksh.h $(BUILD)/gen/dkshim_clear_vert_spv.h $(BUILD)/gen/dkshim_clear_frag_spv.h
+$(BUILD)/gen/dkshim_clear_vert_spv.h: dkshim/dkshim_clear.vert
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kDkshimClearVertSpv -o $@ $<
+$(BUILD)/gen/dkshim_clear_frag_spv.h: dkshim/dkshim_clear.frag
+	@mkdir -p $(BUILD)/gen
+	$(GLSLANG) -V --quiet --vn kDkshimClearFragSpv -o $@ $<
+$(BUILD)/gen/dkshim/pgraph_frag_dksh.h: ../../scripts/gen-dkshim-dksh.py $(BUILD)/gen/pgraph_spec.frag
+	python3 ../../scripts/gen-dkshim-dksh.py $(BUILD)/gen/pgraph_spec.frag $(BUILD)/gen/dkshim
+$(BUILD)/test_dk_shim: $(T)/test_dk_shim.cpp ../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) $(DKSHIM_HDR) $(DKSHIM_GEN) vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) \
+		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
+		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers -Idkshim -I$(BUILD)/gen/dkshim $(INC) $(T)/test_dk_shim.cpp \
+		../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
+
 # Frame capture replay on Vulkan (tools/tests/capture_roundtrip.sh; local, captures hold game data).
 vk-replay: $(BUILD)/ngb-vk-replay
 $(BUILD)/ngb-vk-replay: $(T)/vk_replay.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
@@ -111,8 +131,8 @@ $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC
 test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap" && "$(CURDIR)/$(BUILD)/test_render_split" && "$(CURDIR)/$(BUILD)/test_frame_stats" && "$(CURDIR)/$(BUILD)/test_gpu_backend"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
-	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present && cd $(T) && \
-	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present"; \
+	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present $(BUILD)/test_dk_shim && cd $(T) && \
+	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present" && "$(CURDIR)/$(BUILD)/test_dk_shim"; \
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
 # Local draw-path benchmark (not in CI): ms per synthetic frame shaped like the Chapter 1 averages.
@@ -130,4 +150,7 @@ tsan:
 	@cd $(T) && TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_render_split" && \
 	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap"
 
-.PHONY: all test tsan bench clean vk-replay
+dk-shim: $(BUILD)/test_dk_shim
+	@cd $(T) && "$(CURDIR)/$(BUILD)/test_dk_shim"
+
+.PHONY: all test tsan bench clean vk-replay dk-shim
