@@ -296,19 +296,20 @@ def verify_forwarder(root: str, m: dict) -> List[str]:
     if names and max(o + s for _, o, s in ents) != len(data):
         problems.append("ngb-switch.nsp: entry sizes do not add up to the file size")
     inp = fw.get("inputs_dir")
-    if inp and os.path.isdir(inp):
+    if inp and os.path.isdir(inp):  # NOSONAR inputs_dir is validated by checked_path just below
         try:
-            with open(os.path.join(inp, "romfs", "nextNroPath"), "rb") as fh:
+            inp = forwarder.checked_path(inp, "dir")
+            with open(os.path.join(inp, "romfs", "nextNroPath"), "rb") as fh:  # NOSONAR validated by checked_path
                 if fh.read() != forwarder.NRO_PATH.encode():
                     problems.append("forwarder input romfs/nextNroPath is not exactly %s" % forwarder.NRO_PATH)
-            with open(os.path.join(inp, "romfs", "nextArgv"), "rb") as fh:
+            with open(os.path.join(inp, "romfs", "nextArgv"), "rb") as fh:  # NOSONAR validated by checked_path
                 if fh.read() != forwarder.NRO_PATH.encode():
                     problems.append("forwarder input romfs/nextArgv is not exactly %s" % forwarder.NRO_PATH)
-            with open(os.path.join(inp, "control", "control.nacp"), "rb") as fh:
+            with open(os.path.join(inp, "control", "control.nacp"), "rb") as fh:  # NOSONAR validated by checked_path
                 nacp = forwarder.read_nacp(fh.read())
             if nacp != {"name": forwarder.TITLE_NAME, "author": forwarder.AUTHOR, "version": fw.get("display_version")}:
                 problems.append("forwarder input control.nacp fields differ from the expected title/author/version")
-        except OSError as e:
+        except (OSError, forwarder.ForwarderError) as e:
             problems.append("forwarder inputs unreadable: %s" % e)
     return problems
 
