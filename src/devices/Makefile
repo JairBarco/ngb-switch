@@ -2,7 +2,8 @@
 #   make -C src/devices test     build and run the tests under ASan + UBSan
 #   make -C src/devices SAN=     same without sanitizers
 #   make -C src/devices tsan     the NV2A pusher tests under ThreadSanitizer (ADR 0033: required for the async pusher)
-#                                (test and tsan run the async pusher tests twice: fixed spins, then NGB_TEST_PUSHER_PARK=1)
+#                                (test and tsan run the async pusher tests twice: fixed spins, then NGB_TEST_PUSHER_PARK=1;
+#                                and again with NGB_TEST_PUSHER_FAST=1, the runs of plain methods of NGB_PUSHER_FAST)
 #   make -C src/devices bench    NV2A push-buffer parse cost per gameplay-shaped frame, -O2 (ADR 0033 host proxy)
 # test_devices_real takes real CPU faults on arm64 Linux/macOS and reports a skip elsewhere. test_devices_kshim links
 # the kernel shim to check the device table (MmMapIoSpace). Design: docs/architecture/RENDERER.md section 18.
@@ -29,9 +30,9 @@ OBJ := $(patsubst %.cpp,$(BUILD)/obj/dev_%.o,$(DEV_SRC)) $(patsubst %.cpp,$(BUIL
        $(patsubst %.cpp,$(BUILD)/obj/plat_%.o,$(PLAT_SRC))
 KOBJ := $(patsubst %.cpp,$(BUILD)/obj/kshim_%.o,$(KSHIM_SRC)) $(BUILD)/obj/path_map.o
 TESTS := test_devices test_devices_pfifo test_devices_real test_devices_kshim test_devices_usb test_apu_audio test_apu_quality \
-         test_devices_pusher_async test_devices_ready_gate
+         test_devices_pusher_async test_devices_ready_gate test_devices_pusher_fast
 # Threaded tests TSan checks (the real-fault test is left out: TSan and the SIGSEGV handler do not mix).
-TSAN_TESTS := test_devices_pfifo test_devices_pusher_async test_devices_ready_gate
+TSAN_TESTS := test_devices_pfifo test_devices_pusher_async test_devices_ready_gate test_devices_pusher_fast
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 
@@ -66,11 +67,14 @@ $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbdev.a $(T)/../platform/check.hpp
 test: all
 	@set -e; for t in $(TESTS); do "$(CURDIR)/$(BUILD)/$$t"; done
 	NGB_TEST_PUSHER_PARK=1 "$(CURDIR)/$(BUILD)/test_devices_pusher_async"
+	NGB_TEST_PUSHER_FAST=1 "$(CURDIR)/$(BUILD)/test_devices_pfifo"
+	NGB_TEST_PUSHER_FAST=1 "$(CURDIR)/$(BUILD)/test_devices_pusher_async"
 
 tsan:
 	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" $(addprefix build/tsan/,$(TSAN_TESTS))
 	@set -e; for t in $(TSAN_TESTS); do TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/$$t"; done
 	NGB_TEST_PUSHER_PARK=1 TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_devices_pusher_async"
+	NGB_TEST_PUSHER_FAST=1 TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_devices_pusher_async"
 
 bench:
 	$(MAKE) --no-print-directory BUILD=build/bench SAN= CXXFLAGS="-std=c++17 -O2 -g -Wall -Wextra -Werror" \

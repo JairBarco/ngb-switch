@@ -49,6 +49,39 @@ TEST(in_order_with_wrap) {
     CHECK_EQ(tap.counters().dropped, 0u);
 }
 
+// NGB_PUSHER_FAST: methods() hands a run over in one ring write; a run that does not fit, or holds a flip, takes the
+// per-method path. Either way the consumer sees the same records in the same order and the flip still waits.
+TEST(method_runs_match_single_methods) {
+    PgraphTap tap(PgraphTap::Options{8, 1000});  // 256 records
+    Collect c;
+    tap.start(&c);
+    std::vector<ngb::dev::Nv2aMethod> run;
+    std::uint32_t next = 0;
+    for (int r = 0; r < 300; ++r) {               // runs of 1..200 records: many wrap, some exceed the free room
+        run.clear();
+        const std::uint32_t n = 1 + static_cast<std::uint32_t>((r * 37) % 200);
+        for (std::uint32_t i = 0; i < n; ++i) run.push_back(meth(0x1818, next++));
+        tap.methods(run.data(), run.size());
+    }
+    run.assign({meth(0x1818, next), meth(0x012C, 0), meth(0x1818, next + 1)});   // a flip inside a run
+    tap.methods(run.data(), run.size());
+    CHECK_EQ(c.flips.load(), 1);                   // methods() returned after the consumer handled the flip
+    next += 2;
+    for (int spin = 0; spin < 2000 && tap.counters().consumed < tap.counters().pushed; ++spin)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    tap.stop();
+    CHECK_EQ(tap.counters().dropped, 0u);
+    CHECK_EQ(c.params.size(), static_cast<std::size_t>(next) + 1);   // + the flip's parameter
+    bool ordered = true;
+    std::uint32_t want = 0;
+    for (std::size_t i = 0; i < c.params.size(); ++i) {
+        if (i + 1 == c.params.size() - 1) continue;   // the flip's 0, second to last
+        ordered = ordered && c.params[i] == want++;
+    }
+    CHECK(ordered);
+    CHECK_EQ(tap.counters().flip_waits, 1u);
+}
+
 TEST(flip_waits_for_the_render_thread) {
     PgraphTap tap(PgraphTap::Options{10, 1000});
     Collect c;
