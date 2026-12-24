@@ -136,6 +136,7 @@ void Nv2a::reset_l() {
     for (auto& r : pfb_) r.store(0, std::memory_order_relaxed);
     std::memset(pfifo_, 0, sizeof pfifo_);
     std::memset(pgraph_, 0, sizeof pgraph_);
+    ctx_switch_subch_ = kNoCtxSubch;
     ramin_seq_.fetch_add(1, std::memory_order_relaxed);   // odd: readers retry (reset runs with no pusher)
     std::atomic_thread_fence(std::memory_order_release);
     std::memset(ramin_.get(), 0, kRaminSize);
@@ -440,8 +441,9 @@ Nv2a::RunEnd Nv2a::run_pusher_l(uint64_t budget, bool chunked, uint64_t* words) 
         // word boundary and let it in (the ticket lock serves it before the pusher's next chunk). Chunk boundaries may
         // fall anywhere (ADR 0033 G3), so this is a shorter chunk, not a new state: the guest waits a few words instead
         // of up to chunk_words (rc6 console: 1.09 M contended acquisitions, 24 us each on average, 26 s in 14 minutes).
-        // Every 8 words: one relaxed load pair, off the per-word path.
-        if (chunked && (n & 7) == 0 && n < budget && mu_.has_waiter()) {
+        // Every 32 words (8 before RC12: the poll reads the lock's ticket line, which the waiting thread keeps writing,
+        // and showed as 5 % of the pusher's samples): one relaxed load pair, off the per-word path.
+        if (chunked && (n & 31) == 0 && n < budget && mu_.has_waiter()) {
             lock_yields_.fetch_add(1, std::memory_order_relaxed);
             break;  // end stays Budget: the pusher thread runs the next chunk at once
         }
@@ -585,8 +587,15 @@ bool Nv2a::pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool) 
         // Load the object's first four instance words (and its instance) into the subchannel's context cache.
         for (uint32_t i = 0; i < 4; ++i) gr(PGRAPH_CTX_CACHE1 + 0x20 * i + 4 * subch) = ramin32(param + 4 * i);
         gr(PGRAPH_CTX_CACHE1 + 0x80 + 4 * subch) = param;
+        ctx_switch_subch_ = kNoCtxSubch;
     }
-    for (uint32_t i = 0; i < 5; ++i) gr(PGRAPH_CTX_SWITCH1 + 4 * i) = gr(PGRAPH_CTX_CACHE1 + 0x20 * i + 4 * subch);
+    // CTX_SWITCH1..5 take the subchannel's cached context. Skipped when they already hold this subchannel's words: the
+    // copy is redone after anything that can change either side (SET_OBJECT above, a PGRAPH register write, a reset),
+    // so the registers are the same as copying on every method (RC12 section 8: once per method on the pusher thread).
+    if (ctx_switch_subch_ != subch) {
+        for (uint32_t i = 0; i < 5; ++i) gr(PGRAPH_CTX_SWITCH1 + 4 * i) = gr(PGRAPH_CTX_CACHE1 + 0x20 * i + 4 * subch);
+        ctx_switch_subch_ = subch;
+    }
     const uint32_t cls = gr(PGRAPH_CTX_SWITCH1) & 0xFF;
     // NV04_PATTERN SET_COLOR0 stores its parameter in PGRAPH PATT_COLOR0 (xemu pgraph.c, (1)). The title writes a progress
     // marker this way (one per semaphore release in gameplay) and polls the register through MMIO. Without the store
@@ -743,6 +752,7 @@ void Nv2a::write32(uint32_t off, uint32_t v) {
     }
     if (off >= kPgraph && off < kPgraph + kPgraphSize) {
         gr(off) = v;
+        ctx_switch_subch_ = kNoCtxSubch;   // may have changed a CTX_CACHE1 / CTX_SWITCH1 word (pgraph_method)
         if (off == PGRAPH_FIFO || off == PGRAPH_CTX_CONTROL || off == PGRAPH_CTX_USER) resume();
         return;
     }
