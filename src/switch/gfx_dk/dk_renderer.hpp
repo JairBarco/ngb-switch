@@ -51,6 +51,8 @@ public:
     // loaded (0: no file, another source key, or a damaged file; the uber combiner then draws everything). After open().
     std::size_t load_combiner_pack(const char* path);
     std::size_t combiner_programs() const { return spec_.size(); }
+    // The queue's scratch (local memory) per warp, bytes: the most a built-in program needs (dksh_info.hpp). 0: closed.
+    std::uint32_t scratch_per_warp() const { return scratch_per_warp_; }
 
     // gfx::NvRenderer
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
@@ -144,7 +146,7 @@ private:
     DkQueue queue_ = nullptr;
     DkCmdBuf cmd_ = nullptr;
     DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
-    std::uint32_t code_used_ = 0, data_used_ = 0;
+    std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
     DkShader vs_{}, fs_{};
     std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
     std::string spec_key_;

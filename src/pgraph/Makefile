@@ -24,7 +24,7 @@ O := ../overlay
 PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp $(O)/drawlist.cpp $(O)/font.cpp \
                $(O)/raster.cpp $(O)/png.cpp
 
-all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
+all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
 
 $(BUILD)/gen/pgraph.frag: shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
 	@mkdir -p $(BUILD)/gen
@@ -80,6 +80,11 @@ $(BUILD)/test_gpu_backend: $(T)/test_gpu_backend.cpp gpu_backend.hpp $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_gpu_backend.cpp -o $@
 
+# DKSH header reading for the deko3d backend's queue scratch size (src/switch/gfx_dk/dksh_info.hpp; no deko3d needed).
+$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(T)/test_dksh_info.cpp -o $@
+
 # Presented-frame statistics and the flash detector (NGB_FLASH_LOG triage).
 $(BUILD)/test_frame_stats: $(T)/test_frame_stats.cpp frame_stats.hpp
 	@mkdir -p $(BUILD)
@@ -108,8 +113,9 @@ $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 
-test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend
-	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap" && "$(CURDIR)/$(BUILD)/test_render_split" && "$(CURDIR)/$(BUILD)/test_frame_stats" && "$(CURDIR)/$(BUILD)/test_gpu_backend"
+test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info
+	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap" && "$(CURDIR)/$(BUILD)/test_render_split" && "$(CURDIR)/$(BUILD)/test_frame_stats" && "$(CURDIR)/$(BUILD)/test_gpu_backend" && \
+	  "$(CURDIR)/$(BUILD)/test_dksh_info"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
 	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present && cd $(T) && \
 	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present"; \

@@ -67,7 +67,8 @@ int main(int, char**) {
 
     auto dk = std::make_unique<sw::DkNvRenderer>();
     const bool opened = dk->open() && dk->open_swapchain(nwindowGetDefault(), 1280, 720);
-    say("DKPROBE open=%s error=\"%s\" version=%s build=%s", opened ? "ok" : "fail", dk->error().c_str(), NGB_VERSION_STR, NGB_GIT_HASH);
+    say("DKPROBE open=%s error=\"%s\" scratch_per_warp=%u version=%s build=%s", opened ? "ok" : "fail", dk->error().c_str(),
+        static_cast<unsigned>(dk->scratch_per_warp()), NGB_VERSION_STR, NGB_GIT_HASH);
 
     gfx::NvSurface s;
     s.color_offset = 0x1000;

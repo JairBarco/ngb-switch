@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// DKSH header reading and the queue scratch size (src/switch/gfx_dk/dksh_info.hpp), on synthetic headers.
+#include "../../src/switch/gfx_dk/dksh_info.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+namespace {
+int failures = 0;
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++failures;
+    }
+}
+
+// A DKSH as uam lays it out: 24-byte header, one program header at 24, control padded to 256, then the code.
+std::vector<unsigned char> make(std::uint32_t type, std::uint32_t gprs, std::uint32_t scratch, std::uint32_t code = 256) {
+    std::vector<unsigned char> f(256 + code, 0);
+    const std::uint32_t h[6] = {ngb::sw::dksh::kMagic, 24, 256, code, 24, 1};
+    const std::uint32_t p[6] = {type, 0x80, gprs, 0, 0, scratch};
+    std::memcpy(f.data(), h, sizeof h);
+    std::memcpy(f.data() + 24, p, sizeof p);
+    return f;
+}
+void put(std::vector<unsigned char>* f, std::size_t at, std::uint32_t v) { std::memcpy(f->data() + at, &v, 4); }
+}  // namespace
+
+int main() {
+    using namespace ngb::sw::dksh;
+    {
+        const auto f = make(1, 64, 905 * 1024);
+        const Info i = parse(f.data(), f.size());
+        check(i.ok && i.type == 1 && i.gprs == 64 && i.scratch == 905u * 1024 && i.control_bytes == 256 && i.code_bytes == 256,
+              "fields of a well-formed fragment program");
+    }
+    {
+        const auto f = make(0, 32, 0);
+        const Info i = parse(f.data(), f.size());
+        check(i.ok && i.type == 0 && i.scratch == 0, "vertex program without scratch");
+    }
+    check(!parse(nullptr, 0).ok, "null");
+    {
+        auto f = make(1, 32, 0);
+        check(!parse(f.data(), 20).ok, "shorter than the header");
+        check(!parse(f.data(), f.size() - 1).ok, "code runs past the file");
+        auto g = f;
+        put(&g, 0, 0x12345678);
+        check(!parse(g.data(), g.size()).ok, "bad magic");
+        g = f;
+        put(&g, 4, 32);
+        check(!parse(g.data(), g.size()).ok, "bad header size");
+        g = f;
+        put(&g, 20, 0);
+        check(!parse(g.data(), g.size()).ok, "no program");
+        g = f;
+        put(&g, 16, 250);
+        check(!parse(g.data(), g.size()).ok, "program header past the control section");
+        g = f;
+        put(&g, 24, 9);
+        check(!parse(g.data(), g.size()).ok, "unknown program type");
+        g = f;
+        put(&g, 24 + 8, 0);
+        check(!parse(g.data(), g.size()).ok, "zero GPRs");
+    }
+    check(queue_scratch(0) == kDefaultScratch, "nothing needed: deko3d's default");
+    check(queue_scratch(kDefaultScratch) == kDefaultScratch, "exactly the default");
+    check(queue_scratch(kDefaultScratch + 1) == kDefaultScratch + kScratchAlign, "rounded up to the alignment");
+    check(queue_scratch(22 * 1024 + 512) == 22 * 1024 + 512, "an aligned need is kept");
+    check(queue_scratch(905 * 1024 + 7) % kScratchAlign == 0 && queue_scratch(905 * 1024 + 7) >= 905 * 1024 + 7, "large need");
+    check(queue_scratch(0xFFFFFFFFu) % kScratchAlign == 0, "no overflow at the top");
+    if (failures) return 1;
+    std::printf("dksh_info: OK\n");
+    return 0;
+}

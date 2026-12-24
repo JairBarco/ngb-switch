@@ -8,6 +8,7 @@ on:
       - "tests/gfx/**"
       - "src/pgraph/**"
       - "tests/pgraph/**"
+      - "src/switch/gfx_dk/dksh_info.hpp"
       - "src/devices/nv2a.*"
       - ".github/workflows/gfx.yml"
   push:
@@ -17,6 +18,7 @@ on:
       - "tests/gfx/**"
       - "src/pgraph/**"
       - "tests/pgraph/**"
+      - "src/switch/gfx_dk/dksh_info.hpp"
       - "src/devices/nv2a.*"
       - ".github/workflows/gfx.yml"
   workflow_dispatch:

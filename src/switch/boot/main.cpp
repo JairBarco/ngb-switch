@@ -1137,7 +1137,8 @@ int main(int argc, char** argv) {
             std::size_t programs = 0;
             for (const std::string& p : {root + "/cache/combiner-pack-dk.bin", std::string("romfs:/ngb/combiner-pack-dk.bin")})
                 if (!programs) programs = dk->load_combiner_pack(p.c_str());
-            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs));
+            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs) +
+                                      " scratch_per_warp=" + std::to_string(dk->scratch_per_warp()));
             return dk;
 #else
             *err = "not built in";
