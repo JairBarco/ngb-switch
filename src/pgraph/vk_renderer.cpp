@@ -499,7 +499,7 @@ bool VkNvRenderer::init_common() {
     // TRANSFER_DST is a Vulkan 1.1 / KHR_maintenance1 format bit: a 1.0-style driver may leave it out although copies
     // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
     // required only when the driver reports any TRANSFER bit for the format.
-    bc_allowed_ = !std::getenv("NGB_PGRAPH_NO_BC");
+    bc_allowed_ = tex::bc_allowed_from_env();
     {
         const char* e = std::getenv("NGB_PGRAPH_MOVIE");
         movie_ok_ = !(e && e[0] == '0');
@@ -2876,9 +2876,7 @@ VkNvRenderer::Img* VkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
 
 // Uploads every level of t into im through the staging ring, flushing or growing it as needed.
 bool VkNvRenderer::upload_levels(Img& im, const gfx::NvTexture& t) {
-    auto data = [&](int l) -> const std::vector<std::uint8_t>& {
-        return t.bc ? t.blocks[static_cast<std::size_t>(l)] : t.level(l);
-    };
+    auto data = [&](int l) -> const std::vector<std::uint8_t>& { return tex::level_data(t, l); };
     const auto t0 = std::chrono::steady_clock::now();
     VkDeviceSize bytes = 0;
     for (int l = 0; l < t.levels(); ++l) bytes += (data(l).size() + 15) & ~std::size_t(15);
