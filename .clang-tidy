@@ -1,0 +1,6 @@
+# Advisory only (Lex R02): every check is off by default so nothing fires on today's code. Turn a group on with
+# `clang-tidy -checks='-*,bugprone-*' ...` on files you touch. No CI job fails on clang-tidy.
+Checks: '-*'
+WarningsAsErrors: ''
+HeaderFilterRegex: '^src/'
+FormatStyle: file
