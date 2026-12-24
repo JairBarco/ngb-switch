@@ -20,6 +20,31 @@ console-like settings, [estimate] reasoning or an older ADR number. No game data
   at one visit every 3-7 days. The parity flip itself needs one extra confirmation visit after the last slice passes.
 - Delivery freeze: no NSP or iCloud folder changes until the founder sends RC12 console logs and says go.
 
+## Scope and sequencing update (founder, 2026-12-24, "hurry")
+
+RC13 scope: deko3d as default (parity-gated) + Lex layering (lex-core / lex-platform-switch / lex-xbox-hw / game-ngb, ADR 0048)
++ Cheats tab + Renderer row with auto-fallback + help-text fix + graphics + CPU wins.
+
+Lanes (3-agent cap, continuous, one owner per module, never two lanes in one module):
+| Lane | Model | Owns | Work, in order | Effort |
+|---|---|---|---|---|
+| D-infra | Opus | dk shim, harness wiring, CI gates, self-test chain, replay/compare tools | P2 DKSH gate, P1 dk-on-Vulkan shim + frame diff, P4 self-test M0-M5, P5 replay, P6 compare | 10-13 d |
+| D-render | Opus | src/switch/gfx_dk (DkNvRenderer), shader translation | GPU vertex programs/FF transform, BC textures, movies, shadows, bump, scale/MSAA/FSR, zero-copy present, frames in flight | 12-17 d serial path |
+| Lex/UI | Sonnet | src/present + src/platform + src/overlay + settings + tools packaging | FIRST the renderer-adjacent boundaries (presenter, compositor, host_frames, memory budget behind GpuBackend: ~3.25 d, in step with D-render), then ADR 0048 steps in identity-gated small PRs, then Renderer row + auto-fallback, help-text fix, Cheats tab | ~8-12 d + ~7-9 d UI |
+| Graphics | Sonnet | pgraph policy (backend-independent) | G1/G2 now; fixes after the founder's console run, for both backends | ~5 d, mostly after console run 1 |
+| CPU | Opus | devices/pusher, kshim/sched hot paths | paused after its current PR; resumes in a gap | ~9-10 d with lanes |
+Graphics and CPU share the third slot with Lex/UI when it is free; hot-path modules (pusher, sched, pgraph translator, apu) take one lane at a time.
+
+Batched console visits (founder, 10 minutes or less of hands-on each, plus optional longer runs):
+- V1 (about working day 8): ngb-dkprobe log; self-test chain M0-M3 on deko3d (boot, menu, intro movie, level 1); auto-fallback proof
+  (NGB_GFX_DEKO3D_FAIL=1); 2 photos; Export logs. Also the graphics run 1 kit (5 fight variants, about 1 h) if not done on RC12.
+- V2 (about day 12-14): deko3d S4 (shadows, bump, effects) self-test + photos; graphics fix verification fight; CPU A/B pair.
+- V3 (about day 16-20): deko3d S5 perf + the full parity go/no-go checklist (every NXVK effect, overlay/menu, dyn-res/FSR, MSAA/aniso presets).
+- V4 (after V3 passes): one confirmation run of the flipped default build.
+
+Critical path: deko3d (D-infra -> V1 -> D-render slices -> V2 -> V3 -> V4). Lex/UI and graphics finish inside it.
+If deko3d misses parity when everything else is ready, the supervisor decides: slip, or ship RC13 with deko3d opt-in.
+
 ## Summary
 
 | Workstream | Goal | Primary metric (RC13 target) | Critical path | Founder console time |
