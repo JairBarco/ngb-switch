@@ -1,0 +1,90 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ab-run: interleaved A/B harness runs (n >= 3 per side) and their CPU metrics (docs/perf/CPU_METRICS.md).
+#
+#   tools/perf/ab-run [--n 3] [--out DIR] [--lock DIR] [--gap-s 30] [--sample-after S --sample-s N] [--dry-run] \
+#       [--name TAG] A_BIN B_BIN -- RUN_CMD...
+#
+# RUN_CMD is the caller's own run script (it holds the local inputs; nothing game-specific lives here). In its words
+# {bin} becomes A_BIN or B_BIN, {name} the run's name (TAG-a1, TAG-b1, ...) and {out} DIR/{name}; the command must
+# leave prof.txt and flip.csv in {out}. Order alternates AB, BA, AB, ... so slow drift (thermal, cache, disk) falls
+# on both sides. With --lock, every run is one hold of that lock directory (mkdir, an owner file, released at exit,
+# then --gap-s seconds before the next take; a `.lock-reserved` file next to it blocks taking it). With
+# --sample-after, macOS `sample` records the binary (pid found by its path) for --sample-s seconds into {out}/sample.txt,
+# which gives M3. At the end tools/perf/cpu-metrics ab prints the per-side means, deltas and verdicts; DIR/ab.json
+# keeps them. Exit 0; 2 on a usage error; the failing run's status when a run fails.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+n=3; out=; lock=; gap=30; sample_after=; sample_s=40; dry=0; tag=ab
+usage() { sed -n '3,15p' "$0" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --n) n=$2; shift 2 ;;
+        --out) out=$2; shift 2 ;;
+        --lock) lock=$2; shift 2 ;;
+        --gap-s) gap=$2; shift 2 ;;
+        --sample-after) sample_after=$2; shift 2 ;;
+        --sample-s) sample_s=$2; shift 2 ;;
+        --name) tag=$2; shift 2 ;;
+        --dry-run) dry=1; shift ;;
+        --) break ;;
+        -h|--help) usage ;;
+        *) break ;;
+    esac
+done
+[ $# -ge 4 ] || usage
+a_bin=$1; b_bin=$2; shift 2
+[ "$1" = "--" ] || usage
+shift
+[ $# -ge 1 ] || usage
+case "$n" in ''|*[!0-9]*) usage ;; esac
+[ "$n" -ge 1 ] || usage
+[ -n "$out" ] || out=$PWD/ab-$tag
+mkdir -p "$out" || exit 2
+
+take_lock() {
+    [ -n "$lock" ] || return 0
+    until [ ! -e "$(dirname "$lock")/.lock-reserved" ] && mkdir "$lock" 2>/dev/null; do sleep 20; done
+    echo "ab-run-$$ $tag $1 $(date +%H:%M:%S)" > "$lock/owner"
+}
+drop_lock() {
+    [ -n "$lock" ] || return 0
+    if [ "$(cut -d' ' -f1 "$lock/owner" 2>/dev/null)" = "ab-run-$$" ]; then rm -f "$lock/owner"; rmdir "$lock"; fi
+}
+trap drop_lock EXIT INT TERM
+
+subst() {   # subst BIN NAME OUTDIR WORD -> WORD with the placeholders filled
+    local w=$4
+    w=${w//\{bin\}/$1}; w=${w//\{name\}/$2}; w=${w//\{out\}/$3}
+    printf '%s' "$w"
+}
+
+one() {   # one SIDE IDX BIN
+    local name="$tag-$1$2" dir="$out/$tag-$1$2" cmd=() w rc spid=
+    for w in "${RUN_CMD[@]}"; do cmd+=("$(subst "$3" "$name" "$dir" "$w")"); done
+    if [ "$dry" = 1 ]; then echo "run $name: ${cmd[*]}"; return 0; fi
+    mkdir -p "$dir"
+    take_lock "$name"
+    "${cmd[@]}" > "$dir/ab-run.log" 2>&1 &
+    local pid=$!
+    if [ -n "$sample_after" ]; then
+        sleep "$sample_after"
+        spid=$(pgrep -n -f -- "$3" || true)
+        [ -n "$spid" ] && sample "$spid" "$sample_s" 1 -file "$dir/sample.txt" > /dev/null 2>&1
+    fi
+    wait "$pid"; rc=$?
+    drop_lock
+    echo "run $name rc=$rc"
+    [ "$rc" = 0 ] || exit "$rc"
+    [ -n "$lock" ] && sleep "$gap"
+    return 0
+}
+
+RUN_CMD=("$@")
+a_dirs=(); b_dirs=()
+for i in $(seq 1 "$n"); do
+    if [ $((i % 2)) = 1 ]; then one a "$i" "$a_bin"; one b "$i" "$b_bin"; else one b "$i" "$b_bin"; one a "$i" "$a_bin"; fi
+    a_dirs+=("$out/$tag-a$i"); b_dirs+=("$out/$tag-b$i")
+done
+[ "$dry" = 1 ] && exit 0
+python3 -I "$here/cpu-metrics" ab --a "${a_dirs[@]}" --b "${b_dirs[@]}" --json "$out/ab.json" | tee "$out/ab.txt"

@@ -1,0 +1,9 @@
+{
+  "title_name": "Ninja Gaiden Black",
+  "author": "ngb-switch contributors",
+  "nsp_name": "ngb-switch.nsp",
+  "nro_path": "sdmc:/switch/ngb-switch/ngb-switch.nro",
+  "title_seed": "ngb-switch-title:v1",
+  "icon": "assets/icon/ngb-icon.jpg",
+  "known_hashes": "docs/known-hashes.md"
+}

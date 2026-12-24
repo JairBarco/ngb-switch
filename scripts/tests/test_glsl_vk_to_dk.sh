@@ -33,6 +33,31 @@ grep -q 'push_constant\|constant_id\|set *=\|gl_VertexIndex' "$t/out.vert" && fa
 # A specialisation id the shader does not have is an error, not a silent no-op.
 if $conv --spec 7=1 "$t/in.vert" "$t/bad.vert" 2>/dev/null; then fail "unknown constant_id accepted"; fi
 
+# Selector arrays (uam gives each its own scratch slot) become select chains; arrays used otherwise are left alone.
+cat > "$t/sel.frag" <<'G'
+#version 450
+layout(location = 0) out vec4 o;
+float pick(int m, float x) {
+    float v[3] = float[3](x, max(x, 0.5), -x);
+    return clamp(v[m], -1.0, 1.0);
+}
+float twice(int m, float x) {
+    float w[2] = float[2](x, -x);
+    return w[m] + w[0];
+}
+float later(int m, float x) {
+    float z[2] = float[2](x, -x);
+    float r = z[m];
+    return r + z[1];
+}
+void main() { o = vec4(pick(1, 0.25), twice(0, 1.0), later(1, 2.0), 1.0); }
+G
+$conv "$t/sel.frag" "$t/sel.dk.frag"
+grep -q '^    return clamp((m == 0 ? (x) : m == 1 ? (max(x, 0.5)) : (-x)), -1.0, 1.0);$' "$t/sel.dk.frag" || fail "selector array as a select chain"
+grep -q 'float v\[3\]' "$t/sel.dk.frag" && fail "selector declaration left"
+grep -q '^    float w\[2\] = float\[2\](x, -x);$' "$t/sel.dk.frag" || fail "array read twice must stay"
+grep -q '^    float z\[2\] = float\[2\](x, -x);$' "$t/sel.dk.frag" || fail "array read later must stay"
+
 # The renderer's shaders: nothing Vulkan-only survives the rewrite.
 sh "$repo/src/pgraph/shaders/make_pgraph_frag.sh" "$repo/src/gfx/shaders/uber_combiner.frag" "$repo/src/pgraph/shaders/pgraph_tex.glsl" "$t/pgraph.frag"
 for f in "$t/pgraph.frag" "$repo/src/pgraph/shaders/pgraph.vert" "$repo/src/pgraph/shaders/pgraph_ff.vert" "$repo/src/pgraph/shaders/pgraph_vp.vert" \
@@ -41,5 +66,6 @@ for f in "$t/pgraph.frag" "$repo/src/pgraph/shaders/pgraph.vert" "$repo/src/pgra
   sed 's,//.*,,' "$t/o.glsl" > "$t/o.code"   # comments may name the constructs
   grep -q 'push_constant\|constant_id\|[(,] *set *=\|gl_VertexIndex\|GL_GOOGLE_include_directive' "$t/o.code" && fail "Vulkan construct left in $(basename "$f")"
   grep -q '^#version 460' "$t/o.glsl" || fail "version in $(basename "$f")"
+  grep -q 'float v\[[0-9]*\] = float\[' "$t/o.code" && fail "selector array left in $(basename "$f")"
 done
 echo "test_glsl_vk_to_dk: ok"

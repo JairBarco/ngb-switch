@@ -13,3 +13,10 @@ jobs:
         with: { fetch-depth: 0 }
       - run: git fetch origin main --depth=1 || true
       - run: scripts/check-no-game-data.sh --all
+  include-direction:
+    # Report mode (ADR 0048, audit R01): prints wrong-direction includes against the baseline, never fails the build.
+    # Flip to `--enforce` once the baseline is understood.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/check_include_direction.py | tee -a "$GITHUB_STEP_SUMMARY"

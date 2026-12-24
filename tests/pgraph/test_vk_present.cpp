@@ -376,7 +376,7 @@ TEST(cpu_fallback_upload_and_resize) {
     CHECK(ngb::overlay::diff_pixels(got, p.last_frame()) == 0);   // the CPU path is a verbatim upload
     CHECK(p.set_mode(present::OutputMode::Docked));
     CHECK(p.present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* s) {
-        return g_comp->record(t, nullptr, dl, Color{0, 0, 0, 255}, VkCompositor::Filter::Linear, s);
+        return g_comp->record(t, static_cast<const GpuFrame*>(nullptr), dl, Color{0, 0, 0, 255}, VkCompositor::Filter::Linear, s);
     }));
     CHECK(be.read_last(&got) && got.w == 1920 && got.h == 1080);
     CHECK(p.stats().gpu_frames == 1u && p.stats().frames == 2u);
