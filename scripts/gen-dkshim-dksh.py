@@ -8,12 +8,15 @@ it. Layout: ngb::dkshim::standin_dksh() in dkshim.cpp (the two must agree; test_
 The source key is the one the console build computes, over the same text (the specialised combiner after
 make_pgraph_frag.sh), so a pack made for the stand-in passes DkNvRenderer's key check exactly as on the console.
 
-Usage: gen-dkshim-dksh.py <pgraph_spec.frag> <out-dir>        (generated, never committed)
+Usage: gen-dkshim-dksh.py <pgraph_spec.frag> <existing out-dir>        (generated, never committed)
 """
 import hashlib
 import os
 import struct
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import glsl_vk_to_dk  # noqa: E402  (checked_path)
 
 
 def standin(name, frag):
@@ -39,12 +42,9 @@ def main(argv):
     if len(argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
-    spec, out = (os.path.realpath(a) for a in argv)
-    if not os.path.isfile(spec) or not os.path.isdir(os.path.dirname(out) or "."):
-        print("gen-dkshim-dksh: bad paths", file=sys.stderr)
-        return 2
-    os.makedirs(out, exist_ok=True)
-    with open(spec, encoding="utf-8") as f:  # NOSONAR path checked above
+    spec = glsl_vk_to_dk.checked_path(argv[0], "file")
+    out = glsl_vk_to_dk.checked_path(argv[1], "dir")
+    with open(spec, encoding="utf-8") as f:  # NOSONAR validated by checked_path
         text = f.read()
     key = struct.unpack("<Q", hashlib.sha256(text.encode("utf-8")).digest()[:8])[0]
     files = {
@@ -54,7 +54,7 @@ def main(argv):
                               f"static const unsigned long long kPgraphSpecSourceKey = 0x{key:016x}ull;\n"),
     }
     for n, body in files.items():
-        with open(os.path.join(out, n), "w", encoding="utf-8") as f:  # NOSONAR fixed names under a checked folder
+        with open(os.path.join(out, n), "w", encoding="utf-8") as f:  # NOSONAR fixed names under a folder validated by checked_path
             f.write(body)
     return 0
 

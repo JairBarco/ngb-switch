@@ -108,6 +108,7 @@ $(BUILD)/gen/dkshim_clear_frag_spv.h: dkshim/dkshim_clear.frag
 	@mkdir -p $(BUILD)/gen
 	$(GLSLANG) -V --quiet --vn kDkshimClearFragSpv -o $@ $<
 $(BUILD)/gen/dkshim/pgraph_frag_dksh.h: ../../scripts/gen-dkshim-dksh.py $(BUILD)/gen/pgraph_spec.frag
+	@mkdir -p $(BUILD)/gen/dkshim
 	python3 ../../scripts/gen-dkshim-dksh.py $(BUILD)/gen/pgraph_spec.frag $(BUILD)/gen/dkshim
 $(BUILD)/test_dk_shim: $(T)/test_dk_shim.cpp ../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) $(DKSHIM_HDR) $(DKSHIM_GEN) vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) \
 		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
