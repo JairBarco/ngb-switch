@@ -52,7 +52,10 @@ def constant_sets(paths):
 
 
 def build(dksh_dir, recipe_paths, out_path, uam):
-    template = os.path.join(dksh_dir, "pgraph_spec.vk.frag")
+    dksh_dir = glsl_vk_to_dk.checked_path(dksh_dir, "dir")
+    recipe_paths = [glsl_vk_to_dk.checked_path(p, "file") for p in recipe_paths]
+    out_path = glsl_vk_to_dk.checked_path(out_path, "out")
+    template = glsl_vk_to_dk.checked_path(os.path.join(dksh_dir, "pgraph_spec.vk.frag"), "file")
     with open(template, encoding="utf-8") as f:
         text = f.read()
     lines = text.split("\n")

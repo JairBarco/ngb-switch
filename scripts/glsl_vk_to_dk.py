@@ -30,11 +30,29 @@ PUSH = re.compile(r'layout\s*\(\s*push_constant\s*\)')
 SPEC = re.compile(r'layout\s*\(\s*constant_id\s*=\s*(\d+)\s*\)\s*const\s+(\w+)\s+(\w+)\s*=\s*([^;]+);')
 
 
+def checked_path(p, kind):
+    """Validate a command-line path before it is opened (SonarCloud S8707).
+
+    kind "file": an existing regular file; "dir": an existing folder; "out": a file whose folder exists.
+    Returns the real absolute path.
+    """
+    if not isinstance(p, str) or not p.strip() or "\0" in p:
+        raise SystemExit(f"glsl_vk_to_dk: invalid {kind} path")
+    rp = os.path.realpath(os.path.expanduser(p))
+    if kind == "file" and not os.path.isfile(rp):
+        raise SystemExit(f"glsl_vk_to_dk: not a file: {rp}")
+    if kind == "dir" and not os.path.isdir(rp):
+        raise SystemExit(f"glsl_vk_to_dk: not a folder: {rp}")
+    if kind == "out" and not os.path.isdir(os.path.dirname(rp)):
+        raise SystemExit(f"glsl_vk_to_dk: output folder missing: {rp}")
+    return rp
+
+
 def inline(path, depth=0):
     if depth > 8:
         raise SystemExit(f"glsl_vk_to_dk: include depth at {path}")
     out = []
-    with open(path, encoding="utf-8") as f:
+    with open(checked_path(path, "file"), encoding="utf-8") as f:
         for line in f.read().split("\n"):
             m = INCLUDE.match(line)
             if m:
@@ -82,8 +100,8 @@ def main(argv):
     for s in a.spec:
         k, _, v = s.partition("=")
         spec[int(k)] = str(int(v, 0))
-    text = "\n".join(convert(inline(a.src), a.pc_binding, spec))
-    with open(a.dst, "w", encoding="utf-8") as f:
+    text = "\n".join(convert(inline(checked_path(a.src, "file")), a.pc_binding, spec))
+    with open(checked_path(a.dst, "out"), "w", encoding="utf-8") as f:
         f.write(text)
     return 0
 
