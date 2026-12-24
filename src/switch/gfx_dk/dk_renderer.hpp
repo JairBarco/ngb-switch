@@ -30,6 +30,7 @@
 
 #include "../../pgraph/gpu_backend.hpp"
 #include "../../pgraph/raw_draw.hpp"
+#include "../../pgraph/tex_policy.hpp"
 
 namespace ngb::sw {
 
@@ -68,6 +69,9 @@ public:
     // GPU transform (ADR 0028 and amendment 4): Kelvin hands raw guest attributes, and pgraph_ff.vert / pgraph_vp.vert
     // transform them here, as on Vulkan. NGB_PGRAPH_CPU_FF=1 / NGB_PGRAPH_GPU_VP=0 (read at open, raw_draw.hpp) keep
     // the CPU transform (self-test mode M2).
+    // DXT sampled as BC1-3 blocks (Maxwell samples them natively); NGB_PGRAPH_NO_BC keeps Kelvin's CPU decode.
+    bool texture_bc() const override { return bc_allowed_ && ok_; }
+    void set_bc_allowed(bool on) { bc_allowed_ = on; }
     bool gpu_ff() const override { return gpu_ff_ && ok_; }
     bool gpu_vp() const override { return gpu_vp_ && ok_; }
     void set_gpu_ff(bool on) { gpu_ff_ = on; }
@@ -165,7 +169,7 @@ private:
     bool flush();
 
     bool ok_ = false, fatal_ = false;
-    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=deko3d-first-slice", ts_status_ = "ts=off";
+    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=closed", ts_status_ = "ts=off";
     DkDevice dev_ = nullptr;
     DkQueue queue_ = nullptr;
     DkCmdBuf cmd_ = nullptr;
@@ -174,7 +178,7 @@ private:
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
     DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{};
-    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp;
+    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true;
     pgraph::raw::BlockMemo memo_;   // blocks written in this flush's ring, at the addresses below (0: none)
     DkGpuAddr ff_addr_ = 0, vpprog_addr_ = 0, vpst_addr_ = 0;
     std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
