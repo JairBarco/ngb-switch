@@ -95,6 +95,7 @@
 #include <ctime>
 #include "xbox_pad_bridge.hpp"
 #if NGB_HAVE_PGRAPH_VK
+#include "compositor.hpp"
 #include "vk_compositor.hpp"
 #include "vk_renderer.hpp"
 #endif
@@ -1669,7 +1670,7 @@ int main(int argc, char** argv) {
 #if NGB_HAVE_PGRAPH_VK
     // Zero-copy present (ADR 0025 amendment 6): the renderer's snapshot is blitted into the swapchain image and the
     // overlay drawn on the GPU, on the shared device and queue. The CPU readback path stays as the fallback.
-    pgraph::VkCompositor compositor;
+    std::unique_ptr<pgraph::Compositor> compositor;   // the seam (src/pgraph/compositor.hpp); Vulkan here, deko3d plugs in later
     boot::GpuFrameRef gpu_frame;
     bool have_gpu_frame = false;
     if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
@@ -1682,10 +1683,12 @@ int main(int argc, char** argv) {
         d.queue_family = vk->queue_family();
         d.queue = vk->queue();
         d.queue_lock = &boot::GameFrames::queue_lock();
-        if (compositor.open(d)) {
+        auto vkc = std::make_unique<pgraph::VkCompositor>();
+        if (vkc->open(d)) {
+            compositor = std::move(vkc);
             milestone("PRESENT_PATH", "zero-copy");
         } else {
-            milestone("PRESENT_PATH", "readback reason=" + compositor.error());
+            milestone("PRESENT_PATH", "readback reason=" + vkc->error());
             frames.set_gpu_present(false);
         }
     } else {
@@ -2492,7 +2495,7 @@ int main(int argc, char** argv) {
         // is parked or between flips.
         bool gpu_path = false;
 #if NGB_HAVE_PGRAPH_VK
-        gpu_path = compositor.is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
+        gpu_path = compositor && compositor->is_open() && frames.gpu_present() && frames.kind() == boot::GameFrames::Kind::Vulkan &&
                    pres->gpu_capable();
         // The scheduler (when it decided this cycle) says whether a new game frame goes in; a repeat leaves it queued.
         const bool took_gpu = gpu_path && (!sl.active || sl.fresh) && frames.take_gpu(&gpu_frame);
@@ -2719,28 +2722,28 @@ int main(int argc, char** argv) {
         bool recorded = true;   // false only when the compositor itself failed (not a dropped or out-of-date frame)
         if (gpu_path) {
             presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
-                pgraph::GpuFrame f;
-                f.image = reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(gpu_frame.image));
-                f.view = reinterpret_cast<VkImageView>(static_cast<std::uintptr_t>(gpu_frame.view));
-                f.format = static_cast<VkFormat>(gpu_frame.format);
-                f.layout = static_cast<VkImageLayout>(gpu_frame.layout);
+                pgraph::GpuFrameHandle f;
+                f.image = gpu_frame.image;
+                f.view = gpu_frame.view;
+                f.format = gpu_frame.format;
+                f.layout = gpu_frame.layout;
                 f.w = gpu_frame.w;
                 f.h = gpu_frame.h;
                 const gfx::PicRect pr = gfx::picture_rect(t.extent.w, t.extent.h, widescreen_booted);
-                const pgraph::VkCompositor::Picture pic{pr.x0, pr.y0, pr.x1, pr.y1};
-                compositor.set_fsr_prewarm(stable30_on);   // Stable 30: the FSR objects before the level that needs them
-                recorded = compositor.record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
-                                             fsr_on || stable30_fsr ? pgraph::VkCompositor::Filter::Fsr : pgraph::VkCompositor::Filter::Linear,
+                const pgraph::Compositor::Picture pic{pr.x0, pr.y0, pr.x1, pr.y1};
+                compositor->set_fsr_prewarm(stable30_on);   // Stable 30: the FSR objects before the level that needs them
+                recorded = compositor->record(t, have_gpu_frame ? &f : nullptr, dl, present::kBootClear,
+                                             fsr_on || stable30_fsr ? pgraph::Compositor::Filter::Fsr : pgraph::Compositor::Filter::Linear,
                                              st, &pic);
-                if ((fsr_on || stable30_fsr) && fsr_failure.empty() && !compositor.fsr_error().empty()) {   // once: FSR failed, linear from now on
-                    fsr_failure = compositor.fsr_error();
+                if ((fsr_on || stable30_fsr) && fsr_failure.empty() && !compositor->fsr_error().empty()) {   // once: FSR failed, linear from now on
+                    fsr_failure = compositor->fsr_error();
                     milestone("UPSCALER", "linear reason=" + fsr_failure);
                 }
                 return recorded;
             });
             if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
                 // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
-                milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor.error());
+                milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor->error());
                 frames.set_gpu_present(false);
                 gpu_path = false;
                 have_gpu_frame = false;
@@ -2778,7 +2781,7 @@ int main(int argc, char** argv) {
         if (frames.gpu_lost()) {
             frames.release_lost_gpu();
 #if NGB_HAVE_PGRAPH_VK
-            compositor.close();   // its objects live on the lost device
+            if (compositor) compositor->close();   // its objects live on the lost device
             have_gpu_frame = false;
 #endif
             display.release_vulkan();
@@ -2989,7 +2992,7 @@ int main(int argc, char** argv) {
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
     const bool renderer_down = step("renderer", [&] { frames.stop(); });   // joins the render thread; the shared device is idle after it
 #if NGB_HAVE_PGRAPH_VK
-    if (renderer_down) compositor.close();
+    if (renderer_down && compositor) compositor->close();
 #endif
     milestone("AUDIO_STATS", audio.summary());
     {
