@@ -38,6 +38,25 @@ jobs:
           done
           make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift clean
           mv hello-ngb-switch.nro ngb-switch.nro
+      - name: deko3d backend (opt-in, docs/research/DEKO3D.md) - shaders through uam, the probe NRO, the game NRO with the backend
+        # Compile and link checks only (nothing here runs on a GPU). The probe NRO is uploaded: it is the first thing to
+        # run on a console for this backend, and it is our code only.
+        run: |
+          sh scripts/gen-pgraph-dksh.sh "$PWD/build-dksh" "$PWD"
+          sh scripts/tests/test_combiner_dksh_pack.sh "$PWD/build-dksh"
+          make ngb-dkprobe NGB_DKSH_DIR=build-dksh -j4
+          mv ngb-switch.nro hello-ngb-switch.nro
+          make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_DKSH_DIR=build-dksh NGB_LTO=0 -j4
+          /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -C ngb-switch.elf | grep -q "ngb::sw::DkNvRenderer::open()" || { echo "deko3d backend not linked"; exit 1; }
+          make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_DKSH_DIR=build-dksh clean
+          mv hello-ngb-switch.nro ngb-switch.nro
+      - name: Upload ngb-dkprobe NRO (deko3d backend probe, our code only)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ngb-dkprobe-nro
+          path: ngb-dkprobe.nro
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload NRO (our code only, no game data)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

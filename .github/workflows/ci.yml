@@ -22,6 +22,7 @@ jobs:
         run: |
           scripts/tests/test_clean_local.sh
           scripts/tests/test_ensure_inputs.sh
+          scripts/tests/test_glsl_vk_to_dk.sh
   tools-tests:
     name: tools-tests (py${{ matrix.python }})
     # ubuntu-latest (26.04) has no prebuilt Python 3.9; pin an LTS image that does.

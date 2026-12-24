@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// pgraph::GpuBackend on deko3d (RC12 spec 7.4): the Switch-native path, opt-in (NGB_GFX_BACKEND=deko3d), never the
+// default. Status and gaps: docs/research/DEKO3D.md. NOTHING here has run on a console or an emulator yet: it compiles
+// and links against libdeko3d 0.5.0, and its shaders compile with uam 1.1.0.
+//
+// First slice, correctness before speed:
+//   - Kelvin transforms on the CPU (gpu_ff / gpu_vp stay false) and hands pre-transformed NvVertex lists, so every
+//     draw path of the title reaches draw()/draw_indexed() and one shader pair covers them all: pgraph.vert and the
+//     uber combiner pgraph.frag (the same GLSL as the Vulkan renderer, rewritten by scripts/glsl_vk_to_dk.py).
+//   - deko3d has no pipeline objects: blend, depth/stencil, raster and colour-mask state are bound per draw. No
+//     pipeline cache, no prewarm phase, no compile hitch; the specialised combiner variants are a build-time step
+//     (one DKSH per recipe), not done yet.
+//   - Render targets at the guest size (scale 1, no MSAA), RGBA8 textures with their mip chains (DXT decoded by
+//     Kelvin on the CPU), render-to-texture stages. Shadow-map stages, the bump-env twin, movie frames as BGRA
+//     without the cache, BC textures, internal-resolution scale and MSAA: not yet (see the doc).
+//   - One command list per flush, then dkQueueWaitIdle before the rings are reused (no frames in flight).
+//   - Present: read() (CPU readback, for the framebuffer presenter) or present_surface() into a DkSwapchain this
+//     class owns (the probe NRO). snapshot_frame() (zero-copy into the game's compositor) is not implemented.
+#pragma once
+#include <deko3d.h>
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "../../pgraph/gpu_backend.hpp"
+
+namespace ngb::sw {
+
+class DkNvRenderer final : public pgraph::GpuBackend {
+public:
+    DkNvRenderer() = default;
+    ~DkNvRenderer() override { close(); }
+    DkNvRenderer(const DkNvRenderer&) = delete;
+    DkNvRenderer& operator=(const DkNvRenderer&) = delete;
+
+    // Creates the device, the queue, the memory blocks and the two shaders. False (error() says why) leaves nothing
+    // open, so the caller can start the Vulkan renderer instead.
+    bool open();
+    void close();
+    // The probe NRO: a swapchain on `native_window` (libnx NWindow*), w x h, and a blit of a surface into it.
+    bool open_swapchain(void* native_window, int w, int h);
+    bool present_surface(const gfx::NvSurface& s);
+    // Specialised combiners (scripts/gen-combiner-dksh-pack.py): one fragment program per combiner configuration of the
+    // recipe list, used instead of the uber combiner when a draw's configuration is in the pack. Returns the programs
+    // loaded (0: no file, another source key, or a damaged file; the uber combiner then draws everything). After open().
+    std::size_t load_combiner_pack(const char* path);
+    std::size_t combiner_programs() const { return spec_.size(); }
+
+    // gfx::NvRenderer
+    void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
+    void clear_zs(const gfx::NvSurface& s, const gfx::IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) override;
+    void draw(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& tris) override;
+    void draw_indexed(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
+                      const std::vector<std::uint32_t>& idx) override;
+    bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+    void set_quality(const gfx::NvQuality& q) override { quality_ = q; }   // scale and MSAA are not applied yet
+    bool fatal() const override { return fatal_; }
+    std::uint64_t gpu_next() const override { return submits_ + 1; }
+    std::uint64_t gpu_done() const override { return submits_; }   // every flush waits for the queue
+
+    // pgraph::GpuBackend
+    pgraph::GpuBackendKind kind() const override { return pgraph::GpuBackendKind::Deko3d; }
+    const std::string& error() const override { return err_; }
+    const std::string& device_name() const override { return dev_name_; }
+    const std::string& bc_status() const override { return bc_status_; }
+    // No pipeline objects: nothing to compile, cache, seed or prewarm. Recipes stay the Vulkan backend's.
+    void set_async_uber(bool) override {}
+    void set_pipeline_seeds(std::vector<std::string>) override {}
+    const char* pipeline_seed_status() const override { return "none"; }
+    void set_prewarm_also_samples(std::vector<int>) override {}
+    bool open_pipeline_cache(gfx::FileSystem&, const std::string&) override { return true; }
+    bool save_pipeline_cache() override { return true; }
+    std::size_t add_prewarm_recipes(gfx::FileSystem&, const std::string&) override { return 0; }
+    void wait_pipelines() override {}
+    std::size_t begin_prewarm_phase(unsigned, void (*)()) override { return 0; }
+    pgraph::GpuPrewarmPhase prewarm_phase() override { return {}; }
+    void end_prewarm_phase(bool) override {}
+    pgraph::GpuPipelineStats pipeline_stats() const override { return pstats_; }
+    pgraph::GpuPipelineStats pipeline_stats_published() const override { return {}; }   // any thread: nothing to publish
+    pgraph::StageModuleCounts stage_module_counts() const override { return {1, 1, 1}; }
+    void set_target_budget(std::uint64_t) override {}
+    void set_texture_budget(std::uint64_t bytes) override { tex_budget_ = bytes; }
+    std::uint64_t texture_budget() const override { return tex_budget_; }
+    std::uint64_t texture_bytes() const override { return tex_bytes_; }
+    std::uint64_t ring_bytes() const override { return kDataBytes + kCmdBytes; }
+    std::uint64_t target_bytes() const override { return target_bytes_; }
+    const pgraph::GpuWorkCounters& work() const override { return work_; }
+    bool gpu_pass_profiling() const override { return false; }
+    pgraph::GpuPassTable& gpu_pass_table() override { return pass_table_; }
+    const std::string& gpu_timestamp_status() const override { return ts_status_; }
+    bool snapshot_frame(const gfx::NvSurface&, pgraph::GpuFrameHandle*, std::uint64_t) override { return false; }
+    bool snapshots() const override { return false; }
+
+    std::uint64_t submits() const { return submits_; }
+    std::uint64_t textures() const { return textures_.size(); }
+
+private:
+    static constexpr std::uint32_t kCodeBytes = 4u << 20;
+    static constexpr std::uint32_t kCmdBytes = 4u << 20;
+    static constexpr std::uint32_t kDataBytes = 32u << 20;
+    static constexpr std::uint32_t kImageChunk = 32u << 20;
+    static constexpr std::uint32_t kMaxImages = 2048, kMaxSamplers = 128;
+    static constexpr std::uint64_t kDefaultTexBudget = 256ull << 20;
+
+    struct Img {
+        DkImage image;
+        int w = 0, h = 0, levels = 1;
+        DkImageFormat format = DkImageFormat_RGBA8_Unorm;
+        std::uint32_t desc = 0;       // slot in the image descriptor set
+        std::uint64_t bytes = 0;
+        std::uint64_t drawn = 0;      // targets: the submit serial of the last draw into it (0: never drawn)
+    };
+    struct Chunk {
+        DkMemBlock mem = nullptr;
+        std::uint32_t used = 0, size = 0;
+    };
+
+    bool fail(const char* step);
+    static void debug_cb(void* user, const char* context, DkResult result, const char* message);
+    bool load_shader(const unsigned char* dksh, std::size_t size, DkShader* out);
+    bool alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>* pool, Img* out);
+    bool make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out);
+    Img* target(const gfx::NvSurface& s);
+    Img* zeta(const gfx::NvSurface& s);
+    Img* texture(const std::shared_ptr<const gfx::NvTexture>& tp);
+    std::uint32_t sampler(const gfx::NvTexStage& ts, bool mips, bool clamp_only);
+    void drop_textures();
+    // Space in the data ring, aligned; flushes (and waits) when it is full. Null when `bytes` can never fit.
+    std::uint8_t* ring(std::uint32_t bytes, std::uint32_t align, DkGpuAddr* addr);
+    void bind_targets(Img* color, Img* z);
+    void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVertex* v, std::size_t nv,
+                       const std::uint32_t* idx, std::size_t ni);
+    bool flush();
+
+    bool ok_ = false, fatal_ = false;
+    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=deko3d-first-slice", ts_status_ = "ts=off";
+    DkDevice dev_ = nullptr;
+    DkQueue queue_ = nullptr;
+    DkCmdBuf cmd_ = nullptr;
+    DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
+    std::uint32_t code_used_ = 0, data_used_ = 0;
+    DkShader vs_{}, fs_{};
+    std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
+    std::string spec_key_;
+    std::vector<Chunk> target_pool_, texture_pool_;
+    std::map<std::uint64_t, Img> targets_, zetas_;   // key: offset << 32 | w << 16 | h
+    std::unordered_map<std::uint64_t, Img> textures_;   // key: NvTexture::hash
+    std::map<std::uint64_t, std::uint32_t> samplers_;
+    std::vector<std::uint32_t> free_desc_;
+    std::uint32_t next_desc_ = 1;   // image descriptor 0: the 1x1 dummy texture
+    Img dummy_{};
+    bool desc_dirty_ = true, recorded_ = false;
+    Img* bound_color_ = nullptr;
+    Img* bound_z_ = nullptr;
+    gfx::NvQuality quality_;
+    std::uint64_t submits_ = 0, tex_bytes_ = 0, tex_budget_ = kDefaultTexBudget, target_bytes_ = 0;
+    std::vector<std::uint32_t> words_;
+    pgraph::GpuWorkCounters work_;
+    pgraph::GpuPipelineStats pstats_;
+    pgraph::GpuPassTable pass_table_;
+    // Swapchain (probe NRO only).
+    DkSwapchain swap_ = nullptr;
+    std::array<Img, 2> swap_img_{};
+    int swap_w_ = 0, swap_h_ = 0;
+};
+
+}  // namespace ngb::sw

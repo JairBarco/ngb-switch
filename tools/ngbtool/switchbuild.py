@@ -70,6 +70,12 @@ NXVK_BUILD_HINT = "docker buildx build --platform linux/amd64 --load -t %s docke
 PINNED_GLSLANG = "16.7.0"
 SPV_DIR = "spv"     # in the staged tree, so the same relative path works natively and in the container
 SPV_SCRIPT = "gen-pgraph-spv.sh"
+# The experimental deko3d backend (docs/research/DEKO3D.md): opt-in at build time (NGB_DEKO3D=1 in the environment of
+# `ngb build` / `ngb install`) and again at run time (NGB_GFX_BACKEND=deko3d in ngb-env.txt). Off: the NRO is built
+# exactly as before.
+DKSH_DIR = "dksh"
+DKSH_SCRIPTS = ("gen-pgraph-dksh.sh", "glsl_vk_to_dk.py")
+DKSH_HEADERS = ("pgraph_frag_dksh.h", "pgraph_vert_dksh.h", "pgraph_spec_key.h")
 RENDERER_MARKER = {"vulkan": b"NGB-RENDERER:vulkan", "cpu": b"NGB-RENDERER:cpu"}
 SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_vp_vert_spv.h", "pgraph_spec_frag_spv.h", "pgraph_bump_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h",
                "fsr_vert_spv.h", "fsr_easu_frag_spv.h", "fsr_rcas_frag_spv.h")
@@ -184,6 +190,11 @@ def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None, splash: Op
     if os.path.isfile(gsrc):
         os.makedirs(os.path.join(tree, "scripts"), exist_ok=True)
         shutil.copy2(gsrc, os.path.join(tree, "scripts", SPV_SCRIPT))
+    for name in DKSH_SCRIPTS:
+        dsrc = os.path.join(repo_root, "scripts", name)
+        if os.path.isfile(dsrc):
+            os.makedirs(os.path.join(tree, "scripts"), exist_ok=True)
+            shutil.copy2(dsrc, os.path.join(tree, "scripts", name))
     dst = os.path.join(tree, "src")
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "__pycache__", splash_mod.INC_NAME))
@@ -200,8 +211,10 @@ def makefile_wired(tree: str) -> bool:
 
 
 def make_args(gen: str, toolkit: str, jobs: int, vulkan: bool = False, spv: Optional[str] = None,
-              pgo: Optional[str] = None, order: Optional[str] = None) -> List[str]:
+              pgo: Optional[str] = None, order: Optional[str] = None, dksh: Optional[str] = None) -> List[str]:
     a = ["make", "APP=%s" % APP, "NGB_GEN_DIR=%s" % gen, "NGB_TOOLKIT_DIR=%s" % toolkit]
+    if dksh:
+        a.append("NGB_DKSH_DIR=%s" % dksh)
     if vulkan:
         a.append("NGB_VULKAN=1")
         if spv:
@@ -417,6 +430,34 @@ def generate_spv(repo_root: str, tree: str, env: Dict[str, str], run: Runner = s
     return SPV_DIR
 
 
+def generate_dksh(tree: str, env: Dict[str, str], run: Runner, tc: Toolchain, plan: Optional[VulkanPlan],
+                  why: List[str]) -> Optional[str]:
+    """The deko3d backend's shader headers (scripts/gen-pgraph-dksh.sh, staged) into <tree>/dksh, with uam: in the
+    toolchain image for the Docker toolchain, else on the host. None when it cannot be done; the build then goes on
+    without the backend (it is optional and experimental), with the reason in `why`."""
+    script = os.path.join(tree, "scripts", DKSH_SCRIPTS[0])
+    if not all(os.path.isfile(os.path.join(tree, "scripts", n)) for n in DKSH_SCRIPTS):
+        why.append("scripts/%s is missing" % DKSH_SCRIPTS[0])
+        return None
+    out = os.path.join(tree, DKSH_DIR)
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        if tc.kind == "docker":
+            cmd = tc.argv_prefix + _user_args() + bind_mount(tree, "/work") + \
+                ["-w", "/work", _build_image(tc, plan, env), "sh", "/work/scripts/" + DKSH_SCRIPTS[0], "/work/" + DKSH_DIR, "/work"]
+        else:
+            cmd = [shutil.which("sh", path=env.get("PATH")) or "/bin/sh", script, out, tree]
+        r = run(cmd, capture_output=True, text=True, timeout=300, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        why.append("%s: %s" % (type(e).__name__, e))
+        return None
+    if r.returncode != 0 or not all(os.path.isfile(os.path.join(out, h)) for h in DKSH_HEADERS):
+        tail = ((getattr(r, "stderr", "") or "") + (getattr(r, "stdout", "") or "")).strip()[-800:]
+        why.append("exit %s: %s" % (r.returncode, tail or "no headers written"))
+        return None
+    return DKSH_DIR
+
+
 def spv_sha256(tree: str) -> Optional[str]:
     """SHA-256 over the generated SPIR-V headers (names and bytes, sorted): identifies the shaders the NRO embeds."""
     h = hashlib.sha256()
@@ -462,7 +503,7 @@ def bind_mount(src: str, dst: str, readonly: bool = False) -> List[str]:
 
 def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
             vulkan: Optional[VulkanPlan] = None, spv: Optional[str] = None, pgo: Optional[str] = None,
-            order: Optional[str] = None) -> List[str]:
+            order: Optional[str] = None, dksh: Optional[str] = None) -> List[str]:
     on = bool(vulkan and vulkan.on)
     if tc.kind == "docker":
         image = _build_image(tc, vulkan, env)
@@ -475,8 +516,8 @@ def command(tc: Toolchain, tree: str, gen: str, toolkit: str, jobs: int, env: Di
         corder = "/pgo/" + os.path.basename(order) if pgo and order and os.path.dirname(order) == pgo else order
         return tc.argv_prefix + user + bind_mount(tree, "/work") + bind_mount(gen, "/gen", True) + \
             bind_mount(toolkit, "/toolkit", True) + pmount + ["-w", "/work", "-e", "DEVKITPRO=/opt/devkitpro", image] + \
-            make_args("/gen", "/toolkit", jobs, on, spv, "/pgo" if pgo else None, corder)
-    return tc.argv_prefix + make_args(gen, toolkit, jobs, on, spv, pgo, order)
+            make_args("/gen", "/toolkit", jobs, on, spv, "/pgo" if pgo else None, corder, dksh)
+    return tc.argv_prefix + make_args(gen, toolkit, jobs, on, spv, pgo, order, dksh)
 
 
 def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env: Dict[str, str],
@@ -522,12 +563,18 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
                                   "(or pass --no-vulkan)." % reason)
             log("Vulkan renderer off: %s; the game NRO presents with Vulkan and renders on the CPU reference renderer"
                 % reason)
+    dksh = None
+    if env.get("NGB_DEKO3D") == "1":
+        dwhy: List[str] = []
+        dksh = generate_dksh(tree, env, run, tc, plan, dwhy)
+        log("deko3d backend (experimental, untested on a console): %s" %
+            ("built in, off unless ngb-env.txt has NGB_GFX_BACKEND=deko3d" if dksh else "left out: " + "; ".join(dwhy)))
     image = _build_image(tc, plan, env)
     image_id = _image_id(tc, image, env, run)      # before the compile: the manifest records what the build ran in
     if pgo:
         log("PGO: lifted C compiled with the training profile in %s%s (ADR 0042)"
             % (pgo, " and its hot-function order" if order else ""))
-    cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv, pgo, order)
+    cmd = command(tc, tree, gen, toolkit, jobs, env, plan, spv, pgo, order, dksh)
     child_env = dict(tc.env)
     child_env.update(NGB_GEN_DIR=gen, NGB_TOOLKIT_DIR=toolkit, NGB_SWITCH_TREE=tree)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -549,4 +596,4 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     shutil.copy2(nro, dest)
     return {"toolchain": tc.kind, "toolchain_image": image, "toolchain_image_id": image_id, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
             "splash": splash_rec, "vulkan": plan.on, "renderer": kind, "glslang": glslang if spv else None,
-            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker}
+            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker, "deko3d": bool(dksh)}

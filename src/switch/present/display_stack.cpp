@@ -52,9 +52,18 @@ int DisplayStack::backend_rc() const {
     return static_cast<int>(fb_.last_result());
 }
 
-present::Presenter* DisplayStack::open(present::OutputMode mode, const Sink& sink) {
+present::Presenter* DisplayStack::open(present::OutputMode mode, const Sink& sink, bool framebuffer_only) {
     namespace ms = present::milestone;
     active_ = &fb_p_;
+    if (framebuffer_only) {
+        gpu_status_ = "deko3d renderer, framebuffer presenter (NGB_GFX_BACKEND=deko3d)";
+        sink(ms::kVkDeviceSkipped, "reason=deko3d-backend");
+        if (!fb_p_.open(mode)) {
+            active_ = nullptr;
+            return nullptr;
+        }
+        return active_;
+    }
 #if NGB_HAVE_VULKAN
     if (vk_p_.open(mode)) {
         active_ = &vk_p_;

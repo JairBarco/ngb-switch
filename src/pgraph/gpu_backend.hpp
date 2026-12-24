@@ -19,6 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -212,6 +214,34 @@ public:
     // Readback-free present: copies the surface into an image the backend owns and submits without waiting. `avoid`
     // is the image a consumer still holds (never reused; 0: none). False if the surface was never drawn.
     virtual bool snapshot_frame(const gfx::NvSurface& s, GpuFrameHandle* out, std::uint64_t avoid) = 0;
+    // False: snapshot_frame() is not implemented; the owner presents through read() (a CPU copy per frame).
+    virtual bool snapshots() const { return true; }
 };
+
+// The start-up half of the switch (spec 7.4 "safe fallback on startup"), shared by the console and the tests. When
+// the choice is deko3d, `open_native` is called once: it returns an open backend, or null with the reason in its
+// argument, having closed whatever it opened. Null from here means "start Vulkan as if nothing had been asked".
+// `force_fail` (NGB_GFX_DEKO3D_FAIL=1) fails the open without calling it, to prove the fallback on a console.
+// `line` gets the GFX_BACKEND diag text; it stays empty when the variable was not set (nothing to log).
+inline std::unique_ptr<GpuBackend> open_native_backend(const GpuBackendChoice& choice, bool force_fail,
+                                                       const std::function<std::unique_ptr<GpuBackend>(std::string*)>& open_native,
+                                                       std::string* line) {
+    std::unique_ptr<GpuBackend> native;
+    std::string detail;
+    if (choice.kind == GpuBackendKind::Deko3d) {
+        std::string err;
+        if (force_fail)
+            err = "forced by NGB_GFX_DEKO3D_FAIL";
+        else if (open_native)
+            native = open_native(&err);
+        if (!native) detail = " open=fail error=\"" + err + "\" fallback=vulkan";
+    }
+    if (line && (choice.requested_deko3d || choice.note)) {
+        *line = std::string("requested=") + (choice.requested_deko3d ? "deko3d" : "other") + detail + " active=" +
+                (native ? "deko3d" : "vulkan");
+        if (choice.note) *line += std::string(" note=\"") + choice.note + "\"";
+    }
+    return native;
+}
 
 }  // namespace ngb::pgraph

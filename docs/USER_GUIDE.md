@@ -225,6 +225,20 @@ applied if you left Overclock Off, or picked a profile without ticking Remember.
 
 Stock clocks stay the target: the quality presets are tuned for them. Not tested on a console yet.
 
+## deko3d renderer (experimental, untested on console)
+
+The game renders with Vulkan (NXVK). A second, Switch-native renderer on deko3d exists as an experiment. **It has never
+run on a console**: expect it to be slow, to draw some things wrong (no shadow maps, no MSAA or resolution scale, no
+bump mapping), or not to start. It is off unless you ask for it twice:
+
+1. Build the package with it: `NGB_DEKO3D=1 tools/ngb install ...` (without this the renderer is not in the NRO;
+   release packages from RC12 on are built with it).
+2. On the SD card, add the line `NGB_GFX_BACKEND=deko3d` to `ngb-env.txt` in the game's folder.
+
+If deko3d does not start, the game starts on Vulkan as usual; the diagnostics log has a `GFX_BACKEND` line that says
+which one ran and why. Remove the line to go back. Nothing about it is a measured improvement; see
+`docs/research/DEKO3D.md` for its state.
+
 ## Troubleshooting
 
 | You see | What it means | What to do |

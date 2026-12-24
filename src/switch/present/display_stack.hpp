@@ -34,7 +34,9 @@ public:
     using Sink = std::function<void(const char* milestone, const std::string& detail)>;
 
     // Opens the display at `mode`. Returns the active presenter, or nullptr when no backend opened.
-    present::Presenter* open(present::OutputMode mode, const Sink& sink);
+    // framebuffer_only: never open the Vulkan presenter (the deko3d backend owns the GPU; NXVK and deko3d are not
+    // opened in one process).
+    present::Presenter* open(present::OutputMode mode, const Sink& sink, bool framebuffer_only = false);
     present::Presenter* presenter() const { return active_; }
     const std::string& gpu_status() const { return gpu_status_; }
     int backend_rc() const;   // last backend result code, for FAIL milestones

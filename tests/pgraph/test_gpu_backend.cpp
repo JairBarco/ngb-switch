@@ -4,6 +4,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <string>
 
 namespace {
 int failures = 0;
@@ -36,6 +38,29 @@ int main() {
     // The counters cross the interface by value: a default block is all zeros / "none".
     const ngb::pgraph::GpuPipelineStats ps;
     check(ps.spec_requested == 0 && std::strcmp(ps.recipes_status, "none") == 0, "default pipeline stats");
+    // Start-up fallback (spec 7.4): a deko3d that does not open, or is forced to fail, leaves Vulkan to start.
+    {
+        using ngb::pgraph::open_native_backend;
+        int calls = 0;
+        const auto failing = [&](std::string* err) -> std::unique_ptr<ngb::pgraph::GpuBackend> {
+            ++calls;
+            *err = "dkDeviceCreate";
+            return nullptr;
+        };
+        std::string line;
+        check(!open_native_backend(native, false, failing, &line) && calls == 1, "a failed open returns no backend");
+        check(line == "requested=deko3d open=fail error=\"dkDeviceCreate\" fallback=vulkan active=vulkan", "the failed open is logged");
+        line.clear();
+        check(!open_native_backend(native, true, failing, &line) && calls == 1, "forced failure never calls the open");
+        check(line.find("forced by NGB_GFX_DEKO3D_FAIL") != std::string::npos && line.find("active=vulkan") != std::string::npos,
+              "the forced failure is logged");
+        line = "x";
+        line.clear();
+        check(!open_native_backend(choose_gpu_backend(nullptr, true), false, failing, &line) && calls == 1 && line.empty(),
+              "unset: nothing opened, nothing logged");
+        check(!open_native_backend(missing, false, failing, &line) && calls == 1 && line.find("not built in") != std::string::npos,
+              "deko3d asked for in a build without it: vulkan, with the note");
+    }
     if (failures) return 1;
     std::puts("test_gpu_backend: ok");
     return 0;

@@ -69,6 +69,9 @@ build-sched/
 build-game/
 build-switch-vk/
 build-vkprobe/
+build-dkprobe/
+build-dksh/
+build-game*/
 *.nro
 *.nacp
 *.elf
