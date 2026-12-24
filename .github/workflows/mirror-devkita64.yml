@@ -21,7 +21,10 @@ jobs:
       DST: ghcr.io/jairbarco/devkita64:20260219
     steps:
       - name: Log in to GHCR with the workflow token
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
       - name: Copy the image by digest (all platforms, same manifest), with retries
         # Docker Hub rate-limits shared runner IPs (HTTP 429 on the token endpoint), so try Google's public Docker Hub
         # cache first and Docker Hub second. The manifest is addressed by digest, so either source is content-verified.

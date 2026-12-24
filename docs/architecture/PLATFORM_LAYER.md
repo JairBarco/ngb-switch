@@ -4,6 +4,7 @@ Scope: everything between the recompiled game and Horizon OS except GPU and CPU/
 filesystem layout, display and applet lifecycle, memory limits, logging. Status: design; implemented as portable code + libnx backend, see [PLATFORM_CODE.md](PLATFORM_CODE.md) (never run on a console yet).
 libnx API names below come from memory of libnx (https://github.com/switchbrew/libnx) and are **unverified** against the
 header version that CI will pin; switch-platform-engineer must check them when the toolchain exists.
+Layer ownership of these files (core, platform-switch, xbox-hw, game-ngb): [ADR 0048](../adr/0048-lex-project-layering-and-boundaries.md).
 Related: [SETTINGS.md](SETTINGS.md), [ADR 0007](../adr/0007-settings-architecture.md).
 
 Interface principle: the game side sees Xbox-style APIs (XInput-like pad state, DirectSound-like buffers, XAPI paths).
