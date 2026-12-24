@@ -11,7 +11,7 @@ ROUNDS=5; REPS=8; SCALE=1.0; PGO=1
 OUT=../build/bench/results
 FLAGSETS="ref_nx ref_nx_ctl o3 o2_strict o2_nowrapv o2_fpfast a57 armv8 lto_thin lto nosi o3_lto fp recipe_v1"
 PGO_BASES="ref_nx lto"
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --rounds) ROUNDS=$2; shift 2;;
     --reps) REPS=$2; shift 2;;
@@ -30,7 +30,7 @@ for fs in $FLAGSETS; do
   make --no-print-directory -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" FLAGSET="$fs" >/dev/null
   BINS+=("$fs:../build/bench/$fs/ngb-bench")
 done
-if [ "$PGO" = 1 ]; then
+if [[ "$PGO" = 1 ]]; then
   IS_CLANG=$($CC --version | grep -qi clang && echo 1 || echo 0)
   PROFDATA=$(command -v llvm-profdata || xcrun -f llvm-profdata 2>/dev/null || true)
   for fs in $PGO_BASES; do
@@ -38,8 +38,8 @@ if [ "$PGO" = 1 ]; then
     rm -rf "$dir"
     make --no-print-directory -j4 FLAGSET="$fs" PGO=gen >/dev/null
     # train on a different seed and a smaller scale than the measured runs
-    if [ "$IS_CLANG" = 1 ]; then
-      [ -n "$PROFDATA" ] || { echo "llvm-profdata not found; skipping PGO"; continue; }
+    if [[ "$IS_CLANG" = 1 ]]; then
+      [[ -n "$PROFDATA" ]] || { echo "llvm-profdata not found; skipping PGO"; continue; }
       LLVM_PROFILE_FILE="$dir/train-%p.profraw" "$dir/ngb-bench" --reps 2 --warmup 0 --scale 0.3 --seed 7 --out /dev/null 2>/dev/null
       "$PROFDATA" merge -o "$dir/merged.profdata" "$dir"/train-*.profraw
       rm -f "$dir"/*.o "$dir/ngb-bench"
