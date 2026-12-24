@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DKSH header reading and the queue scratch size (src/switch/gfx_dk/dksh_info.hpp), on synthetic headers.
+#include "../../src/switch/gfx_dk/dk_cmd_mem.hpp"
 #include "../../src/switch/gfx_dk/dk_timestamp.hpp"
 #include "../../src/switch/gfx_dk/dksh_info.hpp"
 
@@ -78,6 +79,37 @@ int main() {
         check(ts::stamp(r) == 384000000, "timestamp word of a report");
         check(ts::elapsed_ms(0, 384000) > 0.62 && ts::elapsed_ms(0, 384000) < 0.63, "ticks to ms (625/384 ns)");
         check(ts::elapsed_ms(5, 5) == 0.0 && ts::elapsed_ms(9, 3) == 0.0, "not written: 0");
+    }
+    {
+        // Command memory as DkNvRenderer uses it, on a fake command buffer that records like deko3d: slice 0 per list,
+        // the add-mem callback asks for the next slice, the renderer flushes past the high-water mark before a draw.
+        ngb::sw::CmdMemSlices m(16u << 20, 256u << 10, 48);
+        std::uint32_t off = 0;
+        check(m.used_slices() == 1 && !m.should_flush(), "a new list uses slice 0");
+        const std::uint32_t per_draw = 760;   // bytes one draw records (the shim's ~5.1 MB / ~6.9k draws)
+        std::uint64_t space = m.slice_bytes(), used = 0, flushes = 0;
+        bool failed = false;
+        for (int d = 0; d < 20000 && !failed; ++d) {
+            if (m.should_flush()) {   // the renderer submits, clears, adds slice 0 again
+                m.reset();
+                space = m.slice_bytes();
+                used = 0;
+                ++flushes;
+            }
+            if (used + per_draw > space) {   // deko3d's callback
+                if (!m.next(per_draw, &off)) failed = true;
+                else if (off != (m.used_slices() - 1) * m.slice_bytes()) failed = true;
+                used = 0;
+            }
+            used += per_draw;
+        }
+        check(!failed, "20k draws never run out of command memory");
+        check(flushes > 0 && m.forced_flushes() == flushes, "lists past the high-water mark were flushed");
+        check(m.peak_bytes() == 48ull * (256u << 10), "peak per list is the high-water mark");
+        ngb::sw::CmdMemSlices small(1u << 20, 256u << 10, 99);
+        check(small.next(100, &off) && off == (256u << 10) && small.next(100, &off) && small.next(100, &off) && !small.next(100, &off),
+              "no slice past the block");
+        check(!small.next((256u << 10) + 1, &off), "a request larger than a slice");
     }
     if (failures) return 1;
     std::printf("dksh_info: OK\n");

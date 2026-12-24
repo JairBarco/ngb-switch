@@ -239,9 +239,12 @@ bool DkNvRenderer::open() {
     if (!code_mem_ || !cmd_mem_ || !data_mem_ || !desc_mem_ || !ok_) return close(), fail("dkMemBlockCreate");
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev_);
+    cm.userData = this;
+    cm.cbAddMem = add_mem_cb;
     cmd_ = dkCmdBufCreate(&cm);
     if (!cmd_ || !ok_) return close(), fail("dkCmdBufCreate");
-    dkCmdBufAddMemory(cmd_, cmd_mem_, 0, kCmdBytes);
+    dkCmdBufAddMemory(cmd_, cmd_mem_, 0, kCmdSlice);
+    cmd_slices_.reset();
     stamp_start();
     if (!load_shader(kPgraphVertDksh, sizeof kPgraphVertDksh, &vs_) || !load_shader(kPgraphFragDksh, sizeof kPgraphFragDksh, &fs_) ||
         !load_shader(kPgraphFfVertDksh, sizeof kPgraphFfVertDksh, &ff_vs_) ||
@@ -540,6 +543,15 @@ std::uint8_t* DkNvRenderer::ring(std::uint32_t bytes, std::uint32_t align, DkGpu
 
 // Submits what was recorded and waits for the GPU, so the command memory and the data ring can be reused from their
 // start. Serialises CPU and GPU once per flush: the cost of the first slice (docs/research/DEKO3D.md, gaps).
+// deko3d is out of command memory in the middle of a list: the next slice of cmd_mem_. None left (a list past
+// kCmdHighSlices was not flushed in time): deko3d reports out of memory, debug_cb makes the renderer fatal.
+void DkNvRenderer::add_mem_cb(void* user, DkCmdBuf cmdbuf, std::size_t min_bytes) {
+    auto* self = static_cast<DkNvRenderer*>(user);
+    std::uint32_t off = 0;
+    if (min_bytes <= kCmdSlice && self->cmd_slices_.next(static_cast<std::uint32_t>(min_bytes), &off))
+        dkCmdBufAddMemory(cmdbuf, self->cmd_mem_, off, kCmdSlice);
+}
+
 // The start report of the next command list (it is not a recorded draw: an empty list is still never submitted).
 void DkNvRenderer::stamp_start() {
     dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, dkMemBlockGetGpuAddr(desc_mem_) + kTsOffset);
@@ -564,6 +576,8 @@ bool DkNvRenderer::flush() {
         work_.gpu_timed = true;
     }
     dkCmdBufClear(cmd_);
+    dkCmdBufAddMemory(cmd_, cmd_mem_, 0, kCmdSlice);   // the next list starts in slice 0 again
+    cmd_slices_.reset();
     stamp_start();
     data_used_ = 0;
     memo_.forget();   // the blocks it remembers were in the ring that restarts now
@@ -587,7 +601,7 @@ void DkNvRenderer::bind_targets(Img* color, Img* z) {
 }
 
 void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4& c, unsigned channel_mask) {
-    if (!ok_ || s.w <= 0 || s.h <= 0) return;
+    if (!ok_ || s.w <= 0 || s.h <= 0 || !flush_if_cmd_full()) return;
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x1 <= x0 || y1 <= y0 || (channel_mask & 0xF) == 0) return;
     Img* tgt = target(s);
@@ -605,7 +619,7 @@ void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
 }
 
 void DkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) {
-    if (!ok_ || s.w <= 0 || s.h <= 0 || (!depth && !stencil)) return;
+    if (!ok_ || s.w <= 0 || s.h <= 0 || (!depth && !stencil) || !flush_if_cmd_full()) return;
     Img* z = zeta(s);
     Img* tgt = z ? target(s) : nullptr;
     if (!z || !tgt) return;
@@ -723,6 +737,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     const bool seq = pgraph::raw::sequential(gen, false);
     if (gen) ni = gen->count;
     if (!ok_ || (rawa ? ni == 0 : nv == 0) || s.w <= 0 || s.h <= 0) return;
+    if (!flush_if_cmd_full()) return;   // room for this draw's commands
     Img* tgt = target(s);
     if (!tgt) return;
     Img* zt = zeta(s);

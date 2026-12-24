@@ -1170,7 +1170,8 @@ int main(int argc, char** argv) {
             milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs) +
                                       " scratch_per_warp=" + std::to_string(dk->scratch_per_warp()) +
                                       " queue_mb=" + std::to_string((dk->queue_bytes() + (1u << 19)) >> 20) +
-                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20));
+                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20) +
+                                      " cmd_mb=" + std::to_string(sw::DkNvRenderer::kCmdBytes >> 20));
             return dk;
 #else
             *err = "not built in";
