@@ -135,7 +135,59 @@ namespace ngb::overlay {
     X(GameLangKorean, "Korean", "Coreano") \
     X(GameLangChinese, "Chinese (Trad.)", "Chino (trad.)") \
     X(GameLangPortuguese, "Portuguese", "Portugués") \
-    X(GameLangHelp, "Applies after restart. If the disc lacks it, the game uses its own default.", "Se aplica al reiniciar. Si el disco no la incluye, el juego usa la suya por defecto.") \
+    X(HelpEditProfile, "Y switches the profile you edit. Docked and handheld are separate.", "Y cambia el perfil que editas. Sobremesa y portátil son aparte.") \
+    X(HelpLanguage, "Menu language. Automatic follows the console.", "Idioma del menú. Automático sigue a la consola.") \
+    X(HelpGameLanguage, "Needs restart. If the disc lacks it, the game uses its default.", "Requiere reinicio. Si el disco no la tiene, usa la suya.") \
+    X(HelpProfileSelect, "Auto follows docked or handheld. Forcing docked on handheld is heavy.", "Auto sigue sobremesa o portátil. Forzar sobremesa en portátil pesa.") \
+    X(HelpPerfOverlay, "Shows fps and frame time on screen.", "Muestra fps y tiempo de cuadro en pantalla.") \
+    X(HelpLargeText, "Bigger menu text.", "Texto del menú más grande.") \
+    X(HelpHighContrast, "Black and white menu colours for easier reading.", "Colores del menú en blanco y negro para leer mejor.") \
+    X(HelpLayout, "Button layout. Custom lets you remap. The menu chord stays fixed.", "Botones. Propio permite reasignar; el atajo del menú no cambia.") \
+    X(HelpMap, "Pick the Switch button that drives this Xbox input (it swaps).", "Elige el botón de Switch para esta entrada Xbox (intercambia).") \
+    X(HelpResetCustom, "Back to the Xbox layout table.", "Vuelve a la tabla de Xbox.") \
+    X(HelpDeadzone, "Ignores small stick drift. Too high loses fine aim.", "Ignora el desvío leve del stick. Muy alta pierde precisión.") \
+    X(HelpRumble, "0 to 100 percent. 0 saves a little power.", "De 0 a 100 %. Con 0 se ahorra algo de batería.") \
+    X(HelpCameraSens, "Right-stick camera speed, 25 to 200 percent.", "Velocidad de cámara del stick derecho, de 25 a 200 %.") \
+    X(HelpInvertY, "Flips the vertical camera axis.", "Invierte el eje vertical de la cámara.") \
+    X(HelpMasterVolume, "Percent of console volume. Applies live.", "Porcentaje del volumen de la consola. Se aplica al instante.") \
+    X(HelpRoomReverb, "Original console's room echo on 3D sounds. Off by default.", "Eco de sala de la consola original en sonidos 3D. No por defecto.") \
+    X(HelpProfiler, "Writes sampling-profiler lines to the logs. Costs CPU. Restart.", "Escribe líneas del perfilador en los registros. Gasta CPU. Reinicia.") \
+    X(HelpFrameHud, "Frame-time graph and over-budget warning. Display only.", "Gráfica de tiempo de cuadro y aviso de límite. Solo muestra.") \
+    X(HelpOverclock, "Optional. Applies when picked. Stock on exit, crash and sleep.", "Opcional. Se aplica al elegir. De fábrica al salir o suspender.") \
+    X(HelpOcRemember, "Reapply Mild or Boosted at start. L+R+Minus skips once.", "Reaplica Suave o Alto al iniciar. L+R+Menos lo omite una vez.") \
+    X(HelpQuality, "Bundles resolution, filtering, MSAA, fps. Editing a row = Custom.", "Agrupa resolución, filtrado, MSAA y fps. Editar una fila = Propio.") \
+    X(HelpResPreset, "Internal render height. Auto = 720p handheld, 1080p docked.", "Altura interna de render. Auto = 720p portátil, 1080p sobremesa.") \
+    X(HelpResScale, "Used with Custom scale: height = 480 x scale. High costs GPU.", "Con Escala propia: altura = 480 x escala. Alta cuesta GPU.") \
+    X(HelpAniso, "Sharper textures at angles, 1x (off) to 16x.", "Texturas más nítidas en ángulo, de 1x (no) a 16x.") \
+    X(HelpShadows, "The game's shadow maps on or off. Off costs less GPU.", "Mapas de sombras del juego sí o no. Sin sombras cuesta menos GPU.") \
+    X(HelpWidescreen, "16:9 view instead of 4:3. Read at game start: needs a restart.", "Vista 16:9 en vez de 4:3. Se lee al iniciar: requiere reinicio.") \
+    X(HelpFpsMode, "60; 30 cap shows every 2nd frame (no CPU saving); 2-tick 30 if built.", "60; 30 límite muestra 1 de cada 2 (sin ahorro); 2 ticks si existe.") \
+    X(HelpMsaa, "Smooths edges. Heavy on the GPU; the first change hitches.", "Suaviza bordes. Pesa en la GPU; el primer cambio da un tirón.") \
+    X(HelpUpscaling, "FSR 1 upscaler. Used only on the Performance preset.", "Escalador FSR 1. Solo con el ajuste Rendimiento.") \
+    X(HelpMovieUpscaling, "FSR 1 on the game's cutscene movies only.", "FSR 1 solo en los vídeos del juego.") \
+    X(HelpStable30, "Lowers render quality step by step when 30 fps slips. Experimental.", "Baja la calidad poco a poco si falla el 30 fps. Experimental.") \
+    X(HelpEven30, "Each 30 fps frame held two refreshes. Experimental.", "Cada cuadro a 30 fps dura dos refrescos. Experimental.") \
+    X(HelpExpStagingKeep, "Keeps GPU upload memory sized between frames. Restart.", "Mantiene la memoria de subida a GPU entre cuadros. Reinicia.") \
+    X(HelpExpIoScene, "Reads scene data ahead (64 blocks). Restart.", "Lee datos de escena por adelantado (64 bloques). Reinicia.") \
+    X(HelpExpIoNonblock, "Disc reads do not block the game thread. Restart.", "Las lecturas de disco no bloquean el hilo del juego. Reinicia.") \
+    X(HelpExpFsrMovie, "Test switch for movie upscaling. Restart.", "Interruptor de prueba del escalado de vídeos. Reinicia.") \
+    X(HelpExpBumpmap, "Bump-mapped surfaces on or off. Restart.", "Relieve en superficies sí o no. Reinicia.") \
+    X(HelpExpShadows, "Shadow path: map, lit or legacy. Restart.", "Ruta de sombras: map, lit o legacy. Reinicia.") \
+    X(HelpExpDrawWait, "Wait for new shaders: all, critical or skip. Restart.", "Esperar shaders nuevos: all, critical o skip. Reinicia.") \
+    X(HelpExpRenderSplit, "Parse and record on two threads (1) or one (0). Restart.", "Analiza y graba en dos hilos (1) o uno (0). Reinicia.") \
+    X(HelpExpReverb, "Forces room reverb on or off. Applies at once.", "Fuerza la reverberación sí o no. Se aplica al instante.") \
+    X(HelpExpSrc, "Audio resampler quality: sinc, cubic or linear. Restart.", "Calidad del remuestreo: sinc, cubic o linear. Reinicia.") \
+    X(HelpExpPaceGrace, "Frame pacing grace window, 2 to 8 ms. Restart.", "Margen del ritmo de cuadros, de 2 a 8 ms. Reinicia.") \
+    X(HelpExpPusherPark, "Idle pusher spins, then parks. Restart.", "El pusher inactivo espera activo y luego duerme. Reinicia.") \
+    X(HelpActCapture, "Saves the next frame to the SD card. Developer use.", "Guarda el siguiente cuadro en la SD. Uso de desarrollo.") \
+    X(HelpActExport, "Bundles the logs into one file you can send.", "Reúne los registros en un archivo para enviar.") \
+    X(HelpSave, "Writes the working settings to the file.", "Escribe los ajustes actuales en el archivo.") \
+    X(HelpApply, "Applies changes waiting for a scene change or restart.", "Aplica los cambios que esperan escena o reinicio.") \
+    X(HelpDiscard, "Drops changes not yet saved to the file.", "Descarta los cambios aún sin guardar.") \
+    X(HelpResetPage, "Puts this page's settings back to defaults.", "Devuelve esta página a sus valores originales.") \
+    X(HelpResetAll, "Puts every setting back to defaults.", "Devuelve todos los ajustes a sus valores originales.") \
+    X(HelpOverwrite, "The file is from a newer version. Replace it with this one.", "El archivo es de una versión nueva. Reemplazarlo con este.") \
+    X(HelpExit, "Leaves to the homebrew menu. Press A twice.", "Sale al menú homebrew. Pulsa A dos veces.") \
     X(ProfileSelect, "Profile in use", "Perfil en uso") \
     X(ProfileAuto, "Automatic", "Automático") \
     X(LargeText, "Large text", "Texto grande") \

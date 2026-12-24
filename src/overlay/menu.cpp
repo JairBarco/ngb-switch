@@ -122,6 +122,73 @@ Str label_of(Field f) {
     }
 }
 
+// The help line of a focused row (loc.hpp Help*). Str::Count: the row has none (info rows, notes, unwired options).
+Str help_of(Field f) {
+    if (f >= Field::MapA && f <= Field::MapRThumb) return Str::HelpMap;
+    if (exp_index(f) >= 0) return experiments()[static_cast<std::size_t>(exp_index(f))].help;
+    switch (f) {
+        case Field::EditProfile: return Str::HelpEditProfile;
+        case Field::Language: return Str::HelpLanguage;
+        case Field::GameLanguage: return Str::HelpGameLanguage;
+        case Field::ProfileSelect: return Str::HelpProfileSelect;
+        case Field::PerfOverlay: return Str::HelpPerfOverlay;
+        case Field::LargeText: return Str::HelpLargeText;
+        case Field::HighContrast: return Str::HelpHighContrast;
+        case Field::Layout: return Str::HelpLayout;
+        case Field::ActResetCustom: return Str::HelpResetCustom;
+        case Field::DeadzoneLeft: case Field::DeadzoneRight: return Str::HelpDeadzone;
+        case Field::Rumble: return Str::HelpRumble;
+        case Field::CameraSens: return Str::HelpCameraSens;
+        case Field::InvertY: return Str::HelpInvertY;
+        case Field::MasterVolume: return Str::HelpMasterVolume;
+        case Field::RoomReverb: return Str::HelpRoomReverb;
+        case Field::Profiler: return Str::HelpProfiler;
+        case Field::FrameHud: return Str::HelpFrameHud;
+        case Field::Overclock: return Str::HelpOverclock;
+        case Field::OverclockRemember: return Str::HelpOcRemember;
+        case Field::Quality: return Str::HelpQuality;
+        case Field::ResPreset: return Str::HelpResPreset;
+        case Field::ResScale: return Str::HelpResScale;
+        case Field::Aniso: return Str::HelpAniso;
+        case Field::Shadows: return Str::HelpShadows;
+        case Field::Widescreen: return Str::HelpWidescreen;
+        case Field::FpsMode: return Str::HelpFpsMode;
+        case Field::Msaa: return Str::HelpMsaa;
+        case Field::Upscaling: return Str::HelpUpscaling;
+        case Field::MovieUpscaling: return Str::HelpMovieUpscaling;
+        case Field::Stable30: return Str::HelpStable30;
+        case Field::Even30: return Str::HelpEven30;
+        case Field::ActCaptureFrame: return Str::HelpActCapture;
+        case Field::ActExportLogs: return Str::HelpActExport;
+        case Field::ActSave: return Str::HelpSave;
+        case Field::ActApply: return Str::HelpApply;
+        case Field::ActDiscard: return Str::HelpDiscard;
+        case Field::ActResetPage: return Str::HelpResetPage;
+        case Field::ActResetAll: return Str::HelpResetAll;
+        case Field::ActOverwrite: return Str::HelpOverwrite;
+        case Field::ActExit: return Str::HelpExit;
+        default: return Str::Count;
+    }
+}
+
+// Cost chip, plain ASCII so it reads in high contrast without colour: +FPS faster, -GPU / -CPU costs that, Q quality only,
+// = neutral, EXP experimental. Costs are estimates (SETTINGS_GFX_MATRIX.md), nothing is console-measured.
+const char* chip_of(Field f) {
+    if (exp_index(f) >= 0) return "EXP";
+    switch (f) {
+        case Field::ResPreset: case Field::ResScale: case Field::Shadows: case Field::Msaa: return "-GPU";
+        case Field::Aniso: case Field::MovieUpscaling: return "Q";
+        case Field::FpsMode: case Field::Overclock: case Field::Upscaling: return "+FPS";
+        case Field::Stable30: case Field::Even30: return "EXP";
+        case Field::Profiler: case Field::RoomReverb: return "-CPU";
+        case Field::Language: case Field::GameLanguage: case Field::ProfileSelect: case Field::PerfOverlay: case Field::LargeText:
+        case Field::HighContrast: case Field::Layout: case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble:
+        case Field::CameraSens: case Field::InvertY: case Field::MasterVolume: case Field::FrameHud: case Field::OverclockRemember:
+        case Field::Widescreen: return "=";
+        default: return "";
+    }
+}
+
 int round100(double x) { return static_cast<int>(std::lround(x * 100.0)); }
 
 }  // namespace
@@ -131,20 +198,20 @@ int round100(double x) { return static_cast<int>(std::lround(x * 100.0)); }
 // once at launch (renderer open, kernel I/O config, audio setup), so they apply after a restart.
 const std::vector<Experiment>& experiments() {
     static const std::vector<Experiment> v = {
-        {"NGB_PGRAPH_STAGING_KEEP", Str::ExpStagingKeep, {"", "1", "0"}, false},
-        {"NGB_IO_SCENE", Str::ExpIoScene, {"", "64", "0"}, false},
-        {"NGB_IO_NONBLOCK", Str::ExpIoNonblock, {"", "1", "0"}, false},
-        {"NGB_PGRAPH_FSR_MOVIE", Str::ExpFsrMovie, {"", "0", "1"}, false},
-        {"NGB_PGRAPH_BUMPMAP", Str::ExpBumpmap, {"", "0", "1"}, false},
-        {"NGB_PGRAPH_SHADOWS", Str::ExpShadows, {"", "map", "lit", "legacy"}, false},
-        {"NGB_PGRAPH_DRAW_WAIT", Str::ExpDrawWait, {"", "all", "critical", "skip"}, false},
-        {"NGB_RENDER_SPLIT", Str::ExpRenderSplit, {"", "0", "1"}, false},
-        {"NGB_APU_REVERB", Str::ExpReverb, {"", "1", "0"}, true},
-        {"NGB_APU_SRC", Str::ExpSrc, {"", "sinc", "cubic", "linear"}, false},
+        {"NGB_PGRAPH_STAGING_KEEP", Str::ExpStagingKeep, Str::HelpExpStagingKeep, {"", "1", "0"}, false},
+        {"NGB_IO_SCENE", Str::ExpIoScene, Str::HelpExpIoScene, {"", "64", "0"}, false},
+        {"NGB_IO_NONBLOCK", Str::ExpIoNonblock, Str::HelpExpIoNonblock, {"", "1", "0"}, false},
+        {"NGB_PGRAPH_FSR_MOVIE", Str::ExpFsrMovie, Str::HelpExpFsrMovie, {"", "0", "1"}, false},
+        {"NGB_PGRAPH_BUMPMAP", Str::ExpBumpmap, Str::HelpExpBumpmap, {"", "0", "1"}, false},
+        {"NGB_PGRAPH_SHADOWS", Str::ExpShadows, Str::HelpExpShadows, {"", "map", "lit", "legacy"}, false},
+        {"NGB_PGRAPH_DRAW_WAIT", Str::ExpDrawWait, Str::HelpExpDrawWait, {"", "all", "critical", "skip"}, false},
+        {"NGB_RENDER_SPLIT", Str::ExpRenderSplit, Str::HelpExpRenderSplit, {"", "0", "1"}, false},
+        {"NGB_APU_REVERB", Str::ExpReverb, Str::HelpExpReverb, {"", "1", "0"}, true},
+        {"NGB_APU_SRC", Str::ExpSrc, Str::HelpExpSrc, {"", "sinc", "cubic", "linear"}, false},
         // F4 (#338): grace window in ms, 1..8 (above 8 clamps, 0/unset = off); configured once at launch.
-        {"NGB_PACE_GRACE_MS", Str::ExpPaceGrace, {"", "2", "4", "6", "8"}, false},
+        {"NGB_PACE_GRACE_MS", Str::ExpPaceGrace, Str::HelpExpPaceGrace, {"", "2", "4", "6", "8"}, false},
         // #339: adaptive spin-then-park for the device lock and the idle pusher; only "1" turns it on; read at boot (rt_boot.cpp).
-        {"NGB_PUSHER_PARK", Str::ExpPusherPark, {"", "1"}, false},
+        {"NGB_PUSHER_PARK", Str::ExpPusherPark, Str::HelpExpPusherPark, {"", "1"}, false},
     };
     return v;
 }
@@ -680,6 +747,8 @@ std::vector<ItemView> Menu::items(Page p) const {
         Meta m = meta_of(f);
         v.field = f; v.kind = m.kind;
         v.label = tr(L, f == Field::ActExit && exit_armed_ ? Str::ExitConfirm : label_of(f));
+        if (const Str hs = help_of(f); hs != Str::Count) v.help = tr(L, hs);
+        v.chip = chip_of(f);
         const bool pf = is_profile_field(f);
         Slot sl{f, pf ? editing_ : 0};
         v.policy = (m.kind == ItemKind::Action || f == Field::EditProfile) ? ApplyPolicy::Local : policy_of(sl);

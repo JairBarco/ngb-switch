@@ -65,6 +65,7 @@ enum class Field : int {
 struct Experiment {
     const char* key;
     Str label;
+    Str help;
     std::vector<const char*> choices;
     bool live;
 };
@@ -82,6 +83,8 @@ struct ItemView {
     ApplyPolicy policy = ApplyPolicy::Local;
     std::string label;
     std::string value;
+    std::string help;   // one line for the fixed help strip (empty: none)
+    std::string chip;   // cost tag, plain ASCII, not localised: +FPS -GPU -CPU = Q EXP (empty: none)
     bool focusable = true;   // false: greyed out / skipped by navigation
     bool changed = false;    // working copy differs from the saved file
     bool can_dec = false, can_inc = false;  // arrows shown when focused
