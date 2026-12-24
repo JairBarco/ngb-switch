@@ -11,6 +11,14 @@ constants, no specialisation constants, no SPIR-V input. The rewrite is textual 
   layout(push_constant) uniform X   -> layout(std140, binding = <--pc-binding>) uniform X   (a small per-draw UBO)
   layout(constant_id = N) const T k = D;   -> const T k = <--spec N=V, else D>;   (one DKSH per variant)
   gl_VertexIndex / gl_InstanceIndex -> gl_VertexID / gl_InstanceID
+  T v[N] = T[N](e0, ..., eN-1);     -> (dropped), and its one use v[i] on the next line becomes
+  ... v[i] ...                         (i == 0 ? (e0) : i == 1 ? (e1) : ... : (eN-1))
+
+The last one is for uam, not for the dialect: it gives every such selector array (uber_combiner.frag's map1 and omap,
+inlined hundreds of times) its own slot in local memory, which made the uber combiner need 904,704 bytes of scratch
+per warp; as selects it needs 7,680 (docs/research/DEKO3D.md 2.2). The values are the same expressions, chosen by the
+same index. Only a declaration whose array is read exactly once, on the next line, and nowhere else in the function, is
+rewritten. The Vulkan shaders (and their pinned text, tools/tests/test_pgraph_frag_pinned.py) are not touched.
 
 Clip space needs no rewrite: the deko3d device is made with DkDeviceFlags_DepthZeroToOne and
 DkDeviceFlags_OriginUpperLeft, which is Vulkan's convention.
@@ -27,6 +35,8 @@ EXT_INCLUDE = re.compile(r'^\s*#extension\s+GL_GOOGLE_include_directive\b')
 VERSION = re.compile(r'^\s*#version\s+450\b.*$')
 SET = re.compile(r'\bset\s*=\s*\d+\s*,\s*')
 PUSH = re.compile(r'layout\s*\(\s*push_constant\s*\)')
+ARRAY_INIT = re.compile(r'^\s*(float|int|uint|[iu]?vec[234])\s+(\w+)\s*\[\s*(\d+)\s*\]\s*=\s*\1\s*\[\s*\3\s*\]\s*'
+                        r'\((.*)\)\s*;\s*$')
 SPEC = re.compile(r'layout\s*\(\s*constant_id\s*=\s*(\d+)\s*\)\s*const\s+(\w+)\s+(\w+)\s*=\s*([^;]+);')
 
 
@@ -62,6 +72,64 @@ def inline(path, depth=0):
     return out
 
 
+def split_args(text):
+    """Top-level comma split of a constructor's arguments."""
+    args, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    args.append(cur.strip())
+    return args
+
+
+def function_rest(lines, start):
+    """The lines from `start` to the end of the enclosing function (its closing brace at column 0)."""
+    rest = []
+    for line in lines[start:]:
+        if line.startswith("}"):
+            break
+        rest.append(line)
+    return rest
+
+
+def select_line(decl, nxt, rest):
+    """`nxt` with the array of `decl` replaced by a select chain, or None when the pair is not one to rewrite."""
+    m = ARRAY_INIT.match(decl)
+    if not m:
+        return None
+    name, count, args = m.group(2), int(m.group(3)), split_args(m.group(4))
+    use = re.compile(r"\b" + re.escape(name) + r"\s*\[\s*([A-Za-z_]\w*)\s*\]")
+    word = re.compile(r"\b" + re.escape(name) + r"\b")
+    uses = use.findall(nxt)
+    if count < 2 or len(args) != count or len(uses) != 1 or len(word.findall(nxt)) != 1:
+        return None
+    if any(word.search(line) for line in rest):
+        return None
+    idx = uses[0]
+    chain = "".join(f"{idx} == {k} ? ({a}) : " for k, a in enumerate(args[:-1])) + f"({args[-1]})"
+    return use.sub(lambda _m: "(" + chain + ")", nxt)
+
+
+def select_arrays(lines):
+    out, i = [], 0
+    while i < len(lines):
+        new = select_line(lines[i], lines[i + 1], function_rest(lines, i + 2)) if i + 1 < len(lines) else None
+        if new is None:
+            out.append(lines[i])
+            i += 1
+        else:
+            out.append(new)
+            i += 2
+    return out
+
+
 def convert(lines, pc_binding, spec):
     used = set()
 
@@ -81,6 +149,7 @@ def convert(lines, pc_binding, spec):
         line = SPEC.sub(spec_sub, line)
         line = line.replace("gl_VertexIndex", "gl_VertexID").replace("gl_InstanceIndex", "gl_InstanceID")
         out.append(line)
+    out = select_arrays(out)
     if pushes > 1:
         raise SystemExit("glsl_vk_to_dk: more than one push_constant block")
     unknown = sorted(set(spec) - used)
