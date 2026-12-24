@@ -89,7 +89,7 @@ constexpr std::uint32_t kMaxSets = 1024;
 // pgraph_bump.glsl (ngb_bump: 6 vec4). Those draws use the bump twin of the uber fragment shader (kBumpKey in the
 // pipeline key's depth/stencil/raster word) and never a specialised pipeline or a recipe, so every other pipeline is
 // built from the same SPIR-V and key as before.
-constexpr std::size_t kBumpWords = 24;
+constexpr std::size_t kBumpWords = stage::kBumpWords;
 constexpr std::uint64_t kBumpKey = 1ull << 47;
 constexpr std::size_t kUberBytes = (gfx::kUberWords + kBumpWords) * 4;
 constexpr std::size_t kFfStateBytes = raw::kFfStateBytes, kFfDrawBytes = raw::kDrawBytes;
@@ -3550,7 +3550,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     info[19] = quality_.lod_bias;
     for (int i = 0; i < 4; ++i) {
         const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
-        const bool bump_stage = (ts.mode == gfx::NvTexMode::BumpEnv || ts.mode == gfx::NvTexMode::BumpEnvLum) && i > 0;
+        const bool bump_stage = stage::bump_stage(ts, i);
         bump_draw = bump_draw || bump_stage;
         // A bump stage is a project2d lookup for ngb_sample; the bump twin (pgraph_bump.glsl) offsets its coordinates.
         info[4 * i] = bump_stage ? 1.0f : static_cast<float>(static_cast<int>(ts.mode));
@@ -3646,15 +3646,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         // The combiner words, then the bump-env block. Never the previous draw's UBO slice (it may be a short one).
         bump_words_.assign(packed_words_.begin(), packed_words_.end());
         bump_words_.resize(gfx::kUberWords + kBumpWords, 0u);
-        for (int i = 1; i < 4; ++i) {
-            const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
-            if (ts.mode != gfx::NvTexMode::BumpEnv && ts.mode != gfx::NvTexMode::BumpEnvLum) continue;
-            const std::size_t o = gfx::kUberWords + static_cast<std::size_t>(8 * (i - 1));
-            std::memcpy(&bump_words_[o], ts.bump.mat, 16);
-            const float lum[4] = {ts.bump.scale, ts.bump.offset, static_cast<float>(ts.bump.input),
-                                  (ts.mode == gfx::NvTexMode::BumpEnvLum ? 2.0f : 1.0f) + (ts.bump.src_signed ? 0.0f : 4.0f)};
-            std::memcpy(&bump_words_[o + 4], lum, 16);
-        }
+        stage::pack_bump(st, &bump_words_[gfx::kUberWords]);
         last_uoff_ = kNoOffset;
     }
     const std::vector<std::uint32_t>& words = bump_draw ? bump_words_ : packed_words_;
