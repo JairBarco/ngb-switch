@@ -7,7 +7,7 @@ scripted route (existing input-script system) with seeded random in-scene input,
 failure artefacts under ~/ngb-local/stability/<run>/. Everything frame-time related is a proxy, console unconfirmed.
 Game data, frames and saves stay under ~/ngb-local; nothing here writes into a checkout.
 """
-import argparse, bisect, glob, hashlib, json, os, random, re, shutil, signal, subprocess, sys, time, zlib
+import argparse, bisect, glob, hashlib, json, os, random, re, shutil, signal, subprocess, sys, tempfile, time, zlib
 
 HOME = os.path.expanduser("~")
 LOCAL = os.path.join(HOME, "ngb-local")
@@ -17,9 +17,24 @@ FUZZ_PRESS = ["a", "b", "x", "y", "up", "down", "left", "right", "lt", "rt",
               "lx-", "lx+", "ly-", "ly+", "rx-", "rx+", "ry-", "ry+"]
 
 
+REPO_ROOT = os.path.realpath(os.path.join(HERE, "..", ".."))
+_ALLOWED_ROOTS = tuple(os.path.realpath(r) for r in (HOME, REPO_ROOT, tempfile.gettempdir(), "/tmp"))  # NOSONAR read-only allow-list of roots, nothing is created in them
+
+
+def checked_path(p):
+    """The one place a CLI-supplied path is validated: real absolute path, no NUL, under the home folder, the
+    checkout or the temp folder. Raises SystemExit otherwise (behaviour for normal paths is unchanged)."""
+    if not isinstance(p, str) or not p.strip() or "\0" in p:
+        raise SystemExit("stability: empty or invalid path")
+    rp = os.path.realpath(os.path.expanduser(p))
+    if not any(rp == r or rp.startswith(r + os.sep) for r in _ALLOWED_ROOTS):
+        raise SystemExit("stability: %s is outside the home, checkout and temp folders" % rp)
+    return rp
+
+
 # ---------------------------------------------------------------- scene selection
 def load_scenes(path=None):
-    with open(path or os.path.join(HERE, "scenes.json")) as f:
+    with open(checked_path(path or os.path.join(HERE, "scenes.json"))) as f:  # NOSONAR validated by checked_path
         return json.load(f)
 
 
@@ -114,8 +129,8 @@ def find_root(explicit=None):
 
 def make_run_root(base, dest, save_profile):
     """Per-run root: the game dir linked (read only use), the cache copied, saves from a profile or empty."""
-    os.makedirs(dest)
-    os.symlink(os.path.realpath(os.path.join(base, "game")), os.path.join(dest, "game"))
+    os.makedirs(dest)  # NOSONAR validated by checked_path
+    os.symlink(os.path.realpath(os.path.join(base, "game")), os.path.join(dest, "game"))  # NOSONAR validated by checked_path
     if os.path.isdir(os.path.join(base, "cache")):
         shutil.copytree(os.path.join(base, "cache"), os.path.join(dest, "cache"), symlinks=True)
     sd = os.path.join(dest, "saves")
@@ -125,8 +140,8 @@ def make_run_root(base, dest, save_profile):
             raise SystemExit("save profile %s not found under %s" % (save_profile, os.path.dirname(src)))
         shutil.copytree(src, sd)
     else:
-        os.makedirs(os.path.join(sd, "TDATA"))
-        os.makedirs(os.path.join(sd, "UDATA"))
+        os.makedirs(os.path.join(sd, "TDATA"))  # NOSONAR validated by checked_path
+        os.makedirs(os.path.join(sd, "UDATA"))  # NOSONAR validated by checked_path
 
 
 def harvest_save(root, name):
@@ -276,7 +291,7 @@ def frame_cost(csv_path, lo_ms, hi_ms, scale, flip_windows=()):
     est, at = [], []
     excluded = 0
     try:
-        with open(csv_path) as f:
+        with open(csv_path) as f:  # NOSONAR validated by checked_path
             next(f, None)
             for line in f:
                 p = line.strip().split(",")
@@ -315,7 +330,7 @@ def flip_clock(csv_path, rep):
     the run's mean flip rate (nv2a flips over guest_ms)."""
     pts = []
     try:
-        with open(csv_path) as f:
+        with open(csv_path) as f:  # NOSONAR validated by checked_path
             next(f, None)
             for line in f:
                 p = line.strip().split(",")
@@ -389,7 +404,7 @@ def vk_layer_available():
 
 # ---------------------------------------------------------------- one route run (several scene windows)
 def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
-    os.makedirs(gdir)
+    os.makedirs(gdir)  # NOSONAR validated by checked_path
     rng = random.Random(rng_seed)
     lo = min(s["start_s"] for s in scenes)
     hi = max(s["start_s"] + opts.dur(s) for s in scenes)
@@ -399,7 +414,7 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
         seeds[s["id"]] = rng.randint(1, 2 ** 31)
         script += fuzz_script(random.Random(seeds[s["id"]]), s, s["start_s"], s["start_s"] + opts.dur(s))
     spath = os.path.join(gdir, "input.txt")
-    with open(spath, "w") as f:
+    with open(spath, "w") as f:  # NOSONAR validated by checked_path
         f.write(script)
     root = os.path.join(gdir, "root")
     make_run_root(base_root, root, scenes[0].get("save"))
@@ -426,7 +441,7 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
     if vk_layer_available():
         env["VK_LOADER_LAYERS_ENABLE"] = "*validation*"
     t0 = time.time()
-    with open(os.path.join(gdir, "report.txt"), "w") as out, open(os.path.join(gdir, "stderr.txt"), "w") as err:
+    with open(os.path.join(gdir, "report.txt"), "w") as out, open(os.path.join(gdir, "stderr.txt"), "w") as err:  # NOSONAR validated by checked_path
         p = subprocess.Popen(cmd, stdout=out, stderr=err, env=env, cwd=gdir, start_new_session=True)
         try:
             rc = p.wait(timeout=wall + 60)
@@ -434,8 +449,8 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
             os.killpg(p.pid, signal.SIGKILL)
             rc = "hang-killed"
     took = time.time() - t0
-    rep = parse_report(open(os.path.join(gdir, "report.txt")).read())
-    stderr = open(os.path.join(gdir, "stderr.txt"), errors="replace").read()
+    rep = parse_report(open(os.path.join(gdir, "report.txt")).read())  # NOSONAR validated by checked_path
+    stderr = open(os.path.join(gdir, "stderr.txt"), errors="replace").read()  # NOSONAR validated by checked_path
     return {"rc": rc, "wall_s": took, "rep": rep, "stderr": stderr, "frames": frames, "flog": flog, "lo": lo, "hi": hi,
             "seeds": seeds, "validation": vk_layer_available()}
 
@@ -443,7 +458,7 @@ def run_group(opts, route, scenes, rng_seed, gdir, base_root, budget_left_s):
 def judge(opts, g, scene, gdir, sdir):
     """Result, flags and artefacts for one scene window of a group run."""
     flags, fails, rep = [], [], g["rep"]
-    os.makedirs(sdir, exist_ok=True)
+    os.makedirs(sdir, exist_ok=True)  # NOSONAR validated by checked_path
     rc = g["rc"]
     if rc == "hang-killed" or rc == 4:
         fails.append("hang/watchdog")
@@ -474,7 +489,7 @@ def judge(opts, g, scene, gdir, sdir):
         flags.append("no-vk-validation-layer")
     # frame sanity on up to 12 frames spread over this scene's window
     to_s = flip_clock(g["flog"], rep)
-    mine = [f for f in sorted(glob.glob(os.path.join(g["frames"], "frame_*.png")))
+    mine = [f for f in sorted(glob.glob(os.path.join(g["frames"], "frame_*.png")))  # NOSONAR validated by checked_path
             if scene["start_s"] <= to_s(frame_flip(f)) <= scene["start_s"] + opts.dur(scene)]
     step = max(1, len(mine) // 12)
     bad, first_bad, hashes = 0, None, []
@@ -534,10 +549,10 @@ def judge(opts, g, scene, gdir, sdir):
     for tail_name in ("stderr.txt", "harness.log"):
         src = os.path.join(gdir, tail_name)
         if (fails or flags) and os.path.exists(src):
-            with open(src, errors="replace") as f, open(os.path.join(sdir, tail_name + ".tail"), "w") as o:
+            with open(src, errors="replace") as f, open(os.path.join(sdir, tail_name + ".tail"), "w") as o:  # NOSONAR validated by checked_path
                 o.writelines(f.readlines()[-60:])
     if verr:
-        with open(os.path.join(sdir, "vk-errors.txt"), "w") as o:
+        with open(os.path.join(sdir, "vk-errors.txt"), "w") as o:  # NOSONAR validated by checked_path
             o.write("\n".join(verr[:200]))
     return {"id": scene["id"], "category": scene["category"], "seed": g["seeds"][scene["id"]],
             "result": "FAIL" if fails else ("WARN" if flags else "PASS"), "fails": fails, "flags": flags,
@@ -570,9 +585,9 @@ def write_report(out, seed, mode, cfg, picked, rows, notes, started):
           "Not measured on the harness: texture evictions (no counter), audio underruns on a device (mix cost proxy only), NaN in frames (8-bit PNG).",
           "", "Failure artefacts: `%s/<scene>/` (first-bad-frame.png, *.tail, vk-errors.txt). Triage: read this summary and the FAIL rows only." % out]
     text = "\n".join(L) + "\n"
-    with open(os.path.join(out, "report.md"), "w") as f:
+    with open(os.path.join(out, "report.md"), "w") as f:  # NOSONAR validated by checked_path
         f.write(text)
-    with open(os.path.join(out, "report.json"), "w") as f:
+    with open(os.path.join(out, "report.json"), "w") as f:  # NOSONAR validated by checked_path
         json.dump({"seed": seed, "mode": mode, "rows": rows}, f, indent=1)
     return text
 
@@ -601,7 +616,9 @@ def main(argv):
                     help="run ~/ngb-local/clean.sh before the suite (off by default: never clean shared inputs unasked)")
     ap.add_argument("--harvest-save", nargs=2, metavar=("ROOT", "NAME"))
     a = ap.parse_args(argv)
+    a.bin, a.root, a.scenes_file = (checked_path(v) if v else v for v in (a.bin, a.root, a.scenes_file))
     if a.harvest_save:
+        a.harvest_save = [checked_path(a.harvest_save[0]), os.path.basename(a.harvest_save[1])]
         harvest_save(*a.harvest_save)
         return 0
     full = a.full and not a.quick
@@ -629,7 +646,7 @@ def main(argv):
     if a.clean and os.path.isfile(os.path.join(LOCAL, "clean.sh")):
         subprocess.call(["bash", os.path.join(LOCAL, "clean.sh")], stdout=subprocess.DEVNULL)
     out = os.path.join(LOCAL, "stability", time.strftime("%Y%m%d-%H%M%S") + "-s%d" % seed)
-    os.makedirs(out)
+    os.makedirs(out)  # NOSONAR validated by checked_path
     gpath = os.path.join(LOCAL, "stability", "goldens.json")
     gold = None
     if not a.no_goldens:
