@@ -163,7 +163,7 @@ void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
     // Shadows: zeta buffers become sampleable at their next use (zeta() recreates them), and Kelvin follows from its
     // next draw (shadow_maps()).
-    shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : n.shadow_maps, std::memory_order_relaxed);
+    shadow_maps_.store(stage::shadow_maps_on(shadow_env_, n.shadow_maps), std::memory_order_relaxed);
     const VkSampleCountFlagBits before = samples_;
     samples_ = VK_SAMPLE_COUNT_1_BIT;
     for (VkSampleCountFlagBits c : {VK_SAMPLE_COUNT_4_BIT, VK_SAMPLE_COUNT_2_BIT})
@@ -514,20 +514,12 @@ bool VkNvRenderer::init_common() {
         if (ms > 0) fence_timeout_ns_ = static_cast<std::uint64_t>(ms) * 1000000ull;
     }
     // Kelvin::ShadowPolicy: the env A/B wins over the Shadows setting (NvQuality::shadow_maps).
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOWS")) shadow_env_ = std::strcmp(e, "map") == 0 ? 1 : 0;
-    shadow_maps_.store(shadow_env_ >= 0 ? shadow_env_ == 1 : quality_.shadow_maps, std::memory_order_relaxed);
+    shadow_env_ = stage::shadows_env();
+    shadow_maps_.store(stage::shadow_maps_on(shadow_env_, quality_.shadow_maps), std::memory_order_relaxed);
     if (const char* e = std::getenv("NGB_PGRAPH_TARGET_PARK")) park_targets_ = e[0] != '0';   // rc11 A/B
     // Shadow PCF shed under a GPU overrun (gfx/shadow_pcf_budget.hpp). Off by default (supervisor 2026-12-23: no measured
-    // gain yet; the Mac routes never engage it). Opt-in for a console A/B:
-    //   NGB_PGRAPH_SHADOW_PCF_BUDGET=<draws>     draw budget (suggested kShadowPcfBudgetDraws), gated on the GPU time below
-    //   NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS=<ms>    that gate (default kShadowPcfOverrunMs; 0 = the rc11b rule, draw count only)
-    //   NGB_PGRAPH_SHADOW_PCF_SPIKE_MS=<ms>      the spike step (suggested kShadowPcfSpikeMs), independent of the budget
-    shadow_pcf_budget_.set_overrun_ms(gfx::kShadowPcfOverrunMs);
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_BUDGET"))
-        shadow_pcf_budget_.set_budget(static_cast<unsigned>(std::strtoul(e, nullptr, 10)));
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_OVERRUN_MS")) shadow_pcf_budget_.set_overrun_ms(std::atof(e));
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_SPIKE_MS")) shadow_pcf_budget_.set_spike(std::atof(e), gfx::kShadowPcfSpikeHold);
-    if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_SPIKE_MS")) shadow_pcf_budget_.set_spike(std::atof(e), gfx::kShadowPcfSpikeHold);
+    // gain yet; the Mac routes never engage it); the opt-in switches are in stage_info.hpp.
+    stage::pcf_budget_from_env(&shadow_pcf_budget_);
     // rc11 P3: both off by default (set_upload_budget(), set_staging_keep()).
     if (const char* e = std::getenv("NGB_PGRAPH_UPLOAD_BUDGET_KB")) upload_budget_ = std::strtoull(e, nullptr, 10) * 1024u;
     if (const char* e = std::getenv("NGB_PGRAPH_STAGING_KEEP")) staging_keep_ = e[0] == '1';
@@ -3572,15 +3564,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
             // shader wraps or clamps in texture space and then scales into the region (the sampler clamps).
             if (Img* im = rt_source(ts.rt)) {
                 tex[i] = im;
-                auto wrap_bits = [](gfx::NvWrap w, int shift) {
-                    return w == gfx::NvWrap::Wrap ? 1 << shift : w == gfx::NvWrap::Mirror ? 4 << shift : 0;
-                };
-                const int flags = (ts.rt.opaque ? 1 : 0) | wrap_bits(ts.wrap_u, 1) | wrap_bits(ts.wrap_v, 2);
-                info[4 * i + 3] = 100.0f + static_cast<float>(flags);
-                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.rt.tex_w : 1.0f;
-                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.rt.tex_h : 1.0f;
-                info[20 + 2 * i] = static_cast<float>(ts.rt.tex_w) / ts.rt.surf_w;
-                info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
+                stage::rt_stage(ts, info, i);
             }
         } else if (ts.mode == gfx::NvTexMode::Shadow) {
             // Shadow map (NGB_PGRAPH_SHADOWS=map): w = 200 + compare function + 8 when filtered (2x2 PCF), yz and the
@@ -3591,13 +3575,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
                 // Shadows Low (NvQuality::shadow_pcf false): one compare instead of the 2x2 PCF (rc10.1 shadow cost).
                 // rc11b: NGB_PGRAPH_SHADOW_PCF_BUDGET sheds the PCF for a frame after one with many shadow-map draws.
                 shadow_pcf_budget_.draw();
-                const bool pcf = ts.mag_linear && quality_.shadow_pcf && shadow_pcf_budget_.pcf();
-                info[4 * i + 3] = 200.0f + static_cast<float>((ts.zs.func & 7) | (pcf ? 8 : 0));
-                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.zs.tex_w : 1.0f;
-                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.zs.tex_h : 1.0f;
-                info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
-                info[21 + 2 * i] = static_cast<float>(ts.zs.tex_h) / ts.zs.surf_h;
-                info[28 + i] = 1.0f / ts.zs.zdiv;
+                stage::shadow_stage(ts, stage::shadow_pcf(ts, quality_, shadow_pcf_budget_), info, i);
             }
         } else if (sampled && ts.tex) {
             if (Img* im = texture(ts.tex)) {

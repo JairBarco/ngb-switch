@@ -20,6 +20,7 @@
 #include <deko3d.h>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <cstddef>
@@ -31,6 +32,7 @@
 #include "../../pgraph/gpu_backend.hpp"
 #include "../../pgraph/movie_ring.hpp"
 #include "../../pgraph/raw_draw.hpp"
+#include "../../pgraph/stage_info.hpp"
 #include "../../pgraph/tex_policy.hpp"
 
 namespace ngb::sw {
@@ -82,7 +84,10 @@ public:
     void set_gpu_vp(bool on) { gpu_vp_ = on; }
     void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
     void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
-    void set_quality(const gfx::NvQuality& q) override { quality_ = q; }   // scale and MSAA are not applied yet
+    // Scale and MSAA are not applied yet; shadow maps follow the preset (or NGB_PGRAPH_SHADOWS) from the next draw.
+    void set_quality(const gfx::NvQuality& q) override;
+    // Shadow-map stages compare with the zeta image (Kelvin's ShadowPolicy::Auto follows it). Any thread.
+    bool shadow_maps() const override { return shadow_maps_.load(std::memory_order_relaxed); }
     bool fatal() const override { return fatal_; }
     std::uint64_t gpu_next() const override { return submits_ + 1; }
     std::uint64_t gpu_done() const override { return submits_; }   // every flush waits for the queue
@@ -183,6 +188,11 @@ private:
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
     DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{};
     bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true;
+    // Shadow maps (stage_info.hpp): written on the render thread, read by Kelvin's decoding thread.
+    std::atomic<bool> shadow_maps_{false};
+    int shadow_env_ = -1;
+    gfx::ShadowPcfBudget shadow_pcf_budget_;
+    Img* shadow_source(const gfx::NvShadowSource& zs);
     // Movie streams: per NvTexture::movie, slots chosen by pgraph::movie::pick. Images live in movie_pool_ (bump
     // allocated, freed whole by drop_movies: when every stream went idle, or over kMovieCap).
     static constexpr std::uint64_t kMovieCap = 64ull << 20;

@@ -29,7 +29,7 @@ using gfx::NvSurface;
 using gfx::NvVertex;
 
 constexpr std::uint32_t kUberBytes = static_cast<std::uint32_t>(gfx::kUberWords * 4);
-constexpr int kInfoFloats = 32;          // NgbTexInfo: info[4], alpha, rt[2], bias (pgraph_tex.glsl)
+constexpr int kInfoFloats = pgraph::stage::kInfoFloats;   // NgbTexInfo: info[4], alpha, rt[2], bias (pgraph_tex.glsl)
 constexpr std::uint32_t kTexInfoBinding = 15;   // glsl_vk_to_dk.py --pc-binding: the push-constant block as a UBO
 // pgraph_attr.glsl / pgraph_ff.vert / pgraph_vp.vert: the vertex ring (storage), the attribute block, FF state or VP
 // program, VP state (uniform), all in the vertex stage.
@@ -243,6 +243,9 @@ bool DkNvRenderer::open() {
     gpu_ff_ = pgraph::raw::gpu_ff_from_env(gpu_ff_);
     bc_allowed_ = bc_allowed_ && pgraph::tex::bc_allowed_from_env();
     movie_allowed_ = movie_allowed_ && pgraph::tex::movie_allowed_from_env();
+    shadow_env_ = pgraph::stage::shadows_env();
+    shadow_maps_.store(pgraph::stage::shadow_maps_on(shadow_env_, quality_.shadow_maps), std::memory_order_relaxed);
+    pgraph::stage::pcf_budget_from_env(&shadow_pcf_budget_);
     bc_status_ = bc_allowed_ ? "bc=1" : "bc=0 reason=NGB_PGRAPH_NO_BC";
     gpu_vp_ = pgraph::raw::gpu_vp_from_env(gpu_vp_);
     // Image descriptor 0: a 1x1 opaque black texture for stages without one (the shader does not sample it).
@@ -379,11 +382,34 @@ DkNvRenderer::Img* DkNvRenderer::zeta(const NvSurface& s) {
     const std::uint64_t k = surface_key(s.zeta_offset, s.w, s.h) ^ (static_cast<std::uint64_t>(s.zeta_format) << 60);
     auto it = zetas_.find(k);
     if (it != zetas_.end()) return &it->second;
+    if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;
     Img im;
     const DkImageFormat f = s.zeta_format == 1 ? DkImageFormat_Z16 : DkImageFormat_Z24S8;
     if (!make_image(s.w, s.h, f, DkImageFlags_UsageRender, 1, &target_pool_, &im)) return nullptr;
     target_bytes_ += im.bytes;
-    return &zetas_.emplace(k, im).first->second;
+    Img* p = &zetas_.emplace(k, im).first->second;
+    // Its descriptor, for shadow-map stages (the depth read as .r by texelFetch, pgraph_tex.glsl ngb_shadow).
+    p->desc = next_desc_++;
+    DkImageView v;
+    dkImageViewDefaults(&v, &p->image);
+    dkImageDescriptorInitialize(&static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(desc_mem_))[p->desc], &v, false, false);
+    desc_dirty_ = true;
+    return p;
+}
+
+// The zeta image a shadow-map stage compares with: never the one bound for this draw (as on Vulkan), and only while
+// shadow maps are on.
+DkNvRenderer::Img* DkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
+    if (!shadow_maps_.load(std::memory_order_relaxed)) return nullptr;
+    const std::uint64_t k = surface_key(zs.zeta_offset, zs.surf_w, zs.surf_h) ^ (static_cast<std::uint64_t>(zs.zeta_format) << 60);
+    auto it = zetas_.find(k);
+    if (it == zetas_.end() || &it->second == bound_z_) return nullptr;
+    return &it->second;
+}
+
+void DkNvRenderer::set_quality(const gfx::NvQuality& q) {
+    quality_ = q;
+    shadow_maps_.store(pgraph::stage::shadow_maps_on(shadow_env_, q.shadow_maps), std::memory_order_relaxed);
 }
 
 // Crude eviction for the first slice: over the budget, everything goes and the frame's textures come back on use.
@@ -716,17 +742,20 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
             if (rt != targets_.end() && rt->second.drawn != 0 && &rt->second != tgt) {
                 tex[i] = &rt->second;
                 samples_target = true;
-                auto wrap_bits = [](gfx::NvWrap w, int shift) {
-                    return w == gfx::NvWrap::Wrap ? 1 << shift : w == gfx::NvWrap::Mirror ? 4 << shift : 0;
-                };
-                const int flags = (ts.rt.opaque ? 1 : 0) | wrap_bits(ts.wrap_u, 1) | wrap_bits(ts.wrap_v, 2);
-                info[4 * i + 3] = 100.0f + static_cast<float>(flags);
-                info[4 * i + 1] = ts.unnormalized ? 1.0f / ts.rt.tex_w : 1.0f;
-                info[4 * i + 2] = ts.unnormalized ? 1.0f / ts.rt.tex_h : 1.0f;
-                info[20 + 2 * i] = static_cast<float>(ts.rt.tex_w) / ts.rt.surf_w;
-                info[21 + 2 * i] = static_cast<float>(ts.rt.tex_h) / ts.rt.surf_h;
+                pgraph::stage::rt_stage(ts, info, i);
                 smp[i] = sampler(ts, false, true);
                 ++work_.targets_reused;
+            }
+        } else if (ts.mode == gfx::NvTexMode::Shadow) {
+            // Shadow map (stage_info.hpp): the zeta image fetched texel by texel, compared in the shader.
+            // Never this draw's own depth target (a feedback loop): the stage then reads lit.
+            Img* im = ts.zs.valid() ? shadow_source(ts.zs) : nullptr;
+            if (im && im != zt) {
+                tex[i] = im;
+                samples_target = true;   // drawn earlier as a depth target: barrier before it is read
+                shadow_pcf_budget_.draw();
+                pgraph::stage::shadow_stage(ts, pgraph::stage::shadow_pcf(ts, quality_, shadow_pcf_budget_), info, i);
+                smp[i] = sampler(ts, false, true);
             }
         } else if (sampled && ts.tex) {
             if (Img* im = texture(ts.tex)) {
@@ -966,6 +995,8 @@ void DkNvRenderer::drop_movies() {
 // descriptors, so no recorded draw can read a descriptor a texture reuses.
 void DkNvRenderer::end_frame() {
     ++frames_;
+    shadow_pcf_budget_.end_frame(-1.0);   // no GPU timestamps yet: the draw count alone decides (budget off by default)
+    work_.shadow_pcf_shed_frames = shadow_pcf_budget_.shed_frames();
     if (movies_.empty()) return;
     for (const auto& kv : movies_)
         if (!pgraph::movie::idle(kv.second.last_use, frames_)) return;
