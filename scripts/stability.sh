@@ -9,6 +9,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 "$here/ensure-inputs.sh" || exit 4
 L="$HOME/ngb-local"
 free=$(df -g / | awk 'NR==2{print $4}')
-if [ "$free" -lt 15 ]; then echo "stability: only ${free} GB free on /, stopping"; exit 3; fi
+if [[ "$free" -lt 15 ]]; then echo "stability: only ${free} GB free on /, stopping"; exit 3; fi
 mkdir -p "$L/stability"
 exec nice -n 19 python3 -I "$here/../tools/stability/stability.py" "$@"

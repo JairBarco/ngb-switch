@@ -1,0 +1,20 @@
+# Advisory only (Lex R02): describes the style the code already follows. Nothing in CI fails on it and existing
+# code is NOT reformatted; run `clang-format --dry-run` on files you touch, or `git clang-format` on your diff.
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++20
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 120
+UseTab: Never
+BreakBeforeBraces: Attach
+AccessModifierOffset: -4
+NamespaceIndentation: None
+PointerAlignment: Left
+DerivePointerAlignment: false
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+SortIncludes: Never
+ReflowComments: false
+SpacesBeforeTrailingComments: 2
