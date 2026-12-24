@@ -4,13 +4,29 @@ Status: plan only, nothing is built yet. Written 2026-12-24 after the RC12 deliv
 Evidence tags used throughout: [console] measured on the founder's console, [Mac model] measured on the Mac harness with the
 console-like settings, [estimate] reasoning or an older ADR number. No game data, addresses or captures in this document.
 
+## Priority update (founder, 2026-12-24): deko3d becomes the target default renderer
+
+- deko3d is now the MANDATORY target renderer; Vulkan (NXVK) becomes the optional fallback.
+- Default flip gated by parity: no shipped build changes its default until deko3d passes go/no-go on the founder's console
+  (full NXVK feature set: combiner, bump, shadow maps, vertex programs, movies, dyn-res/FSR1, MSAA/aniso presets, overlay/menu)
+  and the identity/perf gates. Until then the shipped default stays Vulkan.
+- The RC13 Renderer row ships both choices. After parity: default deko3d, "Renderer: Vulkan (fallback)", and automatic
+  fallback to Vulkan if deko3d fails to start.
+- Every graphics fix (workstream B) is designed for BOTH backends behind the GpuBackend interface; no Vulkan-only feature work.
+- Lane order (3-agent cap): 1) deko3d Phase 0 (shim, DKSH gate, self-test chain, replay/compare), 2) deko3d slices
+  (GPU vertex programs first: the longest item), 3) Graphics (G1/G2 kit, then backend-independent fixes). CPU (A) pauses after
+  its current PR and resumes when a deko3d or graphics lane frees; Lex low-risk fixes run only in gaps.
+- Estimates unchanged (honest): deko3d 10 / 14 / 22 working days, 3 / 4 / 6 console visits, about 17 / 31 / 55 calendar days
+  at one visit every 3-7 days. The parity flip itself needs one extra confirmation visit after the last slice passes.
+- Delivery freeze: no NSP or iCloud folder changes until the founder sends RC12 console logs and says go.
+
 ## Summary
 
 | Workstream | Goal | Primary metric (RC13 target) | Critical path | Founder console time |
 |---|---|---|---|---|
 | CPU | less guest CPU per frame, no behaviour change | guest CPU per presented frame in a fight: about 9.5 ms -> 8.0 ms [Mac model]; fight flips within 34 ms 56% -> 75% | about 20 days serial, 9-10 days with 3 lanes; PGO retrain last | 1-2 A/B runs with the profiler on |
 | Graphics | remove the 40-75 ms GPU spikes in level 2 fights | GPU frames over 33.3 ms per minute in a level 2 fight: 3.75 -> 0.5 or fewer [console baseline] | about 5 agent-days plus 2 founder sessions; Ryu 4-6 days | run 1 (GPU_PASSES + profiler + 5 variants), run 2 (verify), Ryu captures |
-| deko3d | opt-in native renderer with Vulkan parity, then a default decision | go/no-go vs Vulkan on the same console (section C, part g) | 10 / 14 / 22 working days (best/likely/worst), 3 / 4 / 6 console visits, about 17 / 31 / 55 calendar days at one visit every 3-7 days | 3-6 visits of 10 minutes or less each |
+| deko3d | the target default renderer: reach parity with Vulkan, then flip the default (Vulkan stays the fallback) | go/no-go vs Vulkan on the same console (section C, part g) | 10 / 14 / 22 working days (best/likely/worst), 3 / 4 / 6 console visits, about 17 / 31 / 55 calendar days at one visit every 3-7 days | 3-6 visits of 10 minutes or less each |
 
 ## Already decided for RC13 (from the founder, 12-24)
 
