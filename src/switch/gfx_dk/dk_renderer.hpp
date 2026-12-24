@@ -186,7 +186,7 @@ private:
     std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
-    DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{};
+    DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{}, bump_fs_{};
     bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true;
     // Shadow maps (stage_info.hpp): written on the render thread, read by Kelvin's decoding thread.
     std::atomic<bool> shadow_maps_{false};
