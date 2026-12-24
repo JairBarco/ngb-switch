@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 17;
+constexpr int kConfigVersion = 18;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -25,6 +25,10 @@ enum class MsaaMode { Off = 0, X2 = 1, X4 = 2 };  // ADR 0002 section 4 "Anti-al
 // The Xbox XC_LANGUAGE set the game reads at boot (ExQueryNonVolatileSetting index 7; nxdk xboxkrnl.h, xboxdevwiki
 // "EEPROM"). Values after Auto equal the Xbox ids (1 English .. 9 Portuguese). The disc may offer only some of them; the game
 // falls back to its own default for the rest (docs/architecture/SETTINGS.md section 9).
+// v18 (RC13): the GPU backend the game renders with (file key renderer). Vulkan (NXVK) ships as the default; deko3d is the
+// native Switch backend (EXPERIMENTAL until it passes parity on a console). Read once at launch: a change needs a restart. A
+// deko3d that fails to start, or crashes before the first game frame, puts this back to Vulkan (docs/architecture/SETTINGS.md).
+enum class RendererBackend { Vulkan = 0, Deko3d = 1 };
 enum class GameLanguage { Auto = 0, English, Japanese, German, French, Spanish, Italian, Korean, ChineseTrad, Portuguese };
 // v7 (ADR2-Q6, founder 2026-12-16): the opt-in Overclock setting. Off is stock clocks and the default; Mild and Boosted are small
 // steps defined in src/platform/overclock.cpp. Numeric values are the menu choice indices.
@@ -118,6 +122,8 @@ struct General {
     // v5: language the game itself runs in (file key game_language). Auto follows the Switch system language. Needs a
     // restart: the game reads XC_LANGUAGE once at boot. `language` above is only the overlay's own text language.
     GameLanguage game_language = GameLanguage::Auto;
+    // v18: the renderer backend (file key renderer); NGB_GFX_BACKEND in ngb-env.txt overrides it. Needs a restart.
+    RendererBackend renderer = RendererBackend::Vulkan;
     // v9 (rc4): the boot shows a plain black screen. show_boot_details draws the full boot screen (steps, bar, elapsed) from
     // the start; boot_text_after_s is how long to wait for the first game frame before a one-line "Loading game data" shows.
     bool show_boot_details = false;
@@ -211,6 +217,10 @@ std::string to_toml(const Settings& s);
 // <path>.bak and rename <path> -> <path>.bak; rename <path>.tmp -> <path> (on failure the .bak is put back). One
 // .bak is kept. Returns false and fills *err on failure.
 bool save_to_file(const std::string& path, const Settings& s, std::string* err = nullptr);
+// RC13 Renderer row: puts general.renderer back to Vulkan in the file (everything else as it is; the previous file stays as
+// <path>.bak). For a deko3d that failed to start or never reached the first game frame. True when the file now says Vulkan
+// (also when it already did or does not exist); false with `err` when it cannot be read as settings or written.
+bool fall_back_to_vulkan(const std::string& path, std::string* err = nullptr);
 
 namespace detail {
 // File operations behind save_to_file / load_from_file. Tests swap them to simulate the Switch SD (no
@@ -242,6 +252,7 @@ const char* to_string(ShadowQuality);
 const char* to_string(TextureDetail);   // "standard", "reduced", "low"
 const char* to_string(ControllerLayout);
 const char* to_string(ProfileSelect);
+const char* to_string(RendererBackend);  // "vulkan", "deko3d"
 const char* to_string(GameLanguage);  // "auto", "english", ..., "chinese_trad", "portuguese"
 const char* to_string(MsaaMode);  // "off", "2x", "4x"
 const char* to_string(OverclockProfile);  // "off", "mild", "boosted"

@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 17
+config_version = 18
 
 [general]
 # language: "auto" follows the console language
@@ -9,6 +9,9 @@ language = "auto"
 # spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the
 # game uses its own default.
 game_language = "auto"
+# renderer: vulkan (default) or deko3d (native Switch backend, EXPERIMENTAL). Applies after a restart; falls back to
+# vulkan by itself if deko3d fails to start or crashes before the first game frame. NGB_GFX_BACKEND overrides it.
+renderer = "vulkan"
 # profile_select: auto (follow docked/handheld), handheld or docked (force one profile)
 profile_select = "auto"
 # performance_overlay: show fps / frame time on screen

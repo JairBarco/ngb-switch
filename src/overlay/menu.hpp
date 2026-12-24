@@ -36,6 +36,8 @@ struct Capabilities {
     // section 11) are not listed: every option in the menu works. The keys stay in the file and parse. Host tests of the
     // menu's mechanics (which use those rows as examples) and a front end that wires them set this true.
     bool show_unwired_options = false;
+    // RC13 Renderer row: this build has a second renderer to choose (deko3d built in). False hides the row.
+    bool renderer_choice = true;
     bool msaa_live = true;          // sample-count changes apply at the next frame (new pipelines on the first change)
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
@@ -44,6 +46,8 @@ enum class Field : int {
     // global
     Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
     Hud, MasterVolume, RoomReverb, CameraSens, InvertY, FrameHud,
+    // RC13: the GPU backend (settings general.renderer), on the Graphics page; read once at launch
+    Renderer,
     // [general] profile: the sampling profiler's PROF/HOT lines in the diag log (read at launch)
     Profiler,
     // optional overclock (ADR2-Q6): the profile for this session, whether the file remembers it, the remembered profile (hidden)

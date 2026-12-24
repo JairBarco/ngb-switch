@@ -90,6 +90,7 @@
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
 #include "env_file.hpp"
+#include "renderer_guard.hpp"
 #include "env_edit.hpp"
 #include "log_bundle.hpp"
 #include <ctime>
@@ -1116,13 +1117,35 @@ int main(int argc, char** argv) {
     // opens. deko3d is opened first and alone: when it fails it is closed again and the display opens on NXVK as if it
     // had not been asked for (GFX_BACKEND says so). Without the variable nothing here runs or logs.
     std::unique_ptr<pgraph::GpuBackend> native_gpu;
-    {
 #if NGB_HAVE_DEKO3D
-        const bool dk_built = true;
+    const bool dk_built = true;
 #else
-        const bool dk_built = false;
+    const bool dk_built = false;
 #endif
-        const pgraph::GpuBackendChoice choice = pgraph::choose_gpu_backend(std::getenv("NGB_GFX_BACKEND"), dk_built);
+    // RC13 Renderer row: settings.toml (general.renderer) chooses the backend unless NGB_GFX_BACKEND is set (an explicit test
+    // override: no guard, no settings rewrite). deko3d from the settings is guarded: a marker lives from here to the first game
+    // frame; a launch that finds it knows the last deko3d launch ended early and goes back to Vulkan (settings rewritten, a
+    // notice in the menu). A deko3d that cannot open does the same.
+    const char* env_backend = std::getenv("NGB_GFX_BACKEND");
+    const bool backend_forced = env_backend && *env_backend;
+    platform::RendererGuard renderer_guard(root + "/settings.toml.renderer-active");
+    bool renderer_fell_back = false;
+    auto renderer_fall_back = [&](const std::string& why) {
+        renderer_fell_back = true;
+        std::string err;
+        if (!settings::fall_back_to_vulkan(root + "/settings.toml", &err)) milestone("GFX_BACKEND", "settings not rewritten: " + err);
+        milestone("GFX_BACKEND", "requested=deko3d fallback=vulkan reason=\"" + why + "\" source=settings");
+    };
+    {
+        bool settings_deko3d = !backend_forced &&
+            settings::load_from_file(root + "/settings.toml").settings.general.renderer == settings::RendererBackend::Deko3d;
+        if (settings_deko3d && renderer_guard.previous_launch_crashed()) {
+            renderer_fall_back("the last deko3d launch ended before the first game frame");
+            settings_deko3d = false;
+        }
+        const pgraph::GpuBackendChoice choice =
+            pgraph::choose_gpu_backend(backend_forced ? env_backend : settings_deko3d ? "deko3d" : nullptr, dk_built);
+        if (settings_deko3d && choice.kind == pgraph::GpuBackendKind::Deko3d) renderer_guard.arm();
         const char* ff = std::getenv("NGB_GFX_DEKO3D_FAIL");
         std::string line;
         native_gpu = pgraph::open_native_backend(choice, ff && ff[0] == '1', [&](std::string* err) -> std::unique_ptr<pgraph::GpuBackend> {
@@ -1145,6 +1168,10 @@ int main(int argc, char** argv) {
 #endif
         }, &line);
         if (!line.empty()) milestone("GFX_BACKEND", line);
+        if (settings_deko3d && !native_gpu) {   // not built in, or the open failed (open_native_backend already fell back at runtime)
+            renderer_guard.disarm();
+            renderer_fall_back("deko3d did not start");
+        }
     }
     present::Presenter* active =
         display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); }, native_gpu != nullptr);
@@ -1294,6 +1321,8 @@ int main(int argc, char** argv) {
     sc.mode = to_settings(mode);
     sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
+    sc.renderer_fell_back = renderer_fell_back;
+    sc.caps.renderer_choice = dk_built;   // the Renderer row only where deko3d is built in
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
     // The pause gate lives in boot_runtime.cpp; this adapter forwards to it through the C interface.
@@ -2623,7 +2652,7 @@ int main(int argc, char** argv) {
             have_game_frame = game_frame_ever = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
-        if (game_frame_ever) session.game_frame_seen();   // ends a crash loop before the first game frame (Session::boot_safe_mode)
+        if (game_frame_ever) { session.game_frame_seen(); renderer_guard.disarm(); }   // ends a crash loop before the first game frame (Session::boot_safe_mode)
         {   // Overclock read-back (diagnostics only): clocks as the system reports them right after a profile change, then 2 / 10 / 30 s
             // later, to show whether the rates moved at all and whether the system took them back (apm reasserting its own).
             static settings::OverclockProfile oc_seen = settings::OverclockProfile::Off;
@@ -2981,6 +3010,7 @@ int main(int argc, char** argv) {
         if (!ok) milestone("SHUTDOWN_TIMEOUT", std::string(name) + " budget_ms=" + std::to_string(boot::kJoinBudgetMs));
         return ok;
     };
+    renderer_guard.disarm();
     session.mark_clean_exit();                         // the loop ended by a planned path: not a crash, even if a shutdown step hangs
     {   // rc10.1: nothing of ours outlives the process (quit, HOME close, setup restart, a failed present): the CPU boost back to
         // Normal, the official configuration asked again, then every clock off its documented rate written back (OC_RESTORE where=exit).
