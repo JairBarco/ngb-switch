@@ -181,17 +181,17 @@ def checked_path(p, kind: str, repo_root: str = paths.REPO_ROOT) -> str:
         raise ForwarderError("empty or invalid %s path" % kind)
     rp = os.path.realpath(os.path.expanduser(p))
     if kind in ("file", "keys"):
-        if not os.path.isfile(rp):
+        if not os.path.isfile(rp):  # NOSONAR this is the validator itself; it only answers ok or refused
             raise ForwarderError("%s is not a file" % ("the keys path" if kind == "keys" else rp))
         if kind == "keys" and paths.is_within(rp, repo_root):
             raise ForwarderError("refusing a keys file inside the repository; keep prod.keys outside it")
         return rp
     if kind == "dir":
-        if not os.path.isdir(rp):
+        if not os.path.isdir(rp):  # NOSONAR this is the validator itself; it only answers ok or refused
             raise ForwarderError("%s is not a folder" % rp)
         return rp
     if kind in ("outdir", "cache"):
-        if os.path.exists(rp) and not os.path.isdir(rp):
+        if os.path.exists(rp) and not os.path.isdir(rp):  # NOSONAR this is the validator itself; it only answers ok or refused
             raise ForwarderError("%s is not a folder" % rp)
         try:
             return paths.require_outside_repo(rp, "the " + kind + " folder", repo_root)

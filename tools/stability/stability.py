@@ -18,7 +18,7 @@ FUZZ_PRESS = ["a", "b", "x", "y", "up", "down", "left", "right", "lt", "rt",
 
 
 REPO_ROOT = os.path.realpath(os.path.join(HERE, "..", ".."))
-_ALLOWED_ROOTS = tuple(os.path.realpath(r) for r in (HOME, REPO_ROOT, tempfile.gettempdir(), "/tmp"))
+_ALLOWED_ROOTS = tuple(os.path.realpath(r) for r in (HOME, REPO_ROOT, tempfile.gettempdir(), "/tmp"))  # NOSONAR read-only allow-list of roots, nothing is created in them
 
 
 def checked_path(p):
