@@ -57,7 +57,7 @@ M1 (primary): guest CPU ms per presented frame = (lifted+shim+lock+mmio profiler
 - RC13 target: <= 8.0 ms/frame (-15 %) fight; gameplay-long same direction. Stretch 7.5.
 M2 (outcome): % fight flips <= 34 ms in rt window. Baseline 56 % (flip.csv shown_ns deltas, 4440 flips; 880 = 20 % > 50 ms; mean 39.8 ms) [Mac model]. Target >= 75 %. NB UNDER30 m1_pct=89.3 uses a different metric (host presentation) - report both, do not mix.
 M3: pusher thread CPU share: Nv2a::pull+run_pusher_l+MethodRecorder+pgraph_method+PgraphTap = 22.3 % of all active CPU now [Mac model]; target <= 15 %.
-How measured Mac: same command as this run (etrace/samplerun.sh pattern, hb build of branch), awk over flip.csv + prof.txt category sums; A/B pairs interleaved, n>=3 (M1 noise ~+-0.4 ms; one run is not evidence).
+How measured Mac: same command as this run (etrace/samplerun.sh pattern, hb build of branch), awk over flip.csv + prof.txt category sums; A/B pairs interleaved, n>=3 (M1 noise ~+-0.4 ms; one run is not evidence). Kit (C8): `tools/perf/cpu-metrics` + `tools/perf/ab-run`, definitions and the gate in [CPU_METRICS.md](../perf/CPU_METRICS.md); with that kit the baseline reads M1 11.7 ms over the whole rt window (the 9.5 above used another window and share; compare against the kit's number).
 How measured console: Settings>General 'Profiler in logs' (#384) on => PROF/HOT lines (Mac model has 1 kHz, card same sampler); GUEST_CLOCK diag line (#382: guest CPU ms via ThreadTickCount, device_wait ms, idle jumps) / frames => M1 [console]; UNDER30 line + flip log for M2; STALL_EVENT trace (#379) for cause shares. Founder: fight route 5 min, 2 builds (A/B NRO flag pairs), log pulled via ngb-local console-logs.
 
 ## Hotspot table (ranked by expected win, not by raw share)
