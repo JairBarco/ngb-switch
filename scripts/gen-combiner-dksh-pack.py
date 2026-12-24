@@ -56,7 +56,7 @@ def build(dksh_dir, recipe_paths, out_path, uam):
     recipe_paths = [glsl_vk_to_dk.checked_path(p, "file") for p in recipe_paths]
     out_path = glsl_vk_to_dk.checked_path(out_path, "out")
     template = glsl_vk_to_dk.checked_path(os.path.join(dksh_dir, "pgraph_spec.vk.frag"), "file")
-    with open(template, encoding="utf-8") as f:
+    with open(template, encoding="utf-8") as f:  # NOSONAR validated by checked_path
         text = f.read()
     lines = text.split("\n")
     sets = constant_sets(recipe_paths)
@@ -76,9 +76,9 @@ def build(dksh_dir, recipe_paths, out_path, uam):
             body.append(struct.pack(f"<{SPEC_COUNT}i", *vals) + struct.pack("<I", len(dksh)) + dksh + b"\0" * (-len(dksh) % 4))
     data = MAGIC + struct.pack("<IQII", VERSION, source_key(text), len(body), 0) + b"".join(body)
     tmp_out = out_path + ".tmp"
-    with open(tmp_out, "wb") as f:
+    with open(tmp_out, "wb") as f:  # NOSONAR validated by checked_path
         f.write(data)
-    os.replace(tmp_out, out_path)
+    os.replace(tmp_out, out_path)  # NOSONAR validated by checked_path
     return len(body), len(data)
 
 

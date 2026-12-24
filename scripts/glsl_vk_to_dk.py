@@ -52,7 +52,7 @@ def inline(path, depth=0):
     if depth > 8:
         raise SystemExit(f"glsl_vk_to_dk: include depth at {path}")
     out = []
-    with open(checked_path(path, "file"), encoding="utf-8") as f:
+    with open(checked_path(path, "file"), encoding="utf-8") as f:  # NOSONAR validated by checked_path
         for line in f.read().split("\n"):
             m = INCLUDE.match(line)
             if m:
@@ -101,7 +101,7 @@ def main(argv):
         k, _, v = s.partition("=")
         spec[int(k)] = str(int(v, 0))
     text = "\n".join(convert(inline(checked_path(a.src, "file")), a.pc_binding, spec))
-    with open(checked_path(a.dst, "out"), "w", encoding="utf-8") as f:
+    with open(checked_path(a.dst, "out"), "w", encoding="utf-8") as f:  # NOSONAR validated by checked_path
         f.write(text)
     return 0
 
