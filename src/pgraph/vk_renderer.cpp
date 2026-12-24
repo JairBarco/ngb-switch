@@ -92,12 +92,11 @@ constexpr std::uint32_t kMaxSets = 1024;
 constexpr std::size_t kBumpWords = 24;
 constexpr std::uint64_t kBumpKey = 1ull << 47;
 constexpr std::size_t kUberBytes = (gfx::kUberWords + kBumpWords) * 4;
-constexpr std::size_t kFfStateBytes = gfx::kNvFfStateWords * 4, kFfDrawBytes = gfx::kNvFfDrawWords * 4;
+constexpr std::size_t kFfStateBytes = raw::kFfStateBytes, kFfDrawBytes = raw::kDrawBytes;
 // VP blocks (ADR 0028 amendment 4): the program shares binding 7 with the FF state (its descriptor range is
 // kFfStateBytes, so a program slice reserves that much); the VP state is binding 8.
-constexpr std::size_t kVpProgBytes = gfx::kNvVpProgramWords * 4, kVpStateBytes = gfx::kNvVpStateWords * 4;
+constexpr std::size_t kVpProgBytes = raw::kVpProgBytes, kVpStateBytes = raw::kVpStateBytes;
 constexpr std::size_t kVpProgSlice = kVpProgBytes > kFfStateBytes ? kVpProgBytes : kFfStateBytes;
-constexpr std::size_t kVpHeaderBytes = gfx::kNvVpHeaderWords * 4;
 static_assert(kVpStateBytes <= 16384 && kFfStateBytes <= 16384, "UBO ranges within maxUniformBufferRange's minimum");
 // Pipeline key, vertex stage: bit 31 FF variant (bit 30 the uber FF shader), bit 29 the VP shader, 0 pre-transformed.
 constexpr std::uint32_t kVpVertexKey = 1u << 29;
@@ -508,7 +507,7 @@ bool VkNvRenderer::init_common() {
     if (env_off("NGB_PGRAPH_ANISO_TITLE")) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
-    if (const char* e = std::getenv("NGB_PGRAPH_GPU_VP")) gpu_vp_ = e[0] != '0';
+    gpu_vp_ = raw::gpu_vp_from_env(gpu_vp_);
     if (env_off("NGB_PGRAPH_CLEAR_FULL")) clear_full_ = false;   // rc8 A/B: whole-surface clears as quads again
     if (const char* e = std::getenv("NGB_PGRAPH_PRESENT_COPY")) present_swap_ = e[0] == '0';   // rc9 A/B: copy per flip
     if (const char* e = std::getenv("NGB_PGRAPH_INDEX_GEN")) index_gen_ = e[0] != '0';
@@ -919,6 +918,8 @@ bool VkNvRenderer::grow_ring(Buffer& b, VkDeviceSize need, VkDeviceSize cap, VkB
         dsets_used_ = 0;
         last_uoff_ = kNoOffset;
         last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
+    raw_memo_.forget();
+        raw_memo_.forget();
     }
     ++work_.ring_grows;
     return true;
@@ -1399,6 +1400,7 @@ void VkNvRenderer::swap_ctx() {
     if (contexts_ == 3) std::swap(spare_, spare2_);
     last_uoff_ = kNoOffset;   // the combiner state of the other context's ring is not in this one
     last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
+    raw_memo_.forget();
 }
 
 // Staging (MEM-7): a staging ring that grew for a burst of uploads goes back to its start size once its context's
@@ -1438,6 +1440,7 @@ void VkNvRenderer::reset_rings() {
         grow_ring(staging_, staging_want_, kStagingCap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     last_uoff_ = kNoOffset;
     last_ffoff_ = last_vpprog_off_ = last_vpst_off_ = kNoOffset;
+    raw_memo_.forget();
     vtx_.used = idx_.used = ubo_.used = staging_.used = 0;
     // rc6: the context's descriptor sets stay valid across its submits (they name its own rings, which only change in
     // grow_ring, and image views, purged when destroyed), so the cache is kept and the pool is reset only when three
@@ -3496,37 +3499,6 @@ void VkNvRenderer::draw_vp(const NvSurface& s, const NvDrawState& st, const gfx:
     if ((d.idx || d.gen.count) && d.program) draw_internal(s, st, no_verts_, d.idx, nullptr, &d);
 }
 
-namespace {
-// The attribute streams of a GPU fixed-function draw, merged where they overlap (interleaved vertex buffers): each
-// range is copied into the vertex ring once.
-struct FfRange {
-    std::uintptr_t lo = 0, hi = 0;
-};
-int ff_ranges(const std::array<gfx::NvFfAttr, 16>& attr, FfRange* r /* 16 */, int* of /* 16: range per attribute */) {
-    int order[16], n = 0;
-    for (int i = 0; i < 16; ++i)
-        if (attr[static_cast<std::size_t>(i)].count && attr[static_cast<std::size_t>(i)].data) order[n++] = i;
-    std::sort(order, order + n, [&](int a, int b) {
-        return reinterpret_cast<std::uintptr_t>(attr[static_cast<std::size_t>(a)].data) <
-               reinterpret_cast<std::uintptr_t>(attr[static_cast<std::size_t>(b)].data);
-    });
-    int nr = 0;
-    for (int k = 0; k < n; ++k) {
-        const gfx::NvFfAttr& a = attr[static_cast<std::size_t>(order[k])];
-        const std::uintptr_t lo = reinterpret_cast<std::uintptr_t>(a.data), hi = lo + a.bytes;
-        if (nr && lo <= r[nr - 1].hi + 256) {
-            r[nr - 1].hi = std::max(r[nr - 1].hi, hi);
-        } else {
-            r[nr].lo = lo;
-            r[nr].hi = hi;
-            ++nr;
-        }
-        of[order[k]] = nr - 1;
-    }
-    return nr;
-}
-}  // namespace
-
 void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& tris,
                                  const std::vector<std::uint32_t>* idx, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp) {
     PhaseTimer phase(work_.ns_draw);
@@ -3542,19 +3514,16 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     const gfx::NvRingRef* rref = raw && upload_.buf ? (ff ? &ff->ring : &vp->ring) : nullptr;
     const bool in_ring = rref && rref->in_ring;
     const std::uint32_t* ring_idx = in_ring && gen ? rref->ring_idx : nullptr;
-    const bool seq = gen && !ring_idx && !gen->gidx && gen->prim == gfx::vtx::kTriangles;
+    const bool seq = raw::sequential(gen, ring_idx != nullptr);
     if (!ok_ || (raw ? icount == 0 : tris.empty()) || s.w <= 0 || s.h <= 0 || (idx && idx->empty())) return;
     movie_out_w_ = scaled(s.w);   // movie upscaling (movie_fsr): the size this draw's movie frame is upscaled to
     movie_out_h_ = scaled(s.h);
-    FfRange ranges[16];
-    int range_of[16] = {};
-    int nranges = 0;
+    raw::Ranges rr;
     // Pre-transformed draws address the ring in whole vertices (firstVertex); FF draws leave it at any byte.
     VkDeviceSize vbytes = tris.size() * sizeof(NvVertex) + sizeof(NvVertex);
     if (raw) {
-        nranges = ff_ranges(*raw, ranges, range_of);
-        vbytes = 8;   // slack: the shader's unaligned reads touch the word after an attribute
-        for (int i = 0; i < nranges; ++i) vbytes += (ranges[i].hi - ranges[i].lo) + 8;
+        rr = raw::ranges(*raw);
+        vbytes = raw::copy_bytes(rr);
         if (in_ring) vbytes = 0;   // nothing goes into the context's vertex ring
     }
     const VkDeviceSize ibytes = seq || ring_idx ? 0 : icount * sizeof(std::uint32_t);
@@ -3897,32 +3866,22 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         return at;
     };
     if (ff) {
-        if (last_ffoff_ == kNoOffset || std::memcmp(last_ff_.data(), ff->state.data(), kFfStateBytes) != 0) {
+        if (last_ffoff_ == kNoOffset || !raw_memo_.ff_same(*ff)) {
             last_ffoff_ = ubo_slice(ff->state.data(), kFfStateBytes, kFfStateBytes);
-            last_ff_ = ff->state;
+            raw_memo_.ff_written(*ff);
             ++work_.ff_state_writes;
         }
         ff_off[1] = static_cast<std::uint32_t>(last_ffoff_);
     }
     if (vp) {
-        const bool same_prog = last_vpprog_off_ != kNoOffset &&
-                               (vp->program_hash ? vp->program_hash == last_vp_hash_
-                                                 : std::memcmp(last_vp_prog_.data(), vp->program, kVpProgBytes) == 0);
-        if (!same_prog) {
+        if (last_vpprog_off_ == kNoOffset || !raw_memo_.program_same(*vp)) {
             last_vpprog_off_ = ubo_slice(vp->program, kVpProgBytes, kVpProgSlice);
-            std::memcpy(last_vp_prog_.data(), vp->program, kVpProgBytes);
-            last_vp_hash_ = vp->program_hash;
+            raw_memo_.program_written(*vp);
             ++work_.vp_prog_writes;
         }
-        const bool same_state =
-            last_vpst_off_ != kNoOffset &&
-            (vp->const_gen ? vp->const_gen == last_vp_gen_ &&
-                                 std::memcmp(last_vp_state_.data(), vp->state.data(), kVpHeaderBytes) == 0
-                           : std::memcmp(last_vp_state_.data(), vp->state.data(), kVpStateBytes) == 0);
-        if (!same_state) {
+        if (last_vpst_off_ == kNoOffset || !raw_memo_.state_same(*vp)) {
             last_vpst_off_ = ubo_slice(vp->state.data(), kVpStateBytes, kVpStateBytes);
-            last_vp_state_ = vp->state;
-            last_vp_gen_ = vp->const_gen;
+            raw_memo_.state_written(*vp);
             ++work_.vp_state_writes;
         }
         ff_off[1] = static_cast<std::uint32_t>(last_vpprog_off_);
@@ -3930,30 +3889,24 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
     }
     VkDeviceSize ring_bytes = 0;   // bytes the draw reads from the upload ring (counted as vertex bytes)
     if (raw) {
-        VkDeviceSize rbase[16];
+        std::uint64_t rbase[16];
         const std::uintptr_t ubase = reinterpret_cast<std::uintptr_t>(upload_.map);
-        for (int i = 0; i < nranges; ++i) {
-            const VkDeviceSize len = ranges[i].hi - ranges[i].lo;
+        for (int i = 0; i < rr.n; ++i) {
+            const raw::Range& r = rr.r[static_cast<std::size_t>(i)];
             if (in_ring) {   // in place, where the producer put it
-                rbase[i] = ranges[i].lo - ubase;
-                ring_bytes += len;
+                rbase[i] = r.lo - ubase;
+                ring_bytes += r.len();
                 continue;
             }
-            const VkDeviceSize at = (vtx_.used + 3) / 4 * 4 + (ranges[i].lo & 3);
-            std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + at, reinterpret_cast<const void*>(ranges[i].lo), len);
+            const VkDeviceSize at = raw::place(vtx_.used, r);
+            std::memcpy(static_cast<std::uint8_t*>(vtx_.map) + at, reinterpret_cast<const void*>(r.lo), r.len());
             rbase[i] = at;
-            vtx_.used = at + len;
+            vtx_.used = at + r.len();
         }
-        if (!in_ring) vtx_.used += 8;
+        if (!in_ring) vtx_.used += raw::kSlack;
         if (ring_idx) ring_bytes += icount * sizeof(std::uint32_t);
-        std::uint32_t layout[gfx::kNvFfDrawWords] = {};
-        for (int i = 0; i < 16; ++i) {
-            const gfx::NvFfAttr& a = (*raw)[static_cast<std::size_t>(i)];
-            if (!a.count || !a.data) continue;
-            const int ri = range_of[i];
-            layout[2 * i] = static_cast<std::uint32_t>(rbase[ri] + (reinterpret_cast<std::uintptr_t>(a.data) - ranges[ri].lo));
-            layout[2 * i + 1] = (a.stride & 0xFFFFu) | std::uint32_t(a.type) << 16 | std::uint32_t(a.count) << 24;
-        }
+        std::uint32_t layout[gfx::kNvFfDrawWords];
+        raw::layout(*raw, rr, rbase, layout);
         const VkDeviceSize doff = (ubo_.used + ubo_align_ - 1) / ubo_align_ * ubo_align_;
         std::memcpy(static_cast<std::uint8_t*>(ubo_.map) + doff, layout, kFfDrawBytes);
         ubo_.used = doff + kFfDrawBytes;
