@@ -549,6 +549,42 @@ TEST(renderer_row_is_an_experimental_restart_setting) {
     CHECK(find_item(hidden, Field::Renderer) == nullptr);
 }
 
+// RC13: "Save and restart now" appears under the Renderer row only while the choice differs from what this launch opened and
+// the front end can restart; it saves first and only then asks the front end to end the run.
+TEST(restart_row_saves_then_restarts_only_when_the_renderer_changed) {
+    Menu m = make();
+    Recorder rec;
+    rec.attach(m);
+    int restarts = 0;
+    bool chain = true;
+    m.hooks.restart_request = [&] { ++restarts; return chain; };
+    std::vector<ItemView> gi = m.items(Page::Graphics);
+    CHECK(find_item(gi, Field::ActRestart) == nullptr);   // same renderer as the launch: no row
+    m.set_value(Field::Renderer, 1);
+    gi = m.items(Page::Graphics);
+    CHECK(find_item(gi, Field::ActRestart) != nullptr && !find_item(gi, Field::ActRestart)->help.empty());
+    CHECK(focus_field(m, Field::ActRestart));
+    m.handle(Nav::Accept);
+    CHECK(rec.saves == 1 && rec.last_saved.general.renderer == ngb::settings::RendererBackend::Deko3d && restarts == 1);
+    CHECK(m.status() == "Restarting...");
+    // a failed save never restarts
+    Menu f = make();
+    Recorder bad;
+    bad.save_ok = false;
+    bad.attach(f);
+    f.hooks.restart_request = [&] { ++restarts; return false; };
+    f.set_value(Field::Renderer, 1);
+    CHECK(focus_field(f, Field::ActRestart));
+    f.handle(Nav::Accept);
+    CHECK(restarts == 1 && f.status().find("Save failed") == 0);
+    // no front-end support: no row
+    Menu n = make();
+    n.set_value(Field::Renderer, 1);
+    gi = n.items(Page::Graphics);
+    CHECK(find_item(gi, Field::ActRestart) == nullptr);
+    chain = false;
+}
+
 TEST(game_language_row_is_a_restart_setting_with_help) {
     Menu m = make();
     m.set_page(Page::General);

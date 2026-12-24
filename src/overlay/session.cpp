@@ -157,6 +157,11 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         return ok;
     };
     if (allow_exit_) ctl_->menu.hooks.exit_request = [this] { quit_.request_menu_exit(); };
+    if (allow_exit_ && cfg.restart) ctl_->menu.hooks.restart_request = [this, restart = cfg.restart] {
+        const bool chained = restart();
+        quit_.request_menu_exit();
+        return chained;
+    };
     ctl_->menu.hooks.save = [this](const Settings& s, std::string* err) {
         const bool ok = ngb::settings::save_to_file(path_, s, err);
         if (ok && on_saved) on_saved(path_);
