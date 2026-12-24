@@ -14,6 +14,10 @@ M2  % of flip intervals (shown_ns deltas) <= --ok-ms (default 34.0), plus the me
 M3  pusher share: top-of-stack samples of the pusher symbols (--pusher-re) over all active samples (idle waits
     removed, --idle-re) in the `sample` file's "Sort by top of stack" section. n/a without a sample file.
 
+Report: when RUN_DIR has the harness `report` (stdout) or --report names it, its device-wait counters are added for
+the whole run (not the window): dev_wait_ms (guest time held behind a busy pusher, #403), dev_waits,
+hold_releases, lock_wait_ms (pusher device lock) and flip_wait_ms (guest waits on the renderer's flip).
+
 Window: the flip log covers the real-time part of the run; the profiler covers all of it. The two are aligned at the
 end (the last flip is taken as the profiler's end), so the default window is the flip log's span; --from-s / --to-s
 (seconds from the profiler start) narrow it. A scene that straddles the start counts by its overlapping fraction.
@@ -36,6 +40,10 @@ DEFAULT_PUSHER_RE = (r"Nv2a::pull\(|Nv2a::run_pusher|MethodRecorder::method|Nv2a
 DEFAULT_IDLE_RE = r"__semwait_signal|__psynch_cvwait|__psynch_mutexwait|__workq_kernreturn|__ulock_wait|swtch_pri|mach_msg2_trap"
 PROF_RE = re.compile(r"^PROF s=(\S+) t=(\d+) ms=(\d+) samples=(\d+)")
 SAMPLE_ROW_RE = re.compile(r"^\s+(.+?)\s+(\d+)\s*$")
+# report counters: output name -> (line prefix, field name)
+REPORT_FIELDS = {"dev_wait_ms": ("nv2a:", "device_wait_ms"), "dev_waits": ("nv2a:", "device_waits"),
+                 "hold_releases": ("nv2a:", "device_hold_releases"), "lock_wait_ms": ("pusher:", "lock_wait_ms"),
+                 "flip_wait_ms": ("pgraph: waits", "flip_wait_ms")}
 
 
 class InputError(Exception):
@@ -121,6 +129,24 @@ def read_sample(path, pusher_re, idle_re):
     return pusher, total - idle, total
 
 
+def read_report(path):
+    """The REPORT_FIELDS counters of a harness report; missing ones are left out."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError as e:
+        raise InputError(f"{path}: {e}") from e
+    for key, (prefix, field) in REPORT_FIELDS.items():
+        for line in lines:
+            if line.startswith(prefix):
+                m = re.search(r"(?:^|\s)" + field + r"=([0-9.]+)", line)
+                if m:
+                    out[key] = float(m.group(1))
+                    break
+    return out
+
+
 def guest_ms(scenes, zones, w0, w1):
     """Guest-CPU ms and window ms covered by scenes inside [w0, w1) (ms from the profiler start)."""
     cpu = span = 0.0
@@ -135,7 +161,7 @@ def guest_ms(scenes, zones, w0, w1):
 
 
 def metrics(prof, flips, sample=None, from_s=None, to_s=None, zones=DEFAULT_ZONES, ok_ms=34.0,
-            pusher_re=DEFAULT_PUSHER_RE, idle_re=DEFAULT_IDLE_RE):
+            pusher_re=DEFAULT_PUSHER_RE, idle_re=DEFAULT_IDLE_RE, report=None):
     scenes, total = read_prof(prof)
     ts = read_flips(flips)
     end_ns = ts[-1]
@@ -164,6 +190,9 @@ def metrics(prof, flips, sample=None, from_s=None, to_s=None, zones=DEFAULT_ZONE
         p, active, _ = read_sample(sample, pusher_re, idle_re)
         out["m3_pct"] = round(100.0 * p / active, 2) if active else None
         out["sample_active"] = active
+    out["dev_wait_ms"] = None
+    if report:
+        out.update(read_report(report))
     return out
 
 
@@ -174,7 +203,10 @@ def run_paths(args):
     sample = args.sample
     if sample is None and d and os.path.exists(os.path.join(d, "sample.txt")):
         sample = os.path.join(d, "sample.txt")
-    return prof, flips, sample
+    report = getattr(args, "report", None)
+    if report is None and d and os.path.exists(os.path.join(d, "report")):
+        report = os.path.join(d, "report")
+    return prof, flips, sample, report
 
 
 def fmt(v, nd=2):
@@ -190,7 +222,7 @@ def summarize(rows):
 
 
 # Lower is better for M1 and M3, higher for M2.
-KEYS = (("m1_ms", -1), ("m2_pct", 1), ("m3_pct", -1), ("mean_flip_ms", -1))
+KEYS = (("m1_ms", -1), ("m2_pct", 1), ("m3_pct", -1), ("mean_flip_ms", -1), ("dev_wait_ms", -1))
 
 
 def ab_table(a_runs, b_runs):
@@ -223,10 +255,10 @@ def common(p):
     p.add_argument("--json", help="also write the result as JSON")
 
 
-def one(d, args, prof=None, flips=None, sample=None):
-    ns = argparse.Namespace(dir=d, prof=prof, flips=flips, sample=sample)
-    pr, fl, sa = run_paths(ns)
-    return metrics(pr, fl, sa, args.from_s, args.to_s, args.zones, args.ok_ms, args.pusher_re, args.idle_re)
+def one(d, args, prof=None, flips=None, sample=None, report=None):
+    ns = argparse.Namespace(dir=d, prof=prof, flips=flips, sample=sample, report=report)
+    pr, fl, sa, rp = run_paths(ns)
+    return metrics(pr, fl, sa, args.from_s, args.to_s, args.zones, args.ok_ms, args.pusher_re, args.idle_re, rp)
 
 
 def main(argv=None):
@@ -237,6 +269,7 @@ def main(argv=None):
     r.add_argument("--prof")
     r.add_argument("--flips")
     r.add_argument("--sample")
+    r.add_argument("--report", help="harness report (stdout) for the device-wait counters")
     common(r)
     b = sub.add_parser("ab", help="A/B summary over run directories")
     b.add_argument("--a", nargs="+", required=True)
@@ -245,11 +278,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         if args.cmd == "run":
-            m = one(args.dir, args, args.prof, args.flips, args.sample)
+            m = one(args.dir, args, args.prof, args.flips, args.sample, args.report)
             print(f"cpu-metrics: m1_ms={fmt(m['m1_ms'], 3)} m2_pct={fmt(m['m2_pct'])} m3_pct={fmt(m['m3_pct'])} "
                   f"guest_pct={fmt(m['guest_pct'])} mean_flip_ms={fmt(m['mean_flip_ms'])} "
                   f"over50_pct={fmt(m['over50_pct'])} flips={m['flips']} window_s={m['window_s']} "
-                  f"prof_window_s={m['prof_window_s']}")
+                  f"prof_window_s={m['prof_window_s']}" +
+                  "".join(f" {k}={m[k]:.0f}" for k in REPORT_FIELDS if m.get(k) is not None))
             result = m
         else:
             a_runs = [one(d, args) for d in args.a]

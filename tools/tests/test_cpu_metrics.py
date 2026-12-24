@@ -113,6 +113,20 @@ class CpuMetrics(unittest.TestCase):
         r = run(["run", d, "--zones", "lifted"])
         self.assertEqual(fields(r.stdout)["m1_ms"], "12.000")   # (4000 + 2000) / 500
 
+    def test_report_counters(self):
+        d = os.path.join(self.tmp, "r")
+        write_run(d, [40.0] * 500, sample=False)
+        with open(os.path.join(d, "report"), "w") as f:
+            f.write("stage=stopped\n"
+                    "nv2a: words=10 device_waits=23 device_wait_timeouts=0 device_hold_releases=4 device_wait_ms=1044 x=1\n"
+                    "pusher: mode=sync lock_wait_ms=76.5 lock_max_us=3.0\n"
+                    "pgraph: waits flip_waits=9 flip_wait_ms=653.4 full_waits=0\n")
+        f = fields(run(["run", d]).stdout)
+        self.assertEqual((f["dev_wait_ms"], f["dev_waits"], f["hold_releases"]), ("1044", "23", "4"))
+        self.assertEqual((f["lock_wait_ms"], f["flip_wait_ms"]), ("76", "653"))
+        r = run(["ab", "--a", d, d, d, "--b", d, d, d])
+        self.assertIn("ab dev_wait_ms A=1044.000", r.stdout)
+
     def test_bad_inputs_exit_2(self):
         d = os.path.join(self.tmp, "r")
         os.makedirs(d)

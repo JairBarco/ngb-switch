@@ -23,6 +23,9 @@ Status: RC13 CPU lane, item C8 ([RC13 plan](../research/RC13_PLAN.md), section A
   `MethodRecorder::method`, `Nv2a::pgraph_method`, `PgraphTap::method`, `Kelvin::method_span`. Idle waits removed
   from the total (`--idle-re`): `__semwait_signal`, `__psynch_cvwait`, `__psynch_mutexwait`, `__workq_kernreturn`,
   `__ulock_wait`, `swtch_pri`, `mach_msg2_trap`. `n/a` without a sample file.
+- **Device waits.** With the harness `report` (the run's stdout) next to the files, the run line adds the whole-run
+  counters `dev_wait_ms` (guest time held behind a busy pusher, the RC12 hold cap), `dev_waits`, `hold_releases`,
+  `lock_wait_ms` and `flip_wait_ms`; `ab` compares `dev_wait_ms` too (item C2).
 - **Window.** The flip log covers the real-time part of the run (`--realtime-from-ms`), the profiler the whole run. They
   are aligned at the end (last flip = profiler end), so the default window is the flip log's span; `--from-s` /
   `--to-s` (seconds from the profiler start) narrow it, e.g. to a `sample` window.
