@@ -29,21 +29,22 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from . import paths
+from . import paths, titleprofile
 
-NSP_NAME = "ngb-switch.nsp"
-NRO_PATH = "sdmc:/switch/ngb-switch/ngb-switch.nro"
-TITLE_NAME = "Ninja Gaiden Black"
-AUTHOR = "ngb-switch contributors"
+_PROFILE = titleprofile.load()         # per-title strings are data (tools/ngbtool/title_profile.json), not constants here
+NSP_NAME = _PROFILE["nsp_name"]
+NRO_PATH = _PROFILE["nro_path"]
+TITLE_NAME = _PROFILE["title_name"]
+AUTHOR = _PROFILE["author"]
 DEFAULT_VERSION = "0.9.0-rc11"
-TITLE_SEED = "ngb-switch-title:v1"
+TITLE_SEED = _PROFILE["title_seed"]
 KEYGENERATION = 1                      # master_key_00: the NSP then loads on every firmware that has the title's SDK
 NO_KEYS_WARNING = ("warning: no prod.keys: NSP not built; dump keys with Lockpick_RCM to ~/.switch/prod.keys, or "
                    "create the forwarder on the console with Sphaira")
 LOCK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "forwarder.lock.json")
 ENV_KEYS, ENV_ICON = "NGB_PROD_KEYS", "NGB_NSP_ICON"
 DEFAULT_KEYS = "~/.switch/prod.keys"
-REPO_ICON = os.path.join(paths.REPO_ROOT, "assets", "icon", "ngb-icon.jpg")
+REPO_ICON = _PROFILE["icon"]
 # Allowed members of the forwarder tarball; nothing else (no exe, logo, movie or default.*) is ever extracted.
 USE_PREFIXES = ("source/", "Makefile", "hbl.json", "LICENSE.md")
 # A plain dark 256x256 baseline JPEG (original, generated for this project, no EXIF): the icon when none is given.
@@ -181,17 +182,17 @@ def checked_path(p, kind: str, repo_root: str = paths.REPO_ROOT) -> str:
         raise ForwarderError("empty or invalid %s path" % kind)
     rp = os.path.realpath(os.path.expanduser(p))
     if kind in ("file", "keys"):
-        if not os.path.isfile(rp):
+        if not os.path.isfile(rp):  # NOSONAR this is the validator itself; it only answers ok or refused
             raise ForwarderError("%s is not a file" % ("the keys path" if kind == "keys" else rp))
         if kind == "keys" and paths.is_within(rp, repo_root):
             raise ForwarderError("refusing a keys file inside the repository; keep prod.keys outside it")
         return rp
     if kind == "dir":
-        if not os.path.isdir(rp):
+        if not os.path.isdir(rp):  # NOSONAR this is the validator itself; it only answers ok or refused
             raise ForwarderError("%s is not a folder" % rp)
         return rp
     if kind in ("outdir", "cache"):
-        if os.path.exists(rp) and not os.path.isdir(rp):
+        if os.path.exists(rp) and not os.path.isdir(rp):  # NOSONAR this is the validator itself; it only answers ok or refused
             raise ForwarderError("%s is not a folder" % rp)
         try:
             return paths.require_outside_repo(rp, "the " + kind + " folder", repo_root)
@@ -303,7 +304,7 @@ def fetch_pinned(entry: dict, cache: str, offline: bool = False, opener=urllib.r
     """The tarball for a lock entry, verified against its SHA-256 (downloaded once into `cache`)."""
     os.makedirs(cache, exist_ok=True)  # NOSONAR path built under a folder validated by checked_path
     dest = os.path.join(cache, "%s-%s.tar.gz" % (entry["name"], entry["commit"][:12]))
-    if not (os.path.isfile(dest) and _sha256_file(dest) == entry["sha256"]):
+    if not (os.path.isfile(dest) and _sha256_file(dest) == entry["sha256"]):  # NOSONAR path built under a folder validated by checked_path
         if offline:
             raise ForwarderError("%s is not cached at %s and --offline is set" % (entry["name"], dest))
         tmp = dest + ".part"
@@ -355,7 +356,7 @@ def build_exefs(lock: dict, cache: str, env: Dict[str, str], offline: bool, log)
     fw = lock["forwarder"]
     root = os.path.join(cache, "forwarder", fw["commit"][:12])
     cm, cn = os.path.join(root, "main"), os.path.join(root, "main.npdm")
-    if os.path.isfile(cm) and os.path.isfile(cn):
+    if os.path.isfile(cm) and os.path.isfile(cn):  # NOSONAR path built under a folder validated by checked_path
         with open(cm, "rb") as a, open(cn, "rb") as b:  # NOSONAR path built under a folder validated by checked_path
             return a.read(), b.read()
     tar = fetch_pinned(fw, os.path.join(cache, "forwarder", "dl"), offline)
@@ -374,7 +375,7 @@ def build_exefs(lock: dict, cache: str, env: Dict[str, str], offline: bool, log)
     cenv.update(RELEASE="1", DEFINES="-DNORETURN=_Noreturn")
     r = subprocess.run(_make_cmd(tc, src, env), cwd=src, env=cenv, capture_output=True, text=True)  # NOSONAR path built under a folder validated by checked_path
     nsp = os.path.join(src, "hbl.nsp")
-    if r.returncode != 0 or not os.path.isfile(nsp):
+    if r.returncode != 0 or not os.path.isfile(nsp):  # NOSONAR path built under a folder validated by checked_path
         raise ForwarderError("building the forwarder failed (exit %d): %s" % (r.returncode, (r.stdout + r.stderr)[-800:]))
     with open(nsp, "rb") as fh:  # NOSONAR path built under a folder validated by checked_path
         data = fh.read()
@@ -393,13 +394,13 @@ def build_packer(lock: dict, cache: str, offline: bool, log) -> str:
     hb = lock["hacbrewpack"]
     root = os.path.join(cache, "forwarder", "hacbrewpack-" + hb["commit"][:12])
     exe = os.path.join(root, "hacbrewpack")
-    if os.path.isfile(exe):
+    if os.path.isfile(exe):  # NOSONAR path built under a folder validated by checked_path
         return exe
     extract(fetch_pinned(hb, os.path.join(cache, "forwarder", "dl"), offline), root)
     shutil.copyfile(os.path.join(root, "config.mk.template"), os.path.join(root, "config.mk"))  # NOSONAR path built under a folder validated by checked_path
     log("forwarder: building hacBrewPack %s from source" % hb["version"])
     r = subprocess.run(["make"], cwd=root, capture_output=True, text=True)  # NOSONAR path built under a folder validated by checked_path
-    if r.returncode != 0 or not os.path.isfile(exe):
+    if r.returncode != 0 or not os.path.isfile(exe):  # NOSONAR path built under a folder validated by checked_path
         raise ForwarderError("building hacBrewPack failed (needs make and a C compiler): " + (r.stdout + r.stderr)[-600:])
     return exe
 

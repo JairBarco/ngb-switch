@@ -4,13 +4,63 @@ Status: plan only, nothing is built yet. Written 2026-12-24 after the RC12 deliv
 Evidence tags used throughout: [console] measured on the founder's console, [Mac model] measured on the Mac harness with the
 console-like settings, [estimate] reasoning or an older ADR number. No game data, addresses or captures in this document.
 
+## Priority update (founder, 2026-12-24): deko3d becomes the target default renderer
+
+- deko3d is now the MANDATORY target renderer; Vulkan (NXVK) becomes the optional fallback.
+- Default flip gated by parity: no shipped build changes its default until deko3d passes go/no-go on the founder's console
+  (full NXVK feature set: combiner, bump, shadow maps, vertex programs, movies, dyn-res/FSR1, MSAA/aniso presets, overlay/menu)
+  and the identity/perf gates. Until then the shipped default stays Vulkan.
+- The RC13 Renderer row ships both choices. After parity: default deko3d, "Renderer: Vulkan (fallback)", and automatic
+  fallback to Vulkan if deko3d fails to start.
+- Every graphics fix (workstream B) is designed for BOTH backends behind the GpuBackend interface; no Vulkan-only feature work.
+- Lane order (3-agent cap): 1) deko3d Phase 0 (shim, DKSH gate, self-test chain, replay/compare), 2) deko3d slices
+  (GPU vertex programs first: the longest item), 3) Graphics (G1/G2 kit, then backend-independent fixes). CPU (A) pauses after
+  its current PR and resumes when a deko3d or graphics lane frees; Lex low-risk fixes run only in gaps.
+- Estimates unchanged (honest): deko3d 10 / 14 / 22 working days, 3 / 4 / 6 console visits, about 17 / 31 / 55 calendar days
+  at one visit every 3-7 days. The parity flip itself needs one extra confirmation visit after the last slice passes.
+- Delivery freeze: no NSP or iCloud folder changes until the founder sends RC12 console logs and says go.
+
+## Scope and sequencing update (founder, 2026-12-24, "hurry")
+
+RC13 scope: deko3d as default (parity-gated) + Lex layering (lex-core / lex-platform-switch / lex-xbox-hw / game-ngb, ADR 0048)
++ Cheats tab + Renderer row with auto-fallback + help-text fix + graphics + CPU wins.
+
+Lanes (3-agent cap, continuous, one owner per module, never two lanes in one module):
+| Lane | Model | Owns | Work, in order | Effort |
+|---|---|---|---|---|
+| D-infra | Opus | dk shim, harness wiring, CI gates, self-test chain, replay/compare tools | P2 DKSH gate, P1 dk-on-Vulkan shim + frame diff, P4 self-test M0-M5, P5 replay, P6 compare | 10-13 d |
+| D-render | Opus | src/switch/gfx_dk (DkNvRenderer), shader translation | GPU vertex programs/FF transform, BC textures, movies, shadows, bump, scale/MSAA/FSR, zero-copy present, frames in flight | 12-17 d serial path |
+| Lex/UI | Sonnet | src/present + src/platform + src/overlay + settings + tools packaging | FIRST the renderer-adjacent boundaries (presenter, compositor, host_frames, memory budget behind GpuBackend: ~3.25 d, in step with D-render), then ADR 0048 steps in identity-gated small PRs, then Renderer row + auto-fallback, help-text fix, Cheats tab | ~8-12 d + ~7-9 d UI |
+| Graphics | Sonnet | pgraph policy (backend-independent) | G1/G2 now; fixes after the founder's console run, for both backends | ~5 d, mostly after console run 1 |
+| CPU | Opus | devices/pusher, kshim/sched hot paths | paused after its current PR; resumes in a gap | ~9-10 d with lanes |
+Graphics and CPU share the third slot with Lex/UI when it is free; hot-path modules (pusher, sched, pgraph translator, apu) take one lane at a time.
+
+Batched console visits (founder, 10 minutes or less of hands-on each, plus optional longer runs):
+- V1 (about working day 8): ngb-dkprobe log; self-test chain M0-M3 on deko3d (boot, menu, intro movie, level 1); auto-fallback proof
+  (NGB_GFX_DEKO3D_FAIL=1); 2 photos; Export logs. Also the graphics run 1 kit (5 fight variants, about 1 h) if not done on RC12.
+- V2 (about day 12-14): deko3d S4 (shadows, bump, effects) self-test + photos; graphics fix verification fight; CPU A/B pair.
+- V3 (about day 16-20): deko3d S5 perf + the full parity go/no-go checklist (every NXVK effect, overlay/menu, dyn-res/FSR, MSAA/aniso presets).
+- V4 (after V3 passes): one confirmation run of the flipped default build.
+
+Critical path: deko3d (D-infra -> V1 -> D-render slices -> V2 -> V3 -> V4). Lex/UI and graphics finish inside it.
+If deko3d misses parity when everything else is ready, the supervisor decides: slip, or ship RC13 with deko3d opt-in.
+
+## Testing policy (founder, 2026-12-24)
+
+- The founder tests on the console first; no more 6-hour gates.
+- Per PR: unit tests/ctest, TSan on the touched modules, and only the short identity routes the change can affect
+  (card, fight 840, movie 3582; sync pusher, frames + WAV).
+- Per batch, before a build goes to the founder: ~/ngb-local/rc13-fast-gate.sh, target 60-75 min. It does the candidate build
+  (base runs cached per base commit), 4 short identity routes, TSan subset, SPIR-V pin, short stall run, 10-min soak, table.
+- Full gate (FULL=1: all routes, 60-min soak, full TSan): once, for a final release candidate, and only if the founder asks.
+
 ## Summary
 
 | Workstream | Goal | Primary metric (RC13 target) | Critical path | Founder console time |
 |---|---|---|---|---|
 | CPU | less guest CPU per frame, no behaviour change | guest CPU per presented frame in a fight: about 9.5 ms -> 8.0 ms [Mac model]; fight flips within 34 ms 56% -> 75% | about 20 days serial, 9-10 days with 3 lanes; PGO retrain last | 1-2 A/B runs with the profiler on |
 | Graphics | remove the 40-75 ms GPU spikes in level 2 fights | GPU frames over 33.3 ms per minute in a level 2 fight: 3.75 -> 0.5 or fewer [console baseline] | about 5 agent-days plus 2 founder sessions; Ryu 4-6 days | run 1 (GPU_PASSES + profiler + 5 variants), run 2 (verify), Ryu captures |
-| deko3d | opt-in native renderer with Vulkan parity, then a default decision | go/no-go vs Vulkan on the same console (section C, part g) | 10 / 14 / 22 working days (best/likely/worst), 3 / 4 / 6 console visits, about 17 / 31 / 55 calendar days at one visit every 3-7 days | 3-6 visits of 10 minutes or less each |
+| deko3d | the target default renderer: reach parity with Vulkan, then flip the default (Vulkan stays the fallback) | go/no-go vs Vulkan on the same console (section C, part g) | 10 / 14 / 22 working days (best/likely/worst), 3 / 4 / 6 console visits, about 17 / 31 / 55 calendar days at one visit every 3-7 days | 3-6 visits of 10 minutes or less each |
 
 ## Already decided for RC13 (from the founder, 12-24)
 

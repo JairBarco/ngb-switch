@@ -271,7 +271,7 @@ def _extract(reader: _HashingReader, src: Source, dest: str) -> int:
                         not _inside(dest_real, os.path.join(os.path.dirname(target), link)):
                     raise FetchError("symlink %r -> %r points outside the toolkit tree" % (m.name, link))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                os.symlink(link, target)
+                os.symlink(link, target)  # NOSONAR link and target checked by _inside above
             else:
                 raise FetchError("archive member %r has an unsupported type (hard link or device)" % m.name)
         if count == 0:

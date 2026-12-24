@@ -10,7 +10,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 export NGB_LOCAL="$T/ngb-local"
 mkdir -p "$NGB_LOCAL"
 rc=0; out=$("$script" 2>&1) || rc=$?
-[ "$rc" -ne 0 ] || fail "empty tree must exit non-zero"
+[[ "$rc" -ne 0 ]] || fail "empty tree must exit non-zero"
 case "$out" in *"tools/ngb build --input"*"--until promote-registers"*) ;; *) fail "no restore command in: $out";; esac
 case "$out" in *MISSING*) ;; *) fail "no MISSING line";; esac
 

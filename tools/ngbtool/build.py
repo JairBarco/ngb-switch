@@ -26,7 +26,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import (__version__, annotations, devirt, doctor, fetch, hooksplit, icon as icon_mod, splash as splash_mod, inputs, known_hashes, mmioclassify, mmiosites,
                package, paths, pgo as pgo_mod, regpromote, backedge, rangebase, fphoist, csreload, smoke as smoke_mod, switchbuild,
-               toolkit, version as version_mod, xbe, xiso)
+               titleprofile, toolkit, version as version_mod, xbe, xiso)
 
 STATE_FILE = "state.json"
 LOCK_FILE = ".ngb-build.lock"
@@ -66,7 +66,7 @@ class Options:
     from_stage: Optional[str] = None
     until: Optional[str] = None
     only: Optional[str] = None
-    hashes: str = os.path.join(paths.REPO_ROOT, "docs", "known-hashes.md")
+    hashes: str = titleprofile.load()["known_hashes"]
     lock: str = fetch.DEFAULT_LOCK
     source: Optional[str] = None
     cache: Optional[str] = None
