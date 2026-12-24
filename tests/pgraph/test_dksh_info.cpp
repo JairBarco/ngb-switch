@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DKSH header reading and the queue scratch size (src/switch/gfx_dk/dksh_info.hpp), on synthetic headers.
+#include "../../src/switch/gfx_dk/dk_timestamp.hpp"
 #include "../../src/switch/gfx_dk/dksh_info.hpp"
 
 #include <cstdint>
@@ -71,6 +72,13 @@ int main() {
     check(queue_scratch(22 * 1024 + 512) == 22 * 1024 + 512, "an aligned need is kept");
     check(queue_scratch(905 * 1024 + 7) % kScratchAlign == 0 && queue_scratch(905 * 1024 + 7) >= 905 * 1024 + 7, "large need");
     check(queue_scratch(0xFFFFFFFFu) % kScratchAlign == 0, "no overflow at the top");
+    {
+        namespace ts = ngb::sw::dkts;
+        const std::uint64_t r[2] = {7, 384000000};
+        check(ts::stamp(r) == 384000000, "timestamp word of a report");
+        check(ts::elapsed_ms(0, 384000) > 0.62 && ts::elapsed_ms(0, 384000) < 0.63, "ticks to ms (625/384 ns)");
+        check(ts::elapsed_ms(5, 5) == 0.0 && ts::elapsed_ms(9, 3) == 0.0, "not written: 0");
+    }
     if (failures) return 1;
     std::printf("dksh_info: OK\n");
     return 0;
