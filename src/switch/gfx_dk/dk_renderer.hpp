@@ -53,6 +53,9 @@ public:
     std::size_t combiner_programs() const { return spec_.size(); }
     // The queue's scratch (local memory) per warp, bytes: the most a built-in program needs (dksh_info.hpp). 0: closed.
     std::uint32_t scratch_per_warp() const { return scratch_per_warp_; }
+    // Device memory deko3d allocated for the queue when it was made (measured by the allocator below), and in all now.
+    std::uint64_t queue_bytes() const { return queue_bytes_; }
+    std::uint64_t device_bytes() const { return device_bytes_; }
 
     // gfx::NvRenderer
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
@@ -125,6 +128,8 @@ private:
 
     bool fail(const char* step);
     static void debug_cb(void* user, const char* context, DkResult result, const char* message);
+    static DkResult alloc_cb(void* user, std::size_t alignment, std::size_t size, void** out);
+    static void free_cb(void* user, void* mem);
     bool load_shader(const unsigned char* dksh, std::size_t size, DkShader* out);
     bool alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>* pool, Img* out);
     bool make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out);
@@ -147,6 +152,8 @@ private:
     DkCmdBuf cmd_ = nullptr;
     DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
     std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
+    std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
+    std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
     DkShader vs_{}, fs_{};
     std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
     std::string spec_key_;

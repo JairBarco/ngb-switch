@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -95,6 +96,30 @@ void DkNvRenderer::debug_cb(void* user, const char* context, DkResult result, co
     self->ok_ = false;
 }
 
+// deko3d's allocator (the backing memory of every memory block, the queue's work buffer included), counted: the bytes
+// live now and their peak are this backend's device memory (work().device_peak_bytes, the GFX_DEKO3D line).
+DkResult DkNvRenderer::alloc_cb(void* user, std::size_t alignment, std::size_t size, void** out) {
+    auto* self = static_cast<DkNvRenderer*>(user);
+    const std::size_t al = std::max<std::size_t>(alignment, alignof(std::max_align_t));
+    void* p = std::aligned_alloc(al, (size + al - 1) / al * al);
+    if (!p) return DkResult_OutOfMemory;
+    self->alloc_sizes_[p] = size;
+    self->device_bytes_ += size;
+    self->work_.device_peak_bytes = std::max<std::uint64_t>(self->work_.device_peak_bytes, self->device_bytes_);
+    *out = p;
+    return DkResult_Success;
+}
+void DkNvRenderer::free_cb(void* user, void* mem) {
+    if (!mem) return;
+    auto* self = static_cast<DkNvRenderer*>(user);
+    auto it = self->alloc_sizes_.find(mem);
+    if (it != self->alloc_sizes_.end()) {
+        self->device_bytes_ -= it->second;
+        self->alloc_sizes_.erase(it);
+    }
+    std::free(mem);
+}
+
 bool DkNvRenderer::load_shader(const unsigned char* dksh, std::size_t size, DkShader* out) {
     // A program needing more scratch than the queue has would run past the queue's scratch buffer: never loaded.
     const dksh::Info h = dksh::parse(dksh, size);
@@ -160,6 +185,8 @@ bool DkNvRenderer::open() {
     dkDeviceMakerDefaults(&dm);
     dm.userData = this;
     dm.cbDebug = debug_cb;
+    dm.cbAlloc = alloc_cb;
+    dm.cbFree = free_cb;
     // Vulkan's clip space, so the shaders and Kelvin's transform are the Vulkan renderer's unchanged.
     dm.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
     dev_ = dkDeviceCreate(&dm);
@@ -178,7 +205,9 @@ bool DkNvRenderer::open() {
     dkQueueMakerDefaults(&qm, dev_);
     qm.flags = DkQueueFlags_Graphics;
     qm.perWarpScratchMemorySize = scratch_per_warp_;
+    const std::uint64_t before_queue = device_bytes_;
     queue_ = dkQueueCreate(&qm);
+    queue_bytes_ = device_bytes_ - before_queue;   // measured: the work buffer (scratch for every warp) and the queue
     if (!queue_ || !ok_) return close(), fail("dkQueueCreate");
     auto block = [&](std::uint32_t size, std::uint32_t flags) {
         DkMemBlockMaker mm;
@@ -249,6 +278,7 @@ void DkNvRenderer::close() {
     next_desc_ = 1;
     code_used_ = data_used_ = 0;
     scratch_per_warp_ = 0;
+    queue_bytes_ = 0;
     tex_bytes_ = target_bytes_ = 0;
     bound_color_ = bound_z_ = nullptr;
     desc_dirty_ = true;
