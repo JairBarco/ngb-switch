@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "../../pgraph/gpu_backend.hpp"
+#include "../../pgraph/movie_ring.hpp"
 #include "../../pgraph/raw_draw.hpp"
 #include "../../pgraph/tex_policy.hpp"
 
@@ -71,6 +72,9 @@ public:
     // the CPU transform (self-test mode M2).
     // DXT sampled as BC1-3 blocks (Maxwell samples them natively); NGB_PGRAPH_NO_BC keeps Kelvin's CPU decode.
     bool texture_bc() const override { return bc_allowed_ && ok_; }
+    // Movie frames (rc11): BGRA bytes into a small ring of images per stream (movie_ring.hpp, as on Vulkan), outside
+    // the texture cache. NGB_PGRAPH_MOVIE=0 turns it off. No movie upscaling (FSR) yet.
+    bool texture_movie() const override { return movie_allowed_ && ok_; }
     void set_bc_allowed(bool on) { bc_allowed_ = on; }
     bool gpu_ff() const override { return gpu_ff_ && ok_; }
     bool gpu_vp() const override { return gpu_vp_ && ok_; }
@@ -178,7 +182,25 @@ private:
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
     DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{};
-    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true;
+    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true;
+    // Movie streams: per NvTexture::movie, slots chosen by pgraph::movie::pick. Images live in movie_pool_ (bump
+    // allocated, freed whole by drop_movies: when every stream went idle, or over kMovieCap).
+    static constexpr std::uint64_t kMovieCap = 64ull << 20;
+    struct MovieSlot {
+        Img im;
+        bool live = false;
+        std::uint64_t hash = 0, serial = 0;
+    };
+    struct MovieStream {
+        std::array<MovieSlot, pgraph::movie::kSlots> slot{};
+        std::uint64_t last_use = 0;
+    };
+    std::unordered_map<std::uint32_t, MovieStream> movies_;
+    std::vector<Chunk> movie_pool_;
+    std::uint64_t frames_ = 0, movie_bytes_ = 0;   // frames: presented (read() / present_surface())
+    Img* movie_texture(const gfx::NvTexture& t);
+    void drop_movies();
+    void end_frame();   // a presented frame: idle movie streams retire
     pgraph::raw::BlockMemo memo_;   // blocks written in this flush's ring, at the addresses below (0: none)
     DkGpuAddr ff_addr_ = 0, vpprog_addr_ = 0, vpst_addr_ = 0;
     std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
