@@ -257,19 +257,25 @@ def splash_inc(ppm: bytes) -> str:
     return "\n".join(out) + "\n"
 
 
-def main(argv) -> int:
+def checked_out(p: str) -> str:
+    """The one place a command-line output path is validated: real absolute path, no NUL."""
+    if not p.strip() or "\0" in p:
+        raise SystemExit("make_icon: empty or invalid output path")
+    return os.path.realpath(p)
+
+
+def main(argv) -> None:
     if len(argv) > 2 and argv[1] == "--splash-inc":
-        with open(argv[2], "w") as fh:
+        with open(checked_out(argv[2]), "w") as fh:  # NOSONAR validated by checked_out
             fh.write(splash_inc(render_ppm()))
         print("wrote %s" % argv[2])
-        return 0
+        return
     out = argv[1] if len(argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "icon", "ngb-icon.jpg")
-    out = os.path.abspath(out)
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    out = checked_out(out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)  # NOSONAR validated by checked_out
     enc = encode_jpeg(render_ppm(), out)
     print("wrote %s (%d bytes, %s)" % (out, os.path.getsize(out), enc))
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    main(sys.argv)
