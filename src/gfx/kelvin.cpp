@@ -1105,6 +1105,7 @@ NvTexStage Kelvin::texture_stage(int i, unsigned mode) {
     if (sp == ShadowPolicy::Map) {
         if (shadow_stage(t, fmt, fmt >= 0x2E, &st)) {   // LU_IMAGE_DEPTH_* (0x2E-0x31) are linear, SZ_ swizzled
             ++shadow_map_;
+            ++st_.shadow_stages;
             return st;
         }
         ++shadow_miss_;   // no zeta buffer to compare with: lit, as below
