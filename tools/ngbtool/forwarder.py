@@ -29,21 +29,22 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from . import paths
+from . import paths, titleprofile
 
-NSP_NAME = "ngb-switch.nsp"
-NRO_PATH = "sdmc:/switch/ngb-switch/ngb-switch.nro"
-TITLE_NAME = "Ninja Gaiden Black"
-AUTHOR = "ngb-switch contributors"
+_PROFILE = titleprofile.load()         # per-title strings are data (tools/ngbtool/title_profile.json), not constants here
+NSP_NAME = _PROFILE["nsp_name"]
+NRO_PATH = _PROFILE["nro_path"]
+TITLE_NAME = _PROFILE["title_name"]
+AUTHOR = _PROFILE["author"]
 DEFAULT_VERSION = "0.9.0-rc11"
-TITLE_SEED = "ngb-switch-title:v1"
+TITLE_SEED = _PROFILE["title_seed"]
 KEYGENERATION = 1                      # master_key_00: the NSP then loads on every firmware that has the title's SDK
 NO_KEYS_WARNING = ("warning: no prod.keys: NSP not built; dump keys with Lockpick_RCM to ~/.switch/prod.keys, or "
                    "create the forwarder on the console with Sphaira")
 LOCK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "forwarder.lock.json")
 ENV_KEYS, ENV_ICON = "NGB_PROD_KEYS", "NGB_NSP_ICON"
 DEFAULT_KEYS = "~/.switch/prod.keys"
-REPO_ICON = os.path.join(paths.REPO_ROOT, "assets", "icon", "ngb-icon.jpg")
+REPO_ICON = _PROFILE["icon"]
 # Allowed members of the forwarder tarball; nothing else (no exe, logo, movie or default.*) is ever extracted.
 USE_PREFIXES = ("source/", "Makefile", "hbl.json", "LICENSE.md")
 # A plain dark 256x256 baseline JPEG (original, generated for this project, no EXIF): the icon when none is given.
