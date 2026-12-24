@@ -42,9 +42,9 @@ jobs:
         # Fails on any uam reject. The report (GPRs, per-warp scratch per shader; our shaders only) is uploaded below.
         # Outside the checkout: ngbtool.recipes refuses to write a recipe list inside the repository.
         run: |
-          mkdir -p "${{ runner.temp }}/dksh-gate"
-          python3 scripts/dksh_gate.py --report "${{ runner.temp }}/dksh-gate/dksh-gate-report.json" \
-            --write-synthetic-recipes "${{ runner.temp }}/dksh-gate/synthetic-recipes.bin"
+          mkdir -p "$RUNNER_TEMP/dksh-gate"
+          python3 scripts/dksh_gate.py --report "$RUNNER_TEMP/dksh-gate/dksh-gate-report.json" \
+            --write-synthetic-recipes "$RUNNER_TEMP/dksh-gate/synthetic-recipes.bin"
       - name: Upload the DKSH gate report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -59,8 +59,8 @@ jobs:
           sh scripts/gen-pgraph-dksh.sh "$PWD/build-dksh" "$PWD"
           sh scripts/tests/test_combiner_dksh_pack.sh "$PWD/build-dksh"
           # The specialised-combiner pack built from the gate's synthetic recipe list (no game data).
-          python3 scripts/gen-combiner-dksh-pack.py build-dksh "${{ runner.temp }}/dksh-gate/synthetic-recipes.bin" \
-            -o "${{ runner.temp }}/dksh-gate/synthetic-pack.bin"
+          python3 scripts/gen-combiner-dksh-pack.py build-dksh "$RUNNER_TEMP/dksh-gate/synthetic-recipes.bin" \
+            -o "$RUNNER_TEMP/dksh-gate/synthetic-pack.bin"
           make ngb-dkprobe NGB_DKSH_DIR=build-dksh -j4
           mv ngb-switch.nro hello-ngb-switch.nro
           make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_DKSH_DIR=build-dksh NGB_LTO=0 -j4

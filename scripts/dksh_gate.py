@@ -21,7 +21,7 @@ memory) are reported. The gate fails on any uam reject or malformed output, and 
 budget when one is given. It never writes game data: --write-synthetic-recipes writes the synthetic list (a recipes.bin
 made here, for scripts/gen-combiner-dksh-pack.py in CI) to a path the caller chooses.
 
-Usage: dksh_gate.py [--tree DIR] [--recipes LIST ...] [--report OUT.json] [--write-synthetic-recipes OUT.bin]
+Usage: dksh_gate.py [--recipes LIST ...] [--report OUT.json] [--write-synthetic-recipes OUT.bin]
                     [--max-gprs N] [--max-scratch BYTES] [--jobs N]        (UAM=<path> overrides uam)
 """
 import argparse
@@ -344,7 +344,6 @@ def gate(tree: str, recipe_paths: Sequence[str], compiler, jobs_n: int, max_gprs
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("--tree", default=os.path.normpath(os.path.join(HERE, "..")))
     ap.add_argument("--recipes", action="append", default=[], metavar="LIST")
     ap.add_argument("--report", metavar="OUT.json")
     ap.add_argument("--write-synthetic-recipes", metavar="OUT.bin")
@@ -352,7 +351,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--max-scratch", type=int)
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     a = ap.parse_args(argv)
-    tree = glsl_vk_to_dk.checked_path(a.tree, "dir")
+    tree = os.path.normpath(os.path.join(HERE, ".."))   # the shaders of this checkout, never a path from the command line
     paths = [glsl_vk_to_dk.checked_path(p, "file") for p in a.recipes]
     if a.write_synthetic_recipes:
         out = glsl_vk_to_dk.checked_path(a.write_synthetic_recipes, "out")

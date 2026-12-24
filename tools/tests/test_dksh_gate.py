@@ -144,14 +144,14 @@ class Gate(unittest.TestCase):
             old = os.environ.get("UAM")
             os.environ["UAM"] = fake
             try:
-                rc = gate.main(["--tree", REPO, "--report", rep_path, "--write-synthetic-recipes", syn, "--jobs", "4"])
+                rc = gate.main(["--report", rep_path, "--write-synthetic-recipes", syn, "--jobs", "4"])
                 self.assertEqual(rc, 0)
                 with open(rep_path, encoding="utf-8") as f:
                     rep = json.load(f)
                 self.assertEqual(rep["compiled"], 16 + 57 + 120)
                 self.assertEqual(len(recipes.read(syn)), 121)
                 os.environ["UAM"] = os.path.join(t, "missing-uam")
-                self.assertEqual(gate.main(["--tree", REPO, "--jobs", "2"]), 1)
+                self.assertEqual(gate.main(["--jobs", "2"]), 1)
             finally:
                 if old is None:
                     os.environ.pop("UAM", None)
