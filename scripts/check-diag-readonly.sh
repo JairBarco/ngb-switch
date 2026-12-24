@@ -11,5 +11,5 @@ for f in src/switch/diag/*.cpp src/switch/diag/*.hpp; do
     echo "FORBIDDEN call in $f:"; sed -e 's://.*$::' -e 's:"[^"]*"::g' "$f" | grep -nE "\b($forbidden)\b"; bad=1
   fi
 done
-[ "$bad" -eq 0 ] && echo "ok: ngb-diag sources contain no clock/performance/system-setting setters"
+[[ "$bad" -eq 0 ]] && echo "ok: ngb-diag sources contain no clock/performance/system-setting setters"
 exit "$bad"
