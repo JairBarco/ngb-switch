@@ -11,8 +11,10 @@ namespace ngb::sw {
 
 class CmdMemSlices {
 public:
-    CmdMemSlices(std::uint32_t total_bytes, std::uint32_t slice_bytes, std::uint32_t high_slices)
-        : slice_(slice_bytes), count_(total_bytes / slice_bytes), high_(std::min(high_slices, total_bytes / slice_bytes)) {}
+    // `total_bytes` of the block from `base` (one region per command context in flight).
+    CmdMemSlices(std::uint32_t total_bytes, std::uint32_t slice_bytes, std::uint32_t high_slices, std::uint32_t base = 0)
+        : slice_(slice_bytes), count_(total_bytes / slice_bytes), high_(std::min(high_slices, total_bytes / slice_bytes)), base_(base) {}
+    std::uint32_t base() const { return base_; }
 
     std::uint32_t slice_bytes() const { return slice_; }
     // A new list starts in slice 0 (the caller adds it to the command buffer).
@@ -24,7 +26,7 @@ public:
     // slice (deko3d then reports out of memory: the renderer goes fatal and the owner falls back).
     bool next(std::uint32_t min_bytes, std::uint32_t* offset) {
         if (min_bytes > slice_ || used_ >= count_) return false;
-        *offset = used_ * slice_;
+        *offset = base_ + used_ * slice_;
         ++used_;
         note_peak();
         return true;
@@ -41,7 +43,7 @@ public:
 
 private:
     void note_peak() { peak_ = std::max(peak_, used_); }
-    std::uint32_t slice_, count_, high_, used_ = 1, peak_ = 1;
+    std::uint32_t slice_, count_, high_, base_, used_ = 1, peak_ = 1;
     std::uint64_t forced_ = 0;
 };
 

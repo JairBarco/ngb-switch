@@ -421,7 +421,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
 }
 
 bool VkNvRenderer::init_common() {
-    if (const char* e = std::getenv("NGB_PGRAPH_CONTEXTS")) set_submit_contexts(std::atoi(e));
+    contexts_ = submit::contexts_from_env(contexts_);
 #define NGB_PG_LOAD_D(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(vk_.GetDeviceProcAddr(dev_, "vk" #fn));
     NGB_PG_DEVICE_FNS(NGB_PG_LOAD_D)
 #undef NGB_PG_LOAD_D
