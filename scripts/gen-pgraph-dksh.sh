@@ -18,6 +18,10 @@ sh "$tree/src/pgraph/shaders/make_pgraph_frag.sh" "$tree/src/gfx/shaders/uber_co
 # The NgbTexInfo push constants become the UBO at binding 15 (kTexInfoBinding in dk_renderer.cpp).
 $conv --pc-binding 15 "$out/pgraph.vk.frag" "$out/pgraph.dk.frag"
 $conv "$tree/src/pgraph/shaders/pgraph.vert" "$out/pgraph.dk.vert"
+# The GPU transform (ADR 0028): the fixed-function and vertex-program uber vertex shaders, unspecialised (every
+# constant_id at -1: the flags come from the state block, one program covers every variant).
+$conv "$tree/src/pgraph/shaders/pgraph_ff.vert" "$out/pgraph_ff.dk.vert"
+$conv "$tree/src/pgraph/shaders/pgraph_vp.vert" "$out/pgraph_vp.dk.vert"
 # The specialised combiner's source, for scripts/gen-combiner-dksh-pack.py (one DKSH per recipe constant set), and its
 # key: the backend only loads a pack built from this exact text.
 sh "$tree/src/pgraph/shaders/make_spec_combiner.sh" "$tree/src/gfx/shaders/uber_combiner.frag" "$out/spec_combiner.frag"
@@ -33,6 +37,8 @@ open(sys.argv[2], "w", encoding="utf-8").write(
 PY
 "$uam" -s frag -o "$out/pgraph_frag.dksh" "$out/pgraph.dk.frag"
 "$uam" -s vert -o "$out/pgraph_vert.dksh" "$out/pgraph.dk.vert"
+"$uam" -s vert -o "$out/pgraph_ff_vert.dksh" "$out/pgraph_ff.dk.vert"
+"$uam" -s vert -o "$out/pgraph_vp_vert.dksh" "$out/pgraph_vp.dk.vert"
 # C headers: the DKSH bytes, aligned for the control section deko3d reads in place.
 embed() {
   python3 - "$1" "$2" "$3" <<'PY'
@@ -51,5 +57,7 @@ PY
 }
 embed "$out/pgraph_frag.dksh" "$out/pgraph_frag_dksh.h" kPgraphFragDksh
 embed "$out/pgraph_vert.dksh" "$out/pgraph_vert_dksh.h" kPgraphVertDksh
-test -s "$out/pgraph_frag_dksh.h" && test -s "$out/pgraph_vert_dksh.h"
-echo "gen-pgraph-dksh: wrote $out/pgraph_frag_dksh.h $out/pgraph_vert_dksh.h"
+embed "$out/pgraph_ff_vert.dksh" "$out/pgraph_ff_vert_dksh.h" kPgraphFfVertDksh
+embed "$out/pgraph_vp_vert.dksh" "$out/pgraph_vp_vert_dksh.h" kPgraphVpVertDksh
+for h in pgraph_frag_dksh.h pgraph_vert_dksh.h pgraph_ff_vert_dksh.h pgraph_vp_vert_dksh.h; do test -s "$out/$h"; done
+echo "gen-pgraph-dksh: wrote $out/pgraph_frag_dksh.h $out/pgraph_vert_dksh.h $out/pgraph_ff_vert_dksh.h $out/pgraph_vp_vert_dksh.h"

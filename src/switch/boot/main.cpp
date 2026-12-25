@@ -1167,7 +1167,10 @@ int main(int argc, char** argv) {
             std::size_t programs = 0;
             for (const std::string& p : {root + "/cache/combiner-pack-dk.bin", std::string("romfs:/ngb/combiner-pack-dk.bin")})
                 if (!programs) programs = dk->load_combiner_pack(p.c_str());
-            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs));
+            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs) +
+                                      " scratch_per_warp=" + std::to_string(dk->scratch_per_warp()) +
+                                      " queue_mb=" + std::to_string((dk->queue_bytes() + (1u << 19)) >> 20) +
+                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20));
             return dk;
 #else
             *err = "not built in";
@@ -1189,6 +1192,21 @@ int main(int argc, char** argv) {
         return console_fallback(argc, argv, version, threaded ? &job : nullptr);
     }
     present::Presenter* pres = active;   // R-06 may switch it to the framebuffer presenter mid-run
+#if NGB_HAVE_DEKO3D
+    // RC13: with the deko3d renderer the presenter that records on its device replaces the framebuffer one (zero-copy present).
+    // Either factory returning null keeps the framebuffer presenter: nothing else changes. Before the renderer starts, so its
+    // snapshot path is chosen with the consumer active.
+    if (native_gpu) {
+        if (present::Presenter* dk = display.open_deko3d(static_cast<sw::DkNvRenderer&>(*native_gpu), nwindowGetDefault(), mode,
+                                                         [&](const char* n, const std::string& d) { milestone(n, d); }))
+            pres = dk;
+        else {
+            milestone(ms::kFail, "display-open after deko3d, console fallback");
+            ml.close();
+            return console_fallback(argc, argv, version, threaded ? &job : nullptr);
+        }
+    }
+#endif
     milestone(ms::kDisplayOk, std::string("backend=") + pres->backend_name() + " guest_ms=" + std::to_string(ngb_boot_guest_ms()));
     // Fresh card: the first process only formats the title's cache partition and asks to reboot into itself (about 7 ms
     // of guest time in). The guest is long done by now (the display took far longer), so the renderer and audio would be
@@ -1709,7 +1727,10 @@ int main(int argc, char** argv) {
     std::unique_ptr<pgraph::Compositor> compositor;   // the seam (src/pgraph/compositor.hpp); Vulkan here, deko3d plugs in later
     boot::GpuFrameRef gpu_frame;
     bool have_gpu_frame = false;
-    if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
+    if (std::unique_ptr<pgraph::Compositor> dkc = display.take_deko3d_compositor()) {   // RC13: made with the deko3d presenter
+        compositor = std::move(dkc);
+        milestone("PRESENT_PATH", "zero-copy deko3d");
+    } else if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
         sw::VkBackend* vk = display.vulkan();
         pgraph::VkShared d;
         d.gipa = sw::VkBackend::instance_proc_addr();
@@ -3067,6 +3088,7 @@ int main(int argc, char** argv) {
                                  std::to_string(ngb_boot_gate_state(NGB_GATE_RENDERER)) + " audio_gate=" +
                                  std::to_string(ngb_boot_gate_state(NGB_GATE_AUDIO)));
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
+    display.release_deko3d();   // RC13: the deko3d consumer first (no presented image may still be read), then the renderer
     const bool renderer_down = step("renderer", [&] { frames.stop(); });   // joins the render thread; the shared device is idle after it
 #if NGB_HAVE_PGRAPH_VK
     if (renderer_down && compositor) compositor->close();

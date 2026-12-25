@@ -115,7 +115,7 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   glslangValidator -V --quiet --vn kFsrVertSpv -o "$gen_pg/fsr_vert_spv.h" "$src/pgraph/shaders/fsr.vert"
   glslangValidator -V --quiet --vn kFsrEasuFragSpv -o "$gen_pg/fsr_easu_frag_spv.h" "$src/pgraph/shaders/fsr_easu.frag"
   glslangValidator -V --quiet --vn kFsrRcasFragSpv -o "$gen_pg/fsr_rcas_frag_spv.h" "$src/pgraph/shaders/fsr_rcas.frag"
-  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/render_split.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp pgraph/frame_capture.cpp gfx/hash.cpp gfx/combiner.cpp
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/render_split.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp present/overlay_draw.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp pgraph/frame_capture.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
 gfx/kelvin.cpp gfx/nv_capture.cpp gfx/cache_fs.cpp gfx/pipeline_cache.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp
 overlay/menu.cpp overlay/menu_view.cpp overlay/overlay.cpp overlay/loc.cpp overlay/pause.cpp overlay/perf_overlay.cpp overlay/frame_hud.cpp

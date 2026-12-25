@@ -24,6 +24,7 @@
 #include "../gfx/shadow_pcf_budget.hpp"
 #include "gpu_backend.hpp"
 #include "gpu_pass_prof.hpp"
+#include "raw_draw.hpp"
 #include "stage_modules.hpp"
 
 #include <array>
@@ -209,7 +210,7 @@ public:
     // interprets the transform program per vertex over the same raw attributes. Off by default until the gates pass;
     // the CPU interpreter (gfx::vp_run) stays the reference and the fallback.
     // NGB_PGRAPH_GPU_VP=0|1 (read at open, host and console ngb-env.txt) overrides kDefaultGpuVp.
-    static constexpr bool kDefaultGpuVp = true;   // on since the GFX-12 host gates (ADR 0028 amendment 4)
+    static constexpr bool kDefaultGpuVp = raw::kDefaultGpuVp;   // shared with the other backends (raw_draw.hpp)
     bool gpu_vp() const override { return gpu_vp_ && ok_; }
     void set_gpu_vp(bool on) { gpu_vp_ = on; }
     void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
@@ -664,13 +665,11 @@ private:
     std::vector<std::uint32_t> bump_words_;   // a bump draw's UBO words: the combiner words, then the bump-env block
     bool gpu_ff_ = true, ff_specialise_ = true, gpu_vp_ = kDefaultGpuVp;
     std::vector<gfx::NvVertex> no_verts_;
-    VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);   // FF state block last written in the current context's UBO ring
-    std::array<std::uint32_t, gfx::kNvFfStateWords> last_ff_{};
-    // VP program and state blocks last written in the current context's UBO ring (ADR 0028 amendment 4).
+    // FF state, VP program and VP state blocks last written in the current context's UBO ring (ADR 0028 and its
+    // amendment 4): their offsets, and what they hold (raw_memo_, forgotten whenever the offsets are).
+    VkDeviceSize last_ffoff_ = ~VkDeviceSize(0);
     VkDeviceSize last_vpprog_off_ = ~VkDeviceSize(0), last_vpst_off_ = ~VkDeviceSize(0);
-    std::uint64_t last_vp_hash_ = 0, last_vp_gen_ = 0;
-    std::array<std::uint32_t, gfx::kNvVpProgramWords> last_vp_prog_{};
-    std::array<std::uint32_t, gfx::kNvVpStateWords> last_vp_state_{};
+    raw::BlockMemo raw_memo_;
     Buffer vtx_, idx_, ubo_, staging_, readback_;
     Buffer upload_;                             // the upload ring (upload_ring()); never swapped or grown
     VkBuffer bound_ibuf_ = VK_NULL_HANDLE;      // the index buffer bound in this command buffer (with bound_idx_)

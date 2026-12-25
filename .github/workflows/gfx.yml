@@ -8,7 +8,10 @@ on:
       - "tests/gfx/**"
       - "src/pgraph/**"
       - "tests/pgraph/**"
+      - "src/switch/gfx_dk/dksh_info.hpp"
       - "src/devices/nv2a.*"
+      - "src/switch/gfx_dk/**"
+      - "scripts/gen-dkshim-dksh.py"
       - ".github/workflows/gfx.yml"
   push:
     branches: [main]
@@ -17,7 +20,10 @@ on:
       - "tests/gfx/**"
       - "src/pgraph/**"
       - "tests/pgraph/**"
+      - "src/switch/gfx_dk/dksh_info.hpp"
       - "src/devices/nv2a.*"
+      - "src/switch/gfx_dk/**"
+      - "scripts/gen-dkshim-dksh.py"
       - ".github/workflows/gfx.yml"
   workflow_dispatch:
 permissions:
