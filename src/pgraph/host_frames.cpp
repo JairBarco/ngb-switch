@@ -103,7 +103,9 @@ double host_flip_gpu_ms() { return g_s30_gpu_ms.load(std::memory_order_relaxed);
 
 struct HostFrames::Impl final : PgraphTap::Consumer {
     VkNvRenderer vk;   // the Vulkan renderer; Vulkan-only calls (pipelines(), shared(), rt_samples()...) stay on it
-    GpuBackend& gb = vk;   // everything the harness needs from any backend goes through the seam
+    std::unique_ptr<GpuBackend> native;   // an injected backend (Options::open_native); null on the Vulkan path
+    GpuBackend& gb;   // everything the harness needs from any backend goes through the seam
+    explicit Impl(std::unique_ptr<GpuBackend> n) : native(std::move(n)), gb(native ? *native : static_cast<GpuBackend&>(vk)) {}
     // Render split (render_split.hpp; on unless NGB_RENDER_SPLIT=0): Kelvin draws through it; destroyed before vk.
     std::unique_ptr<RenderSplit> split;
     std::unique_ptr<FrameDumpBackend> backend;
@@ -460,8 +462,13 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         } else if (backend->wants(backend->frames)) {
             ok = gb.read(s, &img);
         } else {
-            GpuFrame f;
-            ok = vk.snapshot(s, &f);
+            if (native) {   // an injected backend: a snapshot when it has one, else nothing to keep (the frame is not written)
+                GpuFrameHandle h;
+                ok = !native->snapshots() || native->snapshot_frame(s, &h, 0);
+            } else {
+                GpuFrame f;
+                ok = vk.snapshot(s, &f);
+            }
         }
         if (!ok) ++present_failures;
         else if (!img.rgba.empty()) {
@@ -481,33 +488,44 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
 std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err) {
     const char* home = std::getenv("HOME");
     if (!prepare_frame_dir(o.dir, home ? home : "", err)) return nullptr;
-    auto impl = std::make_unique<Impl>();
-    PFN_vkGetInstanceProcAddr gipa = load_vulkan_loader();
-    if (!gipa) {
-        *err = "no Vulkan loader (install: brew install molten-vk vulkan-loader)";
-        return nullptr;
+    std::unique_ptr<GpuBackend> injected;
+    if (o.open_native) {
+        injected = o.open_native(err);
+        if (!injected) {
+            if (err && err->empty()) *err = "the injected backend did not open";
+            return nullptr;
+        }
     }
-    if (!impl->vk.open(gipa)) {
-        *err = impl->gb.error();
-        return nullptr;
+    auto impl = std::make_unique<Impl>(std::move(injected));
+    const bool vulkan = !impl->native;   // the Vulkan-only parts below run for the default backend only
+    if (vulkan) {
+        PFN_vkGetInstanceProcAddr gipa = load_vulkan_loader();
+        if (!gipa) {
+            *err = "no Vulkan loader (install: brew install molten-vk vulkan-loader)";
+            return nullptr;
+        }
+        if (!impl->vk.open(gipa)) {
+            *err = impl->gb.error();
+            return nullptr;
+        }
     }
     impl->backend = std::make_unique<FrameDumpBackend>(o.dir, o.every);
     impl->tap = std::make_unique<PgraphTap>(PgraphTap::Options{20, o.flip_wait_ms});
     // The reference diff reads both decoders at the flip on one thread: no split with it.
     if (render_split_from_env() && !std::getenv("NGB_PGRAPH_REF_DIFF")) {
-        impl->split = std::make_unique<RenderSplit>(impl->vk);
+        impl->split = std::make_unique<RenderSplit>(impl->gb);
         std::fprintf(stderr, "[pgraph] render split on (NGB_RENDER_SPLIT=0 turns it off): parse and record on two threads\n");
     }
-    impl->kelvin = std::make_unique<gfx::Kelvin>(impl->split ? static_cast<gfx::NvRenderer&>(*impl->split) : impl->vk,
+    impl->kelvin = std::make_unique<gfx::Kelvin>(impl->split ? static_cast<gfx::NvRenderer&>(*impl->split) : static_cast<gfx::NvRenderer&>(impl->gb),
                                                  &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
     if (const char* f = std::getenv("NGB_FLASH_LOG")) impl->flash_log = std::fopen(f, "w");
     // ADR 0028 A/B: NGB_PGRAPH_CPU_FF=1 keeps the fixed-function transform on the CPU.
-    if (!raw::gpu_ff_from_env(true)) impl->vk.set_gpu_ff(false);
+    if (vulkan && !raw::gpu_ff_from_env(true)) impl->vk.set_gpu_ff(false);
     // ADR 0028 option 4: NGB_PGRAPH_SPEC=off|sync|async (default async) and the pipeline cache under the user's cache
     // directory (NGB_PGRAPH_CACHE_DIR overrides; NGB_PGRAPH_CACHE_DIR=off disables it).
-    if (const char* m = std::getenv("NGB_PGRAPH_SPEC"))
+    if (const char* m = vulkan ? std::getenv("NGB_PGRAPH_SPEC") : nullptr)
         impl->vk.set_spec_pipelines(!std::strcmp(m, "off") ? SpecPipelines::Off
                                     : !std::strcmp(m, "sync") ? SpecPipelines::Sync : SpecPipelines::Async);
     // Production default: no pipeline is built on the render thread. NGB_PGRAPH_SYNC_UBER=1 restores the old first-use
@@ -659,7 +677,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         impl->chord_frame = o.overlay_chord_frame;
     }
     // Zero-copy presenter at the handheld output size, like the Switch (NGB_PGRAPH_NO_GPU_PRESENT=1: snapshot only).
-    if (!impl->readback_all && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
+    if (!impl->readback_all && vulkan && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
         impl->offscreen = std::make_unique<VkOffscreenBackend>(impl->vk.shared(), VK_FORMAT_R8G8B8A8_UNORM);
         impl->gpu_presenter = std::make_unique<present::Presenter>(*impl->offscreen);
         if (!impl->gpu_presenter->open(present::OutputMode::Handheld)) {

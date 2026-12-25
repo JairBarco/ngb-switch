@@ -10,6 +10,7 @@
 #include <string>
 
 #include "../present/presenter.hpp"
+#include "gpu_backend.hpp"
 
 namespace ngb::pgraph {
 
@@ -60,6 +61,10 @@ public:
         // --prewarm-from, or NGB_PGRAPH_PREWARM_FROM). Recipes are derived from a game's draw state: local files only,
         // never committed or packaged.
         std::string prewarm_from;
+        // Injected backend (RC13 deko3d lane, host stand-in): when set, called once instead of opening the Vulkan renderer. It
+        // returns an open GpuBackend or null with the reason in its argument. The Vulkan-only parts (snapshot, compositor,
+        // zero-copy presenter) are skipped for it, and frames are written through GpuBackend::read(). Empty: Vulkan, as before.
+        std::function<std::unique_ptr<GpuBackend>(std::string*)> open_native;
     };
     // Installs the process-wide NV2A method tap and starts the render thread. Returns null (with *err) on failure:
     // no Vulkan loader or device, or a refused directory.
