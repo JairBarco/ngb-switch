@@ -19,6 +19,7 @@
 #include "guard_clip.hpp"
 #include "nv_renderer.hpp"
 #include "nv_vertex_program.hpp"
+#include "transform_ab.hpp"
 
 #include <array>
 #include <cstdint>
@@ -248,6 +249,9 @@ private:
     bool state_only_ = false;
     KelvinStats st_;
     VpStats vps_;
+    // R4 transform A/B (transform_ab.hpp, opt-in): NGB_PGRAPH_CPU_SKIN and NGB_PGRAPH_W_MIN, read once.
+    bool cpu_skin_ = cpu_skin_from_env();
+    float w_min_ = w_min_from_env();
     std::map<std::uint32_t, std::uint64_t> unimpl_;
     // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
     std::unordered_map<const char*, std::uint64_t> features_;
