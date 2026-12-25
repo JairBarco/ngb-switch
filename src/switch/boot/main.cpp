@@ -91,6 +91,7 @@
 #include "thread_cores.hpp"
 #include "env_file.hpp"
 #include "renderer_guard.hpp"
+#include "selftest_stdio.hpp"
 #include "env_edit.hpp"
 #include "log_bundle.hpp"
 #include <ctime>
@@ -687,6 +688,10 @@ u64 used_memory() {
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU. The
 // caller installs its tap (GameFrames::install) and opens the renderer gate.
 // `native`: an open deko3d backend (NGB_GFX_BACKEND=deko3d; the display is on the framebuffer presenter then), or null.
+// The self-test chain's session (selftest_session.hpp) when ngb-env.txt has NGB_SELFTEST=1 and a mode runs, else null. Read on the
+// render thread by the on_flip hook below.
+platform::selftest::Session* g_selftest = nullptr;
+
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
                                  uint64_t target_budget, uint64_t texture_budget, const std::string& root,
                                  std::unique_ptr<pgraph::GpuBackend> native) {
@@ -694,6 +699,10 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
     o.clock_ns = &now_ns;   // stamps each published frame (phase lock)
+    if (g_selftest)   // self-test only: checkpoints read the frame back on the render thread
+        o.on_flip = [](std::uint64_t flip, const boot::GameFrames::Options::FrameReader& rd) {
+            g_selftest->on_flip(flip, static_cast<std::int64_t>(now_ms()), rd);
+        };
     o.on_render_thread = [] {
         pin_off_guest(g_cores.ideal(platform::ThreadRole::Render));
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
@@ -1116,6 +1125,32 @@ int main(int argc, char** argv) {
     // The GPU backend (RC12 spec 7.4): Vulkan on NXVK unless NGB_GFX_BACKEND=deko3d asks for the native one and it
     // opens. deko3d is opened first and alone: when it fails it is closed again and the display opens on NXVK as if it
     // had not been asked for (GFX_BACKEND says so). Without the variable nothing here runs or logs.
+    // Self-test chain (RC13, src/platform/selftest_session.hpp): everything below is OFF unless ngb-env.txt has NGB_SELFTEST=1.
+    // begin() picks this launch's mode and sets its env (NGB_GFX_BACKEND, ...), so it runs before the backend is chosen. Static: the
+    // render thread may still call it while main returns.
+#if NGB_HAVE_DEKO3D
+    static platform::selftest::BuildHost st_host(true);
+#else
+    static platform::selftest::BuildHost st_host(false);
+#endif
+    static platform::selftest::StdioSessionIo st_io;
+    static platform::selftest::Session st_session(platform::selftest::config_from([](const char* k) { return std::getenv(k); }),
+                                                  platform::selftest::default_modes(), st_host, st_io, root + "/selftest");
+    bool st_on = false;
+    {
+        ::mkdir((root + "/selftest").c_str(), 0777);
+        st_on = st_session.begin(static_cast<std::int64_t>(now_ms()));
+        if (st_on) {
+            setenv("NGB_PUSHER", "sync", 0);   // deterministic pusher unless the file chose one (ADR 0033)
+            g_selftest = &st_session;
+            milestone("SELFTEST", "mode=" + st_session.mode_id());
+        }
+    }
+    bool st_ended = false;
+    if (st_on && st_session.has_route())   // self-test route (after the session exists; the bridge is only published from this thread, later in the main loop): its scripted pad merged into the real one (never while the menu is open)
+        pad_bridge.set_pad_inject([](void* u, int port) {
+            return static_cast<platform::selftest::Session*>(u)->pad(static_cast<unsigned>(port), static_cast<std::int64_t>(ngb_boot_guest_ms()));
+        }, &st_session);
     std::unique_ptr<pgraph::GpuBackend> native_gpu;
 #if NGB_HAVE_DEKO3D
     const bool dk_built = true;
@@ -1183,6 +1218,7 @@ int main(int argc, char** argv) {
             renderer_guard.disarm();
             renderer_fall_back("deko3d did not start");
         }
+        if (st_on) st_session.on_backend(line);   // M0 checks the fallback with it (also when the line is empty)
     }
     present::Presenter* active =
         display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); }, native_gpu != nullptr);
@@ -2583,6 +2619,18 @@ int main(int argc, char** argv) {
         if (setup_exit_at && now_ms() >= setup_exit_at) {
             milestone("EXIT", "reason=first-boot-setup-done");
             break;
+        }
+        // Self-test: the mode is over (checkpoints done, watchdog, or its time): write the result, then leave through the normal quit
+        // path below (saves flush); the next mode starts by chain-loading this NRO again.
+        if (st_on && !st_ended) {
+            const std::string why = st_session.should_end(static_cast<std::int64_t>(now_ms()));
+            if (!why.empty()) {
+                st_ended = true;
+                const bool more = st_session.end(st_session.verdict(why));
+                milestone("SELFTEST_END", "why=" + why + " more=" + (more ? "1" : "0"));
+                if (more && !set_next_load_self(argv0, 0)) milestone("SELFTEST_END", "relaunch=unavailable");
+                session.request_exit();
+            }
         }
         // Quitting is deliberate (quit_policy.hpp): the menu's Exit entry, '+' and '-' held 3 s, or '+' held 2 s on a stalled or
         // detailed boot before the first game frame. A short '+' is the game's Start and never gets here.

@@ -64,6 +64,8 @@ public:
     // leaves its main loop once quit_reason() is not None. Always None when allow_exit is false.
     void set_boot_context(const ngb::platform::BootContext& c) { boot_ctx_ = c; }
     ngb::platform::QuitReason quit_reason() const { return quit_.reason(); }
+    // Leaves through the same path as the menu's Exit entry (the front end's quit machine, saves flushed). For the self-test chain.
+    void request_exit() { quit_.request_menu_exit(); }
     // Draws the overlay (performance meter + menu) over `frame`, in place.
     void compose(Image& frame) const;
     void draw(DrawList& dl) const { ctl_->draw(dl); draw_quit(dl, sw_, sh_); }

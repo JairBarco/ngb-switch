@@ -4,6 +4,7 @@
 #define NGB_TEST_NAME "platform_selftest"
 #include "check.hpp"
 
+#include <algorithm>
 #include <map>
 #include <string>
 
@@ -44,7 +45,7 @@ TEST(off_by_default) {
 
 TEST(env_values) {
     const Config c = cfg({{"NGB_SELFTEST", "1"}});
-    CHECK(c.enabled && c.modes.size() == 6 && c.modes[0] == "M0" && c.checkpoints.empty() && c.error.empty());
+    CHECK(c.enabled && c.modes.size() == 4 && c.modes[3] == "M3" && c.checkpoints.empty() && c.error.empty());
     const Config d = cfg({{"NGB_SELFTEST", "1"}, {"NGB_SELFTEST_MODES", "M1, M3"}, {"NGB_SELFTEST_FLIPS", "600,1800,5400"},
                           {"NGB_SELFTEST_WATCHDOG_MS", "15000"}});
     CHECK(d.modes.size() == 2 && d.modes[1] == "M3");
@@ -96,6 +97,9 @@ TEST(tile_stats_and_compare) {
     CHECK(sa.tiles_x == 4 && sa.tiles_y == 3 && sa.mean.size() == 12);
     CHECK(selftest_line("M1", 600, sa) == selftest_line("M1", 600, sb));
     CHECK(selftest_line("M1", 600, sa).rfind("SELFTEST mode=M1 flip=600 size=64x48 tiles=4x3 ahash=", 0) == 0);
+    CHECK(tiles_line("M1", 600, sa).rfind("SELFTEST_TILES mode=M1 flip=600 tile=16 tiles=4x3 means=", 0) == 0);
+    const std::string tl = tiles_line("M1", 600, sa);
+    CHECK(std::count(tl.begin(), tl.end(), ',') == 11);
     const TileCompare same = compare_tiles(sa, sb, 2), moved = compare_tiles(sa, sc, 2);
     CHECK(!same.size_mismatch && same.tiles_over == 0.0 && same.hash_distance == 0);
     CHECK(moved.tiles_over > 0.5);
