@@ -126,7 +126,7 @@ def find_binary(explicit=None):
 
 def file_sha256(path):
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with open(checked_path(path), "rb") as f:  # NOSONAR validated by checked_path
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
     return h.hexdigest()
