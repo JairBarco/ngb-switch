@@ -6,7 +6,8 @@
 
 namespace ngb::dkshim {
 
-// Registers pgraph.vert, pgraph.frag, pgraph_spec.frag, pgraph_bump.frag, pgraph_ff.vert, pgraph_vp.vert. The
+// Registers pgraph.vert, pgraph.frag, pgraph_spec.frag, pgraph_bump.frag, pgraph_ff.vert, pgraph_vp.vert and the FSR1
+// passes fsr.vert, fsr_easu.frag, fsr_rcas.frag. The
 // push-constant block of the fragment shaders is uniform slot 15 on deko3d (glsl_vk_to_dk.py --pc-binding 15).
 void register_pgraph_programs();
 

@@ -35,6 +35,8 @@ typedef uint32_t DkResHandle;
 
 // Opaque objects held by value: a shim id (0: not initialised) and nothing else of meaning.
 typedef struct DkShader { uint64_t id; uint32_t stage; uint32_t valid; } DkShader;
+// A fence: the queue it belongs to and the submission count it waits for (zero-initialised: never signalled).
+typedef struct DkFence { void* queue; uint64_t serial; uint64_t reserved[6]; } DkFence;
 typedef struct DkImageLayout {
     uint32_t type, flags, format, ms, dims[3], mips;
     uint64_t size;
@@ -60,7 +62,7 @@ typedef enum DkResult {
 } DkResult;
 
 typedef void (*DkDebugFunc)(void* userData, const char* context, DkResult result, const char* message);
-typedef void* (*DkAllocFunc)(void* userData, size_t alignment, size_t size);
+typedef DkResult (*DkAllocFunc)(void* userData, size_t alignment, size_t size, void** out);
 typedef void (*DkFreeFunc)(void* userData, void* mem);
 typedef void (*DkCmdBufAddMemFunc)(void* userData, DkCmdBuf cmdbuf, size_t minReqSize);
 
@@ -274,6 +276,28 @@ typedef enum DkPolygonMode { DkPolygonMode_Point = 0, DkPolygonMode_Line, DkPoly
 typedef enum DkFace { DkFace_None = 0, DkFace_Front, DkFace_Back, DkFace_FrontAndBack } DkFace;
 typedef enum DkFrontFace { DkFrontFace_CW = 0, DkFrontFace_CCW } DkFrontFace;
 typedef enum DkProvokingVertex { DkProvokingVertex_First = 0, DkProvokingVertex_Last } DkProvokingVertex;
+enum {
+    DkPolygonFlag_Point = 1u << DkPolygonMode_Point,
+    DkPolygonFlag_Line = 1u << DkPolygonMode_Line,
+    DkPolygonFlag_Fill = 1u << DkPolygonMode_Fill,
+    DkPolygonFlag_All = DkPolygonFlag_Point | DkPolygonFlag_Line | DkPolygonFlag_Fill,
+};
+typedef enum DkCoverageModulation {
+    DkCoverageModulation_None = 0,
+    DkCoverageModulation_Rgb = 1,
+    DkCoverageModulation_Alpha = 2,
+    DkCoverageModulation_Rgba = 3,
+} DkCoverageModulation;
+typedef struct DkMultisampleState {
+    DkMsMode mode;
+    DkMsMode rasterizerMode;
+    uint32_t alphaToCoverageEnable;
+    uint32_t alphaToCoverageDither;
+    uint32_t coverageToColorEnable;
+    uint32_t coverageToColorOutput;
+    DkCoverageModulation coverageModulation;
+    uint32_t sampleLocations[4];
+} DkMultisampleState;
 typedef struct DkRasterizerState {
     uint32_t rasterizerEnable;
     uint32_t depthClampEnable;
@@ -389,6 +413,12 @@ typedef struct DkVtxBufferState {
     uint32_t stride;
     uint32_t divisor;
 } DkVtxBufferState;
+
+typedef enum DkCounter {
+    DkCounter_TimestampPipelineTop = 0,
+    DkCounter_Timestamp = 1,
+    DkCounter_SamplesPassed = 2,
+} DkCounter;
 
 typedef enum DkPrimitive {
     DkPrimitive_Points = 0,
@@ -508,6 +538,16 @@ static inline void dkRasterizerStateDefaults(DkRasterizerState* s) {
     s->polygonSmoothEnableMask = 0;
     s->depthBiasEnableMask = 0;
 }
+static inline void dkMultisampleStateDefaults(DkMultisampleState* s) {
+    s->mode = DkMsMode_1x;
+    s->rasterizerMode = DkMsMode_1x;
+    s->alphaToCoverageEnable = 0;
+    s->alphaToCoverageDither = 1;
+    s->coverageToColorEnable = 0;
+    s->coverageToColorOutput = 0;
+    s->coverageModulation = DkCoverageModulation_None;
+    for (int i = 0; i < 4; ++i) s->sampleLocations[i] = 0x88888888u;
+}
 static inline void dkColorStateDefaults(DkColorState* s) {
     s->blendEnableMask = 0;
     s->logicOp = DkLogicOp_Copy;
@@ -568,6 +608,11 @@ bool dkQueueIsInErrorState(DkQueue obj);
 void dkQueueSubmitCommands(DkQueue obj, DkCmdList cmds);
 void dkQueueFlush(DkQueue obj);
 void dkQueueWaitIdle(DkQueue obj);
+// The fence signals once every command list submitted to the queue before it has finished on the GPU.
+void dkQueueSignalFence(DkQueue obj, DkFence* fence, bool flush);
+// timeout_ns < 0: wait for ever; 0: poll. DkResult_Timeout when not signalled in time; a never-signalled fence is
+// reported as signalled.
+DkResult dkFenceWait(DkFence* obj, int64_t timeout_ns);
 int dkQueueAcquireImage(DkQueue obj, DkSwapchain swapchain);
 void dkQueuePresentImage(DkQueue obj, DkSwapchain swapchain, int imageSlot);
 
@@ -597,6 +642,9 @@ void dkCmdBufBindSamplerDescriptorSet(DkCmdBuf obj, DkGpuAddr setAddr, uint32_t 
 void dkCmdBufBindRenderTargets(DkCmdBuf obj, DkImageView const* const colorTargets[], uint32_t numColorTargets, DkImageView const* depthTarget);
 void dkCmdBufBindRasterizerState(DkCmdBuf obj, DkRasterizerState const* state);
 void dkCmdBufBindColorState(DkCmdBuf obj, DkColorState const* state);
+void dkCmdBufBindMultisampleState(DkCmdBuf obj, DkMultisampleState const* state);
+void dkCmdBufSetDepthBias(DkCmdBuf obj, float constantFactor, float clamp, float slopeFactor);
+void dkCmdBufResolveImage(DkCmdBuf obj, DkImageView const* srcView, DkImageView const* dstView);
 void dkCmdBufBindColorWriteState(DkCmdBuf obj, DkColorWriteState const* state);
 void dkCmdBufBindBlendStates(DkCmdBuf obj, uint32_t firstId, DkBlendState const states[], uint32_t numStates);
 void dkCmdBufBindDepthStencilState(DkCmdBuf obj, DkDepthStencilState const* state);
@@ -617,6 +665,12 @@ void dkCmdBufBlitImage(DkCmdBuf obj, DkImageView const* srcView, DkImageRect con
                        uint32_t flags, uint32_t factor);
 void dkCmdBufCopyBufferToImage(DkCmdBuf obj, DkCopyBuf const* src, DkImageView const* dstView, DkImageRect const* dstRect, uint32_t flags);
 void dkCmdBufCopyImageToBuffer(DkCmdBuf obj, DkImageView const* srcView, DkImageRect const* srcRect, DkCopyBuf const* dst, uint32_t flags);
+
+// Reports are 16 bytes at addr: a 64-bit value, then a 64-bit GPU timestamp (written when the GPU reaches the command;
+// the stand-in fills them in when the submission's fence signals, timestamps in Maxwell ticks: ns x 384 / 625).
+void dkCmdBufReportCounter(DkCmdBuf obj, DkCounter type, DkGpuAddr addr);
+void dkCmdBufReportValue(DkCmdBuf obj, uint32_t value, DkGpuAddr addr);
+void dkCmdBufResetCounter(DkCmdBuf obj, DkCounter type);
 
 static inline void dkCmdBufBindUniformBuffer(DkCmdBuf obj, DkStage stage, uint32_t id, DkGpuAddr addr, uint32_t size) {
     DkBufExtents e = {addr, size};
