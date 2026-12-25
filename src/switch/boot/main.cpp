@@ -57,6 +57,7 @@
 #include "../../pgraph/pgraph_tap.hpp"
 #if NGB_HAVE_DEKO3D
 #include "../gfx_dk/dk_renderer.hpp"
+#include "../dktest/dk_selftest.hpp"
 #endif
 #include "../../pgraph/render_split.hpp"
 #include "apu.hpp"
@@ -1508,6 +1509,44 @@ int main(int argc, char** argv) {
             diag_note(ok ? "LOGS_EXPORTED path=" + path : "LOGS_EXPORT_FAIL reason=" + err);
             return ok;
         };
+#if NGB_HAVE_DEKO3D
+        {   // Lab "Replay check" / "Probe check" (RC13 console visit, src/switch/dktest/dk_selftest.hpp): each opens its own offscreen deko3d
+            // device, writes its log under <root>/logs and blocks until done, with the Lab menu open (the game is paused).
+            // Captures: the card's <root>/captures when it exists, else the package's romfs:/ngb/test/captures; the combiner pack likewise.
+            auto exists = [](const std::string& p) { struct stat sb; return ::stat(p.c_str(), &sb) == 0; };
+            session.menu().hooks.replay_check = [&, exists](std::string* d) {
+                ::mkdir((root + "/logs").c_str(), 0777);
+                const std::string caps = exists(root + "/captures") ? root + "/captures" : std::string("romfs:/ngb/test/captures");
+                const std::string pack = exists(root + "/cache/combiner-pack-dk.bin") ? root + "/cache/combiner-pack-dk.bin"
+                                                                                       : std::string("romfs:/ngb/combiner-pack-dk.bin");
+                const sw::dktest::ReplaySummary r = sw::dktest::run_replay(caps, root + "/logs/dkreplay.log", pack);
+                *d = r.opened ? std::to_string(r.passed) + "/" + std::to_string(r.captures) + " frames" + (r.fatal ? ", device error" : "")
+                              : "deko3d did not open: " + r.error;
+                diag_note("DKREPLAY_CHECK pass=" + std::to_string(r.pass ? 1 : 0) + " captures=" + std::to_string(r.captures) +
+                          " passed=" + std::to_string(r.passed) + " programs=" + std::to_string(r.combiner_programs) +
+                          " fatal=" + std::to_string(r.fatal ? 1 : 0));
+                return r.pass;
+            };
+            session.menu().hooks.probe_check = [&](std::string* d) {
+                ::mkdir((root + "/logs").c_str(), 0777);
+                const sw::dktest::ProbeSummary r = sw::dktest::run_probe(root + "/logs/dkprobe.log");
+                if (!r.opened) *d = "deko3d did not open: " + r.error;
+                else if (r.pass) *d = "winding, depth, no-vb, ts_unit ok";
+                else {
+                    *d = "failed:";
+                    if (!r.winding) *d += " winding";
+                    if (!r.depth_tex) *d += " depth_tex";
+                    if (!r.no_vb) *d += " no_vb";
+                    if (!r.ts_unit) *d += " ts_unit";
+                    if (r.fatal) *d += " (device error)";
+                }
+                diag_note("DKPROBE_CHECK pass=" + std::to_string(r.pass ? 1 : 0) + " winding=" + std::to_string(r.winding ? 1 : 0) +
+                          " depth_tex=" + std::to_string(r.depth_tex ? 1 : 0) + " no_vb=" + std::to_string(r.no_vb ? 1 : 0) +
+                          " ts_unit=" + std::to_string(r.ts_unit ? 1 : 0) + " fatal=" + std::to_string(r.fatal ? 1 : 0));
+                return r.pass;
+            };
+        }
+#endif
         // Lab "Capture next frame" (RENDERER.md 16.4): the frame after the menu closes goes to
         // <root>/capture/frame-<stamp>.ngbcap.zst. The file holds game data (guest RAM): it stays on the SD card.
         session.menu().hooks.capture_frame = [&](std::string* r) {
