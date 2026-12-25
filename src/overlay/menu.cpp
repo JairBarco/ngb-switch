@@ -16,11 +16,45 @@ const int kAniso[5] = {1, 2, 4, 8, 16};
 
 struct Meta { ItemKind kind; int min, max, step; };
 
+// CheatRow0..11 -> 0..11, else -1
+int cheat_index(Field f) {
+    const int i = static_cast<int>(f) - static_cast<int>(Field::CheatRow0);
+    return i >= 0 && i < static_cast<int>(kMaxCheatRows) ? i : -1;
+}
+// The rows list in [cheats] rows: ids joined by commas.
+bool rows_has(const std::string& list, const std::string& id) {
+    std::size_t pos = 0;
+    while (pos <= list.size()) {
+        std::size_t e = list.find(',', pos);
+        if (e == std::string::npos) e = list.size();
+        if (list.compare(pos, e - pos, id) == 0 && e - pos == id.size()) return true;
+        pos = e + 1;
+    }
+    return false;
+}
+std::string rows_set(const std::string& list, const std::string& id, bool on) {
+    std::string out;
+    std::size_t pos = 0;
+    while (pos <= list.size()) {
+        std::size_t e = list.find(',', pos);
+        if (e == std::string::npos) e = list.size();
+        const std::string one = list.substr(pos, e - pos);
+        if (!one.empty() && one != id) out += (out.empty() ? "" : ",") + one;
+        pos = e + 1;
+    }
+    if (on) out += (out.empty() ? "" : ",") + id;
+    return out;
+}
+
 Meta meta_of(Field f) {
+    if (cheat_index(f) >= 0) return {ItemKind::Toggle, 0, 1, 1};
     switch (f) {
         case Field::Language: return {ItemKind::Choice, 0, 0, 1};
         case Field::GameLanguage: return {ItemKind::Choice, 0, 9, 1};
         case Field::Renderer: return {ItemKind::Choice, 0, 1, 1};
+        case Field::CheatsMaster: case Field::CheatsBlockSaves: return {ItemKind::Toggle, 0, 1, 1};
+        case Field::CheatsAck: return {ItemKind::Action, 0, 0, 1};
+        case Field::CheatsNote1: case Field::CheatsNote2: case Field::CheatsNote3: case Field::CheatsNone: return {ItemKind::Info, 0, 0, 1};
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
@@ -76,6 +110,13 @@ Str label_of(Field f) {
         case Field::Language: return Str::Language;
         case Field::GameLanguage: return Str::GameLanguage;
         case Field::Renderer: return Str::Renderer;
+        case Field::CheatsMaster: return Str::CheatsMaster;
+        case Field::CheatsBlockSaves: return Str::CheatsBlockSaves;
+        case Field::CheatsAck: return Str::CheatsContinue;
+        case Field::CheatsNote1: return Str::CheatsNote1;
+        case Field::CheatsNote2: return Str::CheatsNote2;
+        case Field::CheatsNote3: return Str::CheatsNote3;
+        case Field::CheatsNone: return Str::CheatsNone;
         case Field::ProfileSelect: return Str::ProfileSelect;
         case Field::PerfOverlay: return Str::PerfOverlay;
         case Field::LargeText: return Str::LargeText;
@@ -134,6 +175,9 @@ Str help_of(Field f) {
         case Field::Language: return Str::HelpLanguage;
         case Field::GameLanguage: return Str::HelpGameLanguage;
         case Field::Renderer: return Str::HelpRenderer;
+        case Field::CheatsMaster: return Str::HelpCheatsMaster;
+        case Field::CheatsBlockSaves: return Str::HelpCheatsBlockSaves;
+        case Field::CheatsAck: return Str::HelpCheatsContinue;
         case Field::ProfileSelect: return Str::HelpProfileSelect;
         case Field::PerfOverlay: return Str::HelpPerfOverlay;
         case Field::LargeText: return Str::HelpLargeText;
@@ -223,7 +267,7 @@ const std::vector<Experiment>& experiments() {
 
 const char* page_name(Lang l, Page p) {
     static const Str ids[kPageCount] = {Str::PageGraphics, Str::PagePerformance, Str::PageInput,
-                                        Str::PageGeneral, Str::PageExperiments, Str::PageInfo, Str::PageSave};
+                                        Str::PageGeneral, Str::PageCheats, Str::PageExperiments, Str::PageInfo, Str::PageSave};
     return tr(l, ids[static_cast<int>(p)]);
 }
 
@@ -233,8 +277,9 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
-                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored, Field::Renderer})
+                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored, Field::Renderer, Field::CheatsBlockSaves})
             r.push_back({f, 0});
+        for (int i = 0; i < static_cast<int>(kMaxCheatRows); ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::CheatRow0) + i), 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
@@ -262,6 +307,8 @@ int Menu::language_index() const {
 }
 
 int Menu::get(const Settings& s, Slot sl) const {
+    if (const int ci = cheat_index(sl.f); ci >= 0)
+        return ci < static_cast<int>(cheat_rows_.size()) && rows_has(s.cheats.rows, cheat_rows_[static_cast<std::size_t>(ci)].id) ? 1 : 0;
     const GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
     switch (sl.f) {
         case Field::Language: {
@@ -271,6 +318,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         }
         case Field::GameLanguage: return static_cast<int>(s.general.game_language);
         case Field::Renderer: return static_cast<int>(s.general.renderer);
+        case Field::CheatsBlockSaves: return s.cheats.block_saves ? 1 : 0;
         case Field::ProfileSelect: return static_cast<int>(s.general.profile_select);
         case Field::PerfOverlay: return s.general.performance_overlay;
         case Field::LargeText: return s.general.overlay_large_text;
@@ -314,6 +362,10 @@ int Menu::get(const Settings& s, Slot sl) const {
 }
 
 void Menu::put(Settings& s, Slot sl, int v) const {
+    if (const int ci = cheat_index(sl.f); ci >= 0) {
+        if (ci < static_cast<int>(cheat_rows_.size())) s.cheats.rows = rows_set(s.cheats.rows, cheat_rows_[static_cast<std::size_t>(ci)].id, v != 0);
+        return;
+    }
     GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
     switch (sl.f) {
         case Field::Language:
@@ -321,6 +373,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             break;
         case Field::GameLanguage: s.general.game_language = static_cast<ngb::settings::GameLanguage>(v); break;
         case Field::Renderer: s.general.renderer = static_cast<ngb::settings::RendererBackend>(v); break;
+        case Field::CheatsBlockSaves: s.cheats.block_saves = v != 0; break;
         case Field::ProfileSelect: s.general.profile_select = static_cast<ProfileSelect>(v); break;
         case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
         case Field::LargeText: s.general.overlay_large_text = v != 0; break;
@@ -453,6 +506,15 @@ void Menu::set_value(Field f, int v) {
         return;
     }
     if (f == Field::Overclock) { select_overclock(v); return; }
+    if (f == Field::CheatsMaster) {
+        if (!hooks.cheat_master) { say(Str::StatusCheatsUnavailable); return; }
+        const bool want = v != 0;
+        if (want == cheats_master_) return;
+        const bool all = hooks.cheat_master(want);
+        cheats_master_ = want;
+        if (!all) say(Str::StatusCheatFailed);
+        return;
+    }
     if (exp_index(f) >= 0) {
         const int i = exp_index(f);
         if (i >= static_cast<int>(experiments().size()) || v < 0 || v >= static_cast<int>(experiments()[i].choices.size())) return;
@@ -483,11 +545,20 @@ void Menu::set_value(Field f, int v) {
     Snapshot before = snap();
     put(working_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
     commit(before);
+    if (const int ci = cheat_index(f); ci >= 0 && cheats_master_ && hooks.cheat_row) {   // a row changes the game at once
+        if (!hooks.cheat_row(ci, v != 0)) {
+            put(working_, Slot{f, 0}, 0);   // it could not apply: back to off, with a note
+            say(Str::StatusCheatFailed);
+        }
+    } else if (ci >= 0 && !cheats_master_ && hooks.cheat_row) {
+        hooks.cheat_row(ci, v != 0);   // recorded as a wish only
+    }
     if (f == Field::Renderer) say(Str::StatusRendererRestart);   // the backend opens once at launch: save, then restart the game
 }
 
 int Menu::value_of(Field f) const {
     if (f == Field::Overclock) return static_cast<int>(oc_active_);
+    if (f == Field::CheatsMaster) return cheats_master_ ? 1 : 0;
     if (exp_index(f) >= 0)
         return exp_index(f) < static_cast<int>(experiments().size()) ? choice_index(experiments()[exp_index(f)], experiment_value(exp_index(f))) : -1;
     if (f == Field::EditProfile) return editing_;
@@ -660,6 +731,13 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         case Page::General:
             return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::RoomReverb,
                     Field::LargeText, Field::HighContrast, Field::Profiler};
+        case Page::Cheats: {
+            if (!cheats_ack_) return {Field::CheatsNote1, Field::CheatsNote2, Field::CheatsNote3, Field::CheatsAck};
+            std::vector<Field> v = {Field::CheatsMaster, Field::CheatsBlockSaves};
+            if (cheat_rows_.empty()) v.push_back(Field::CheatsNone);
+            for (std::size_t i = 0; i < cheat_rows_.size(); ++i) v.push_back(static_cast<Field>(static_cast<int>(Field::CheatRow0) + static_cast<int>(i)));
+            return v;
+        }
         case Page::Experiments: {
             std::vector<Field> v = {Field::ExpIntro};
             for (int i = 0; i < static_cast<int>(experiments().size()) && i < kMaxExperiments; ++i)
@@ -924,6 +1002,20 @@ std::vector<ItemView> Menu::items(Page p) const {
                 if (m.kind == ItemKind::Toggle) v.value = onoff(cur);
                 break;
         }
+        // RC13 Cheats page
+        if (const int ci = cheat_index(f); ci >= 0) {   // a row of the table for this disc: its own label and help, greyed while the master is off
+            const CheatText& c = cheat_rows_[static_cast<std::size_t>(ci)];
+            v.label = c.label;
+            v.help = c.help.empty() ? std::string(tr(L, Str::HelpCheatRow)) : c.help;
+            v.policy = ApplyPolicy::Immediate;
+            v.focusable = cheats_master_;
+        }
+        if (f == Field::CheatsMaster) { v.policy = ApplyPolicy::Immediate; v.changed = false; }
+        if (f == Field::CheatsBlockSaves) v.policy = ApplyPolicy::Immediate;
+        if (f == Field::CheatsNote1 || f == Field::CheatsNote2 || f == Field::CheatsNote3 || f == Field::CheatsNone) {
+            v.policy = ApplyPolicy::ReadOnly;
+            v.focusable = false;
+        }
         out.push_back(v);
     }
     return out;
@@ -1012,6 +1104,10 @@ void Menu::do_save(bool overwrite) {
 
 void Menu::do_action(Field f) {
     switch (f) {
+        case Field::CheatsAck:
+            cheats_ack_ = true;
+            set_focus(0);
+            break;
         case Field::ActSave: do_save(false); break;
         case Field::ActOverwrite: do_save(true); break;
         case Field::ActApply: {

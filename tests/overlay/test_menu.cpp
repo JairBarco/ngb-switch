@@ -585,6 +585,71 @@ TEST(restart_row_saves_then_restarts_only_when_the_renderer_changed) {
     chain = false;
 }
 
+// RC13 Cheats page: a one-time notice first, the master switch is session-only, rows follow the table and are greyed while
+// the master is off, a row that cannot apply goes back off, and nothing but the row preferences reaches the file.
+TEST(cheats_page_notice_master_rows_and_preferences) {
+    Menu m = make();
+    Recorder rec;
+    rec.attach(m);
+    std::vector<std::pair<int, bool>> calls;
+    bool master_calls = false, fail_row = false;
+    m.hooks.cheat_master = [&](bool on) { master_calls = on; return true; };
+    m.hooks.cheat_row = [&](int i, bool on) { calls.emplace_back(i, on); return !fail_row; };
+    m.set_cheat_rows({{"god", "God mode", "Never lose health."}, {"ki", "Infinite ki", ""}});
+    m.set_page(Page::Cheats);
+    // the notice comes first: three Info lines and Continue; the list is not there yet
+    std::vector<ItemView> v = m.items();
+    CHECK(v.size() == 4 && v[0].field == Field::CheatsNote1 && v[3].field == Field::CheatsAck && v[3].kind == ItemKind::Action);
+    CHECK(find_item(v, Field::CheatsMaster) == nullptr);
+    CHECK(focus_field(m, Field::CheatsAck));
+    m.handle(Nav::Accept);
+    v = m.items();
+    CHECK(find_item(v, Field::CheatsNote1) == nullptr && find_item(v, Field::CheatsMaster) && find_item(v, Field::CheatsBlockSaves));
+    CHECK(find_item(v, Field::CheatsMaster)->value == "Off" && !m.cheats_master());
+    CHECK(find_item(v, Field::CheatsBlockSaves)->value == "On");   // blocking is the default
+    // rows are greyed while the master is off but can be wished (recorded) through the hook
+    CHECK(find_item(v, Field::CheatRow0)->label == "God mode" && !find_item(v, Field::CheatRow0)->focusable);
+    CHECK(find_item(v, Field::CheatRow1)->help == "Applies while Enable cheats is on.");   // default help for an empty one
+    CHECK(find_item(v, Field::CheatRow2) == nullptr);
+    m.handle(Nav::Up);
+    CHECK(focus_field(m, Field::CheatsMaster));
+    m.handle(Nav::Accept);
+    CHECK(m.cheats_master() && master_calls);
+    v = m.items();
+    CHECK(find_item(v, Field::CheatRow0)->focusable);
+    CHECK(focus_field(m, Field::CheatRow0));
+    m.handle(Nav::Accept);
+    CHECK(calls.size() == 1 && calls[0].first == 0 && calls[0].second && m.working().cheats.rows == "god");
+    fail_row = true;
+    CHECK(focus_field(m, Field::CheatRow1));
+    m.handle(Nav::Accept);
+    CHECK(m.working().cheats.rows == "god" && m.status() == "That cheat could not be applied");   // refused: back off
+    // saving writes the preferences, never the master switch
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActSave));
+    m.handle(Nav::Accept);
+    CHECK(rec.saves == 1 && rec.last_saved.cheats.rows == "god" && rec.last_saved.cheats.block_saves);
+    // outside kill (chord, crash): the master reads off again
+    m.cheats_killed();
+    CHECK(!m.cheats_master());
+    // no table for this disc: one line says so, no rows
+    Menu none = make();
+    none.hooks.cheat_master = [](bool) { return true; };
+    none.set_page(Page::Cheats);
+    CHECK(focus_field(none, Field::CheatsAck));
+    none.handle(Nav::Accept);
+    v = none.items();
+    CHECK(find_item(v, Field::CheatsNone) && !find_item(v, Field::CheatsNone)->focusable && find_item(v, Field::CheatRow0) == nullptr);
+    // a build without the engine says so and stays off
+    Menu bare = make();
+    bare.set_page(Page::Cheats);
+    CHECK(focus_field(bare, Field::CheatsAck));
+    bare.handle(Nav::Accept);
+    CHECK(focus_field(bare, Field::CheatsMaster));
+    bare.handle(Nav::Accept);
+    CHECK(!bare.cheats_master() && bare.status() == "Cheats are not available in this build");
+}
+
 TEST(game_language_row_is_a_restart_setting_with_help) {
     Menu m = make();
     m.set_page(Page::General);
@@ -722,8 +787,8 @@ TEST(navigation_wraps_skips_and_remembers_focus) {
     CHECK(m.page() == Page::Graphics && m.focus() == 0);
     m.handle(Nav::PageNext);
     CHECK(m.focus() == 1);  // remembered per page
-    for (int i = 0; i < 7; ++i) m.handle(Nav::PagePrev);
-    CHECK(m.page() == Page::Performance);  // wrapped around the seven pages
+    for (int i = 0; i < kPageCount; ++i) m.handle(Nav::PagePrev);
+    CHECK(m.page() == Page::Performance);  // wrapped around all pages
     CHECK(page_name(Lang::En, Page::Save) == std::string("Save"));
 }
 
