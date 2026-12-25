@@ -746,6 +746,10 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
         mem::ledger().set(mem::Sub::Targets, targets);
         mem::ledger().set(mem::Sub::Textures, textures);
     };
+    o.memory_blocks_sample = [](uint64_t cmd, uint64_t data) {   // deko3d's own blocks (GpuBackend::memory_blocks)
+        mem::ledger().set(mem::Sub::GpuCmd, cmd);
+        mem::ledger().set(mem::Sub::GpuData, data);
+    };
     std::string why = "presenter is not Vulkan";
     if (native) {
         if (gf->start_gpu(std::move(native), o, &why)) {

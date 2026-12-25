@@ -288,6 +288,7 @@ struct FakeNativeBackend final : ngb::pgraph::GpuBackend {
     std::uint64_t texture_bytes() const override { return 0; }
     std::uint64_t ring_bytes() const override { return 0; }
     std::uint64_t target_bytes() const override { return 0; }
+    ngb::pgraph::GpuMemoryBlocks memory_blocks() const override { return {4096, 8192, true}; }
     const ngb::pgraph::GpuWorkCounters& work() const override { return counters; }
     bool gpu_pass_profiling() const override { return false; }
     ngb::pgraph::GpuPassTable& gpu_pass_table() override { return table; }
@@ -307,6 +308,9 @@ TEST(native_backend_renders_through_the_interface) {
     CHECK(!gf.start_gpu(nullptr, o, &err));
     CHECK(err == "no backend");
     CHECK(std::string(gf.gpu_backend_name()) == "none");
+    std::uint64_t got_cmd = 0, got_data = 0, ring_calls = 0;
+    o.memory_sample = [&](std::uint64_t, std::uint64_t, std::uint64_t) { ++ring_calls; };
+    o.memory_blocks_sample = [&](std::uint64_t cmd, std::uint64_t data) { got_cmd = cmd; got_data = data; };
     CHECK(gf.start_gpu(std::unique_ptr<ngb::pgraph::GpuBackend>(new FakeNativeBackend), o, &err));
     CHECK(!gf.start_gpu(std::unique_ptr<ngb::pgraph::GpuBackend>(new FakeNativeBackend), o, &err));   // once
     CHECK(err == "already started");
@@ -328,6 +332,7 @@ TEST(native_backend_renders_through_the_interface) {
     for (std::size_t i = 0; same && i < want.rgba.size(); ++i) same = (i % 4 == 3) || out.rgba[i] == want.rgba[i];
     CHECK(same);
     gf.stop();
+    CHECK(ring_calls >= 1 && got_cmd == 4096 && got_data == 8192);   // the backend's own blocks reach the ledger hook after each flip
 }
 
 // Zero-copy path: each flip is a snapshot; the image the presenter holds is passed as "avoid" until a newer one is taken.
