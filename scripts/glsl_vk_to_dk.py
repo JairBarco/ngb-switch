@@ -37,7 +37,7 @@ SET = re.compile(r'\bset\s*=\s*\d+\s*,\s*')
 PUSH = re.compile(r'layout\s*\(\s*push_constant\s*\)')
 ARRAY_INIT = re.compile(r'^\s*(float|int|uint|[iu]?vec[234])\s+(\w+)\s*\[\s*(\d+)\s*\]\s*=\s*\1\s*\[\s*\3\s*\]\s*'
                         r'\((.*)\)\s*;\s*$')
-SPEC = re.compile(r'layout\s*\(\s*constant_id\s*=\s*(\d+)\s*\)\s*const\s+(\w+)\s+(\w+)\s*=\s*([^;]+);')
+SPEC = re.compile(r'layout\s*\(\s*constant_id\s*=\s*(\d+)\s*\)\s*const\s+(\w+)\s+(\w+)\s*=\s*([^;\s][^;]*);')
 
 
 def checked_path(p, kind):

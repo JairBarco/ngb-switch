@@ -20,7 +20,7 @@ ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 OUT = os.path.join(ROOT, "docs", "architecture", "FLAG_REGISTRY.md")
 NAME = re.compile(r"\bNGB_[A-Z0-9_]*[A-Z0-9]\b")
 READ = re.compile(r"""(?:getenv|environ(?:\.get)?|os\.getenv|env_flag|env_int|env_off|env_str|get)\s*[\(\[]\s*["'](NGB_[A-Z0-9_]*[A-Z0-9])["']""")
-MACRO = re.compile(r"(?:#\s*(?:define|undef|ifdef|ifndef)\s+|defined\s*\(?\s*|-D)(NGB_[A-Z0-9_]*[A-Z0-9])\b")
+MACRO = re.compile(r"(?:#\s*(?:define|undef|ifdef|ifndef)\s+|defined(?:\s*\(\s*|\s+)|-D)(NGB_[A-Z0-9_]*[A-Z0-9])\b")
 TEXT_EXT = (".c", ".cc", ".cpp", ".h", ".hpp", ".py", ".sh", ".md", ".yml", ".yaml", ".txt", ".cmake", ".toml", ".json", "")
 SKIP_PREFIX = ("gen/", "assets/", "docs/architecture/FLAG_REGISTRY.md")
 # Filled by hand when a flag's status is decided (name -> "decided" | "experiment" | "rollback"). Not guessed.
