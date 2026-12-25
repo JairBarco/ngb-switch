@@ -128,7 +128,8 @@ public:
         return pstats_pub_;
     }
     pgraph::StageModuleCounts stage_module_counts() const override { return {1, 1, 1}; }
-    void set_target_budget(std::uint64_t) override {}
+    // Render targets over this many bytes: those not drawn for kTargetIdleFrames go at the next presented frame.
+    void set_target_budget(std::uint64_t bytes) override { target_budget_ = bytes; }
     void set_texture_budget(std::uint64_t bytes) override { tex_budget_ = bytes; }
     std::uint64_t texture_budget() const override { return tex_budget_; }
     std::uint64_t texture_bytes() const override { return tex_bytes_; }
@@ -190,6 +191,8 @@ private:
         std::uint64_t bytes = 0;
         std::uint64_t drawn = 0;      // targets: the submit serial of the last draw into it (0: never drawn)
         int samples = 1;              // MSAA images: 2 or 4
+        DkMemBlock own = nullptr;     // targets: their own memory block (freed alone, after the GPU is done with it)
+        std::uint64_t last_frame = 0; // targets: the presented-frame count when it was last drawn or sampled
         bool ms_dirty = false;        // MSAA colour images: drawn since the last resolve
     };
     struct Chunk {
@@ -219,6 +222,12 @@ private:
     void resolve(std::uint32_t color_offset, int w, int h);
     // Every target, zeta and MSAA image goes (scale or MSAA changed): flushed first, descriptors freed, pool released.
     void drop_targets();
+    // A target, zeta or MSAA image (and its descriptor, when it has one) goes once the submits that may use it
+    // completed (reap(), after each fence seen): a size or sample-count change, eviction.
+    void retire(Img& im, bool has_desc);
+    void reap();
+    std::uint32_t alloc_desc();   // an image descriptor slot (free list first); kMaxImages when none is left
+    void evict_targets();         // over the target budget: targets idle for kTargetIdleFrames
     bool set_target_scissor(const gfx::NvSurface& s, const gfx::IRect& guest, const Img& tgt);
     Img* zeta(const gfx::NvSurface& s);
     Img* texture(const std::shared_ptr<const gfx::NvTexture>& tp);
@@ -308,7 +317,15 @@ private:
     std::vector<Chunk> target_pool_, texture_pool_;
     std::map<std::uint64_t, Img> targets_, zetas_, mstargets_;   // key: offset << 32 | w << 16 | h (guest size)
     int samples_ = 1;              // MSAA in effect (quality_.msaa as normalised)
-    bool targets_stale_ = false;   // set_quality changed the scale or MSAA: drop_targets() before the next draw
+    struct Retired {
+        DkMemBlock mem = nullptr;
+        std::uint32_t desc = 0;
+        bool has_desc = false;
+        std::uint64_t serial = 0;   // free once completed_ reaches it
+    };
+    std::vector<Retired> graveyard_;
+    std::uint64_t target_budget_ = 0;   // 0: no budget
+    static constexpr std::uint64_t kTargetIdleFrames = 120;
     std::unordered_map<std::uint64_t, Img> textures_;   // key: NvTexture::hash
     std::map<std::uint64_t, std::uint32_t> samplers_;
     std::vector<std::uint32_t> free_desc_;
