@@ -34,7 +34,7 @@ std::vector<ModeSpec> default_modes();
 
 struct Config {
     bool enabled = false;                       // NGB_SELFTEST=1
-    std::vector<std::string> modes;             // NGB_SELFTEST_MODES=M0,M1,... (default: every default mode)
+    std::vector<std::string> modes;             // NGB_SELFTEST_MODES=M0,M1,... (default: M0,M1,M2,M3)
     std::vector<std::uint64_t> checkpoints;     // NGB_SELFTEST_FLIPS=600,1800,... (presented flips, ascending)
     std::int64_t watchdog_ms = 20000;           // NGB_SELFTEST_WATCHDOG_MS: no flip for this long ends the mode
     std::int64_t mode_ms = 90000;               // NGB_SELFTEST_MODE_MS: wall time a mode may take

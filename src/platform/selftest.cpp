@@ -54,8 +54,7 @@ Config config_from(const std::function<const char*(const char*)>& get) {
     c.enabled = on && std::strcmp(on, "1") == 0;
     if (!c.enabled) return c;
     if (const char* m = get("NGB_SELFTEST_MODES")) c.modes = split(m, ',');
-    if (c.modes.empty())
-        for (const ModeSpec& d : default_modes()) c.modes.push_back(d.id);
+    if (c.modes.empty()) c.modes = {"M0", "M1", "M2", "M3"};   // M4 (shadows, bump) and M5 (perf) wait for their slices
     if (const char* f = get("NGB_SELFTEST_FLIPS")) {
         for (const std::string& t : split(f, ',')) {
             std::int64_t v = 0;

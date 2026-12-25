@@ -44,7 +44,7 @@ TEST(off_by_default) {
 
 TEST(env_values) {
     const Config c = cfg({{"NGB_SELFTEST", "1"}});
-    CHECK(c.enabled && c.modes.size() == 6 && c.modes[0] == "M0" && c.checkpoints.empty() && c.error.empty());
+    CHECK(c.enabled && c.modes.size() == 4 && c.modes[3] == "M3" && c.checkpoints.empty() && c.error.empty());
     const Config d = cfg({{"NGB_SELFTEST", "1"}, {"NGB_SELFTEST_MODES", "M1, M3"}, {"NGB_SELFTEST_FLIPS", "600,1800,5400"},
                           {"NGB_SELFTEST_WATCHDOG_MS", "15000"}});
     CHECK(d.modes.size() == 2 && d.modes[1] == "M3");
