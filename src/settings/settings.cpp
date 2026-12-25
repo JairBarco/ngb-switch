@@ -613,6 +613,8 @@ void migrate_15_to_16(Document&, Diagnostics&) {}
 void migrate_16_to_17(Document&, Diagnostics&) {}
 // v18 adds [general] renderer (default "vulkan", RC13 Renderer row); nothing to rewrite.
 void migrate_17_to_18(Document&, Diagnostics&) {}
+// v19 adds [cheats] block_saves (default true) and rows (default empty); the master switch is never stored. Nothing to rewrite.
+void migrate_18_to_19(Document&, Diagnostics&) {}
 
 // The anisotropic value each preset had before v15 [preset][docked], where it differs from kBundles (0: unchanged).
 constexpr int kAnisoBeforeV15[kQualityPresetCount - 1][2] = {{0, 0}, {2, 0}, {0, 0}, {0, 0}};
@@ -635,10 +637,10 @@ void presets_v15_aniso(GraphicsProfile& p, bool docked) {
 }
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/, migrate_17_to_18 /*17->18*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/, migrate_17_to_18 /*17->18*/, migrate_18_to_19 /*18->19*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
-const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
+const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "cheats", "docked", "handheld"};
 
 }  // namespace
 
@@ -741,6 +743,8 @@ LoadResult load_from_string(const std::string& text) {
     r.boolean("input", "invert_camera_y", s.input.invert_camera_y);
     r.integer_in("audio", "master_volume", s.audio.master_volume, 0, 100);
     r.boolean("audio", "room_reverb", s.audio.room_reverb);
+    r.boolean("cheats", "block_saves", s.cheats.block_saves);
+    r.string("cheats", "rows", s.cheats.rows);
     r.boolean("overclock", "remember", s.overclock.remember);
     r.enumeration("overclock", "profile", s.overclock.profile, kOverclockProfiles);
     if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
@@ -962,6 +966,12 @@ std::string to_toml(const Settings& s) {
       << "master_volume = " << s.audio.master_volume << "\n"
       << "# room_reverb: the room echo the original console adds to 3D sounds (footsteps, enemies, ambience); off by default\n"
       << "room_reverb = " << (s.audio.room_reverb ? "true" : "false") << "\n\n"
+      << "[cheats]\n"
+      << "# Cheats are off at every launch (the master switch is never saved). The patch table is your own cheats.toml next to this file.\n"
+      << "# block_saves: while a cheat has been active in a session, the game's save writes are refused so cheats never reach your saves\n"
+      << "block_saves = " << (s.cheats.block_saves ? "true" : "false") << "\n"
+      << "# rows: the cheats you switched on, by id, comma-separated; they apply when you turn the master switch on\n"
+      << "rows = " << toml_lite::quote(s.cheats.rows) << "\n\n"
       << "[overclock]\n"
       << "# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can\n"
       << "# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.\n"
