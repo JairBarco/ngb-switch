@@ -17,6 +17,8 @@ const char* to_string(Sub s) {
         case Sub::Audio: return "audio";
         case Sub::Stacks: return "stacks";
         case Sub::Overlay: return "overlay";
+        case Sub::GpuCmd: return "gpu_cmd";
+        case Sub::GpuData: return "gpu_data";
         case Sub::System: return "system";
         case Sub::kCount: break;
     }

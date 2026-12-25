@@ -66,6 +66,9 @@ public:
         // Vulkan renderer, render thread, after each flip: its memory in bytes (rings of both contexts, render
         // targets, cached textures) for the memory ledger. Must be cheap and thread-safe.
         std::function<void(std::uint64_t rings, std::uint64_t targets, std::uint64_t textures)> memory_sample;
+        // Same moment, only for a backend that reports its own memory blocks (GpuBackend::memory_blocks(), deko3d): command memory
+        // and data blocks in bytes. Never called for Vulkan.
+        std::function<void(std::uint64_t cmd, std::uint64_t data)> memory_blocks_sample;
         // The presenter's clock: stamps each published GPU frame (GpuFrameRef::ready_ns) for the phase lock.
         std::int64_t (*clock_ns)() = nullptr;
         // Render split (rc8, src/pgraph/render_split.hpp; the game sets it from NGB_RENDER_SPLIT, on unless "0"): the renderer's calls go
