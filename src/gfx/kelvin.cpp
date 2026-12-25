@@ -1578,8 +1578,7 @@ void Kelvin::transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out) {
     // Screen space -> Vulkan clip space (xemu vsh.c epilogue: 1/16-pixel truncation, w kept away from 0, (1)).
     p.x = std::trunc(p.x * 16.0f) / 16.0f;
     p.y = std::trunc(p.y * 16.0f) / 16.0f;
-    if (!(std::fabs(p.w) >= 1e-20f)) p.w = p.w < 0 ? -1e-20f : 1e-20f;
-    if (std::isinf(p.w)) p.w = p.w < 0 ? -3.4e38f : 3.4e38f;
+    p.w = clamp_w(p.w, w_min_);   // NGB_PGRAPH_W_MIN (transform_ab.hpp); 1e-20 unless set
     const float zr = clip_max_ > 0 ? clip_max_ : 1.0f;
     out->pos[0] = (2.0f * p.x - s.w) / s.w * p.w;
     out->pos[1] = (2.0f * p.y - s.h) / s.h * p.w;
@@ -2213,11 +2212,12 @@ void Kelvin::draw_end() {
     // Renderers that write their own indices (index_gen) get the guest indices and the span base instead of a list.
     const bool gen = r_->index_gen();
     std::uint32_t gbase = 0;
-    const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_;
+    const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_ && guard_clip_ == 0.0f;
     const bool gpu_vp = raw_ok && exec_mode_ == 2 && r_->gpu_vp() &&
                         ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, gen ? nullptr : &vid, &vpd.attr,
                                        &vpd.vertices, &gbase);
-    const bool gpu = raw_ok && exec_mode_ != 2 && r_->gpu_ff() &&
+    // NGB_PGRAPH_CPU_SKIN (transform_ab.hpp, opt-in): skinned FF draws take the CPU transform.
+    const bool gpu = raw_ok && exec_mode_ != 2 && r_->gpu_ff() && !(cpu_skin_ && skin_mode_ != 0) &&
                      ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, gen ? nullptr : &vid, &ffd.attr,
                                     &ffd.vertices, &gbase);
     const bool on_gpu = gpu || gpu_vp;
@@ -2343,6 +2343,8 @@ void Kelvin::draw_end() {
         log_(b);
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
+    // NGB_PGRAPH_GUARD_CLIP (opt-in): in-front triangles beyond the guard band are clipped here, for every renderer.
+    if (guard_clip_ > 0.0f && !on_gpu) st_.guard_clipped += guard_clip(v, idx, guard_clip_);
     note_render_target();
     note_zeta(true);
     ngb::prof::RenderScope record_phase(ngb::prof::kRecord);

@@ -434,6 +434,7 @@ class ConsoleReport:
     warnings: List[str] = field(default_factory=list)
     shader_recipes: int = 0   # recipes in cache/shader-recipes.bin (0: none shipped)
     pipeline_seed: int = 0    # bytes of cache/pipeline-seed.bin (0: none shipped)
+    combiner_programs: int = 0   # programs in cache/combiner-pack-dk.bin (0: none shipped; deko3d uses the uber combiner)
 
 
 def _tree_totals(root: str):
@@ -478,7 +479,8 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
                      provenance: Optional[dict] = None, cache_dir: Optional[str] = None, offline: bool = False,
                      settings_template: str = DEFAULT_SETTINGS, log=None, forwarder=None,
                      zpack_version: Optional[int] = None, profile: bool = True,
-                     recipes=None, pipeline_seed: Optional[str] = None) -> ConsoleReport:
+                     recipes=None, pipeline_seed: Optional[str] = None,
+                     combiner_pack: Optional[str] = None) -> ConsoleReport:
     """Write the console package into package_dir (outside any git work tree). compress=True packs game/ with zpack
     when the NRO can read it; an NRO without the zpack reader gets plain copies and a warning."""
     log = log or (lambda m: None)
@@ -557,6 +559,13 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
             with open(os.path.join(app, "cache", recipes_mod.SHIPPED_NAME), "wb") as fh:
                 fh.write(recipe_bytes)
             rep.shader_recipes = shipped
+        if combiner_pack:   # cache/combiner-pack-dk.bin: the deko3d backend's specialised combiners (dkpack.py)
+            from . import dkpack
+            n = dkpack.pack_programs(combiner_pack)
+            if n <= 0:
+                raise PackageError("%s is not a combiner pack" % combiner_pack)
+            shutil.copyfile(combiner_pack, os.path.join(app, "cache", dkpack.PACK_NAME))
+            rep.combiner_programs = n
         if seed_bytes:   # cache/pipeline-seed.bin: loaded only when the card has no pipeline cache of this driver yet
             shutil.copyfile(pipeline_seed, os.path.join(app, "cache", recipes_mod.SEED_NAME))
             rep.pipeline_seed = seed_bytes
@@ -640,6 +649,7 @@ def assemble_console(package_dir: str, nro: str, game_files: str, compress: bool
             "warnings": warnings,
             "shader_recipes": rep.shader_recipes,   # count only (the list itself is game-derived)
             "pipeline_seed": rep.pipeline_seed,     # size only (the blob is game-derived)
+            "combiner_programs": rep.combiner_programs,   # count only (the pack is game-derived)
             # Hashes and sizes only (no game content); `ngb package --verify` checks every entry.
             "file_list": file_entries(tmp, sorted(listing)),
         }

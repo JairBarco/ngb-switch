@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // XAPI fibers for lifted code (src/recomp_rt/rt_fibers.*) on the synthetic lift fixture: a thread converted to a
 // fiber switches to a fiber built the way CreateFiber builds one, the fiber starts at its start thunk, switches back,
-// and is resumed where it switched. Guest memory, records and the TLS layout are synthetic. No game data.
+// and is resumed where it switched. Guest memory, records and the TLS layout are synthetic. No game data. The Makefile
+// runs it again with NGB_SCHED_FAST=1 (the record cache of fiber_of): a freed record must never be answered from it.
 #include <string>
 #include <vector>
 

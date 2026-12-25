@@ -52,6 +52,32 @@ TEST(cpu_frames_match_the_reference) {
     gf.stop();
 }
 
+// Self-test hook: on_flip is called once per presented flip with a counter from 1 and a reader of that frame; without it nothing
+// is called and the frame is the same.
+TEST(on_flip_reports_each_flip_and_reads_the_frame_on_request) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    std::vector<std::uint64_t> seen;
+    int read_w = 0, read_h = 0;
+    std::size_t read_bytes = 0;
+    o.on_flip = [&](std::uint64_t flip, const GameFrames::Options::FrameReader& rd) {
+        seen.push_back(flip);
+        if (flip == 2) {   // only the checkpoint flip reads the frame back
+            std::vector<std::uint8_t> rgba;
+            if (rd(&rgba, &read_w, &read_h)) read_bytes = rgba.size();
+        }
+    };
+    CHECK(gf.start_cpu(o));
+    ngbt_nv::Stream s = ngbt_nv::scene_clear();
+    feed(gf, s);
+    ngbt_nv::Stream s2 = ngbt_nv::scene_clear();
+    feed(gf, s2);
+    gf.stop();
+    CHECK(seen == (std::vector<std::uint64_t>{1, 2}));
+    CHECK(read_w > 0 && read_h > 0 && read_bytes == static_cast<std::size_t>(read_w) * read_h * 4);
+}
+
 // Lab "Capture next frame" (src/pgraph/frame_capture.hpp): armed, the frame after the next flip is written with the
 // Kelvin state at its start, its methods, RAMIN and guest RAM; it replays to the image the stream draws. Synthetic
 // stream and RAM only.
@@ -71,6 +97,7 @@ TEST(capture_next_frame_writes_a_replayable_file) {
                }},
                static_cast<std::uint32_t>(ram.size()));
     const std::string path = "capture-test.ngbcap";   // the test directory; removed below
+    gf.set_capture_context([] { return std::string("context clocks=test\n"); });
     CHECK(gf.arm_capture(path, "test"));
     CHECK(!gf.arm_capture(path, "test"));   // one pending capture at a time
     feed(gf, ngbt_nv::scene_clear());       // its flip starts the capture
@@ -87,6 +114,17 @@ TEST(capture_next_frame_writes_a_replayable_file) {
     std::string err;
     CHECK(ngb::gfx::nv_capture_read(bytes.data(), bytes.size(), &c, &err));
     std::remove(path.c_str());
+    // R5: the captured frame's own reference image and its settings/clock record, next to the capture.
+    std::vector<std::uint8_t> png, txt;
+    CHECK(ngb::gfx::read_file_bytes(path + ".ref.png", &png) && png.size() > 8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G');
+    CHECK(ngb::gfx::read_file_bytes(path + ".settings.txt", &txt));
+    const std::string rec(txt.begin(), txt.end());
+    CHECK(rec.find("capture=" + path) != std::string::npos && rec.find("meta=test") != std::string::npos &&
+          rec.find("renderer=cpu") != std::string::npos && rec.find("quality scale=") != std::string::npos &&
+          rec.find("ref=png") != std::string::npos && rec.find("wall=") != std::string::npos &&
+          rec.find("context clocks=test") != std::string::npos);
+    std::remove((path + ".ref.png").c_str());
+    std::remove((path + ".settings.txt").c_str());
     CHECK(c.meta == "test");
     CHECK(c.ram == ram);
     CHECK_EQ(c.ramin.size(), 0x100000u);

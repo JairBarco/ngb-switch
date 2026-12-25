@@ -71,3 +71,19 @@ console, boot, and the RomFS read speed. Those need one console run by the found
 
 Feasible, medium effort. Blockers: the founder's `prod.keys` at `~/ngb-local/keys/prod.keys` (absent), hacBrewPack
 on macOS arm64, FAT32 split, one console test. The reader change is a game-data path and goes to its own PR.
+
+## Amendment (RC13, 2026-12-25): cache files and test inputs in the RomFS
+
+A test build installs as one NSP, with nothing copied to the SD card.
+- **Cache files.** `make-title-nsp --game-dir` puts the package's `cache/` files beside the game folder into
+  `romfs:/ngb/`: `shader-recipes.bin`, `pipeline-seed.bin` and, new, the deko3d `combiner-pack-dk.bin` (only with at
+  least one program). The game reads each from `sdmc:/switch/ngb-switch/cache` first, then from `romfs:/ngb/`
+  (src/switch/boot).
+- **Test inputs.** `--test-dir <local folder>` (needs `--game-dir`) places test inputs in `romfs:/ngb/test/`, in a fixed
+  layout (`titlensp.TEST_LAYOUT`):
+  - `route.txt` (required): the self-test route;
+  - `captures/<name>.ngbcap`, each with its `<name>.ngbcap.ref.pam` (optional);
+  - `defaults.txt` (optional): ngb-env.txt lines the test build starts with.
+  Anything else, a symlink, or a capture without its reference is an error.
+- These inputs are game-derived. The folder is local; it is never in the repository or in CI. Reading `romfs:/ngb/test/`
+  at run time is the game side's job (the self-test session and the in-game Lab actions).

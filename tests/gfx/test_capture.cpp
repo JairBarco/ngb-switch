@@ -5,6 +5,7 @@
 #include "nv_streams.hpp"
 #include "test_util.hpp"
 #include "../../src/gfx/image.hpp"
+#include "../../src/gfx/capture_check.hpp"
 #include "../../src/gfx/nv_capture.hpp"
 
 #include <functional>
@@ -233,6 +234,28 @@ TEST(capture_replays_to_the_same_image) {
             CHECK(same(want, got));
         }
     }
+}
+
+TEST(capture_check_judges_against_a_reference) {   // the rule ngb-dk-replay and the ngb-dkreplay NRO share
+    ngbt_nv::Stream s = ngbt_nv::scene_textured_quad();
+    Image want;
+    CHECK(direct(s, &want));
+    const NvCapture c = capture_of(ngbt_nv::scene_textured_quad(), 0);
+    NvCpuRenderer r;
+    const CaptureCheck same_ref = check_capture(c, r, &want, CaptureCheckLimits{}, Kelvin::ShadowPolicy::Legacy);
+    CHECK(same_ref.pass && same_ref.read && same_ref.compared && same_ref.flips == 1 && same_ref.max_delta == 0);
+    CHECK(capture_check_line("q", same_ref).find("result=PASS") != std::string::npos);
+    Image off = want;
+    for (std::size_t i = 0; i < off.rgba.size(); i += 4) off.rgba[i] = static_cast<std::uint8_t>(off.rgba[i] ^ 0x80);
+    NvCpuRenderer r2;
+    const CaptureCheck bad = check_capture(c, r2, &off, CaptureCheckLimits{}, Kelvin::ShadowPolicy::Legacy);
+    CHECK(!bad.pass && bad.max_delta == 128 && capture_check_line("q", bad).find("result=FAIL") != std::string::npos);
+    NvCpuRenderer r3;
+    const CaptureCheck none = check_capture(c, r3, nullptr, CaptureCheckLimits{}, Kelvin::ShadowPolicy::Legacy);
+    CHECK(none.pass && !none.compared && capture_check_line("q", none).find("ref=none") != std::string::npos);
+    Image small(4, 4);
+    NvCpuRenderer r4;
+    CHECK(!check_capture(c, r4, &small, CaptureCheckLimits{}, Kelvin::ShadowPolicy::Legacy).pass);
 }
 
 // NGB_CAPTURE_SYNTH_OUT=path: also writes the synthetic textured-quad capture there (make -C src/gfx test replays it

@@ -9,14 +9,14 @@ BUILD ?= build
 T := ../../tests/present
 O := ../overlay
 
-SRC := presenter.cpp hello_scene.cpp boot_scene.cpp vk_caps.cpp vk_wsi.cpp frame_pacing.cpp \
+SRC := presenter.cpp overlay_draw.cpp hello_scene.cpp boot_scene.cpp vk_caps.cpp vk_wsi.cpp frame_pacing.cpp \
        $(O)/font.cpp $(O)/drawlist.cpp $(O)/loc.cpp $(O)/menu.cpp $(O)/menu_view.cpp $(O)/perf_overlay.cpp $(O)/frame_hud.cpp \
        $(O)/overlay.cpp $(O)/raster.cpp $(O)/png.cpp $(O)/scenes.cpp $(O)/pause.cpp $(O)/session.cpp \
        ../settings/settings.cpp ../settings/toml_lite.cpp ../gfx/frame_stats.cpp ../gfx/frame_pacer.cpp \
        ../platform/input_map.cpp ../platform/overclock.cpp ../platform/perf_config.cpp
 HDR := $(wildcard *.hpp) $(wildcard $(O)/*.hpp) $(wildcard ../settings/*.hpp) $(wildcard ../gfx/*.hpp) ../platform/input_map.hpp ../platform/overclock.hpp ../platform/perf_config.hpp
 OBJ := $(addprefix $(BUILD)/obj/,$(subst /,_,$(subst ../,,$(SRC:.cpp=.o))))
-TESTS := test_present test_cadence_follow test_present_scheduler test_vk_caps test_vk_wsi test_frame_pacing test_render_pacing test_quality_map test_effective_state test_boot_splash test_boot_splash_bg test_boot_ui
+TESTS := test_present test_cadence_follow test_present_scheduler test_vk_caps test_vk_wsi test_frame_pacing test_render_pacing test_quality_map test_effective_state test_overlay_draw test_boot_splash test_boot_splash_bg test_boot_ui
 
 all: $(addprefix $(BUILD)/,$(TESTS))
 

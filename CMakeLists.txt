@@ -32,12 +32,12 @@ add_library(ngb_platform STATIC
   src/platform/audio_mixer.cpp src/platform/audio_resample.cpp src/platform/audio_ring.cpp src/platform/audio_sink.cpp
   src/platform/diag_log.cpp src/platform/event_trace.cpp src/platform/prof_sampler.cpp src/platform/profiler.cpp src/platform/diag_report.cpp src/platform/input_map.cpp src/platform/json_writer.cpp
   src/platform/log_format.cpp src/platform/overclock.cpp src/platform/perf_config.cpp src/platform/path_map.cpp src/platform/spin.cpp src/platform/thread_cores.cpp
-  src/platform/xbox_pad_bridge.cpp src/platform/input_pump.cpp)
-target_sources(ngb_platform PRIVATE src/platform/input_script.cpp)
+  src/platform/xbox_pad_bridge.cpp src/platform/input_pump.cpp src/platform/renderer_guard.cpp)
+target_sources(ngb_platform PRIVATE src/platform/input_script.cpp src/platform/selftest.cpp src/platform/selftest_session.cpp)
 target_include_directories(ngb_platform PUBLIC src/platform)
 target_compile_options(ngb_platform PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(ngb_platform PUBLIC ngb_settings)
-foreach(t input audio adpcm paths save applet diag pad_bridge skip_intro input_script thread_cores input_pump overclock perf_config diag_log guest_rate env_file env_edit log_bundle profiler event_trace)
+foreach(t input audio adpcm paths save applet diag pad_bridge skip_intro input_script thread_cores input_pump renderer_guard overclock perf_config diag_log guest_rate env_file env_edit log_bundle profiler event_trace selftest selftest_session)
   add_executable(platform_${t}_test tests/platform/test_${t}.cpp)
   target_link_libraries(platform_${t}_test PRIVATE ngb_platform Threads::Threads)
   target_compile_options(platform_${t}_test PRIVATE -Wall -Wextra)

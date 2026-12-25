@@ -77,7 +77,7 @@
 #include <cstring>
 #include "mem_budget.hpp"
 #include "input_pump.hpp"
-#include "skip_intro.hpp"
+#include "intro_skip.hpp"
 #include "io_worker.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
@@ -87,9 +87,12 @@
 #include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
+#include "cheats.hpp"
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
 #include "env_file.hpp"
+#include "renderer_guard.hpp"
+#include "selftest_stdio.hpp"
 #include "env_edit.hpp"
 #include "log_bundle.hpp"
 #include <ctime>
@@ -686,6 +689,10 @@ u64 used_memory() {
 // The renderer on the presenter's Vulkan device when there is one and the build has the shaders, else on the CPU. The
 // caller installs its tap (GameFrames::install) and opens the renderer gate.
 // `native`: an open deko3d backend (NGB_GFX_BACKEND=deko3d; the display is on the framebuffer presenter then), or null.
+// The self-test chain's session (selftest_session.hpp) when ngb-env.txt has NGB_SELFTEST=1 and a mode runs, else null. Read on the
+// render thread by the on_flip hook below.
+platform::selftest::Session* g_selftest = nullptr;
+
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
                                  uint64_t target_budget, uint64_t texture_budget, const std::string& root,
                                  std::unique_ptr<pgraph::GpuBackend> native) {
@@ -693,6 +700,10 @@ boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<
     boot::GameFrames* gf = new boot::GameFrames;
     boot::GameFrames::Options o;
     o.clock_ns = &now_ns;   // stamps each published frame (phase lock)
+    if (g_selftest)   // self-test only: checkpoints read the frame back on the render thread
+        o.on_flip = [](std::uint64_t flip, const boot::GameFrames::Options::FrameReader& rd) {
+            g_selftest->on_flip(flip, static_cast<std::int64_t>(now_ms()), rd);
+        };
     o.on_render_thread = [] {
         pin_off_guest(g_cores.ideal(platform::ThreadRole::Render));
         g_render_thread.store(threadGetCurHandle(), std::memory_order_release);   // CPU time for the frame-time readout
@@ -969,12 +980,14 @@ int main(int argc, char** argv) {
     ngb_boot_set_vblank_pacing(1, [](void* u) { static_cast<platform::InputPump*>(u)->on_guest_vblank(); }, &pump);
     // Optional skip_intro (default off, OPEN_QUESTIONS BOOT-SKIP): Start is held twice at fixed guest times, the two
     // presses a player makes to get past the game's notice screens and intro movie. Controller input only.
-    if (settings::load_from_file(root + "/settings.toml").settings.general.skip_intro) {
-        pad_bridge.set_start_inject([](void*) {
-            return platform::SkipIntro::start_down(static_cast<std::int64_t>(ngb_boot_guest_ms()));
-        }, nullptr);
-        milestone("SKIP_INTRO", "on first_ms=" + std::to_string(platform::SkipIntro::kFirstMs) +
-                                    " second_ms=" + std::to_string(platform::SkipIntro::kSecondMs));
+    // The press times come from the game layer through platform::intro_skip_schedule() (game_ngb.cpp); null = this game has none.
+    const platform::IntroSkipSchedule* skip_schedule = platform::intro_skip_schedule();
+    if (skip_schedule && settings::load_from_file(root + "/settings.toml").settings.general.skip_intro) {
+        pad_bridge.set_start_inject([](void* ctx) {
+            return static_cast<const platform::IntroSkipSchedule*>(ctx)->start_down(static_cast<std::int64_t>(ngb_boot_guest_ms()));
+        }, const_cast<platform::IntroSkipSchedule*>(skip_schedule));
+        milestone("SKIP_INTRO", "on first_ms=" + std::to_string(skip_schedule->first_ms) +
+                                    " second_ms=" + std::to_string(skip_schedule->second_ms));
     }
     {
         std::string how;
@@ -1112,17 +1125,75 @@ int main(int argc, char** argv) {
     boot_progress_set_background(BootStage::Graphics, "opening the display");
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
-    // The GPU backend (RC12 spec 7.4): Vulkan on NXVK unless NGB_GFX_BACKEND=deko3d asks for the native one and it
-    // opens. deko3d is opened first and alone: when it fails it is closed again and the display opens on NXVK as if it
-    // had not been asked for (GFX_BACKEND says so). Without the variable nothing here runs or logs.
-    std::unique_ptr<pgraph::GpuBackend> native_gpu;
-    {
+    // The GPU backend (RC12 spec 7.4, RC13 Renderer row): the built-in default is Vulkan on NXVK. deko3d is used when
+    // NGB_GFX_BACKEND=deko3d (ngb-env.txt, Lab) or, with no variable, settings.toml's general.renderer asks for it, and it
+    // opens (platform::decide_renderer also covers the crash-loop guard). deko3d is opened first and alone: when it fails it
+    // is closed again and the display opens on NXVK as if it had not been asked for (GFX_BACKEND says so). With the default
+    // nothing here runs or logs. If the built-in default ever changes, this comment and Lab's "Default" entry (which only
+    // removes the NGB_GFX_BACKEND line: the setting decides again) are the places to update.
+    // Self-test chain (RC13, src/platform/selftest_session.hpp): everything below is OFF unless ngb-env.txt has NGB_SELFTEST=1.
+    // begin() picks this launch's mode and sets its env (NGB_GFX_BACKEND, ...), so it runs before the backend is chosen. Static: the
+    // render thread may still call it while main returns.
 #if NGB_HAVE_DEKO3D
-        const bool dk_built = true;
+    static platform::selftest::BuildHost st_host(true);
 #else
-        const bool dk_built = false;
+    static platform::selftest::BuildHost st_host(false);
 #endif
-        const pgraph::GpuBackendChoice choice = pgraph::choose_gpu_backend(std::getenv("NGB_GFX_BACKEND"), dk_built);
+    static platform::selftest::StdioSessionIo st_io;
+    static platform::selftest::Session st_session(platform::selftest::config_from([](const char* k) { return std::getenv(k); }),
+                                                  platform::selftest::default_modes(), st_host, st_io, root + "/selftest");
+    bool st_on = false;
+    {
+        ::mkdir((root + "/selftest").c_str(), 0777);
+        st_on = st_session.begin(static_cast<std::int64_t>(now_ms()));
+        if (st_on) {
+            setenv("NGB_PUSHER", "sync", 0);   // deterministic pusher unless the file chose one (ADR 0033)
+            g_selftest = &st_session;
+            milestone("SELFTEST", "mode=" + st_session.mode_id());
+        }
+    }
+    bool st_ended = false;
+    if (st_on && st_session.has_route())   // self-test route (after the session exists; the bridge is only published from this thread, later in the main loop): its scripted pad merged into the real one (never while the menu is open)
+        pad_bridge.set_pad_inject([](void* u, int port) {
+            return static_cast<platform::selftest::Session*>(u)->pad(static_cast<unsigned>(port), static_cast<std::int64_t>(ngb_boot_guest_ms()));
+        }, &st_session);
+    std::unique_ptr<pgraph::GpuBackend> native_gpu;
+#if NGB_HAVE_DEKO3D
+    const bool dk_built = true;
+#else
+    const bool dk_built = false;
+#endif
+    // RC13 Renderer row: settings.toml (general.renderer) chooses the backend unless NGB_GFX_BACKEND is set (an explicit test
+    // override: no guard, no settings rewrite). deko3d from the settings is guarded: a marker lives from here to the first game
+    // frame; a launch that finds it knows the last deko3d launch ended early and goes back to Vulkan (settings rewritten, a
+    // notice in the menu). A deko3d that cannot open does the same.
+    const char* env_backend = std::getenv("NGB_GFX_BACKEND");
+    const bool backend_forced = env_backend && *env_backend;
+    platform::RendererGuard renderer_guard(root + "/settings.toml.renderer-active");
+    bool renderer_fell_back = false;
+    auto renderer_fall_back = [&](const std::string& why) {
+        renderer_fell_back = true;
+        std::string err;
+        if (!settings::fall_back_to_vulkan(root + "/settings.toml", &err)) milestone("GFX_BACKEND", "settings not rewritten: " + err);
+        milestone("GFX_BACKEND", "requested=deko3d fallback=vulkan reason=\"" + why + "\" source=settings");
+    };
+    {
+        const bool settings_deko3d =
+            settings::load_from_file(root + "/settings.toml").settings.general.renderer == settings::RendererBackend::Deko3d;
+        // The crash-loop guard covers deko3d however it was asked for (setting or the NGB_GFX_BACKEND override): see decide_renderer.
+        const platform::RendererDecision rd = platform::decide_renderer(env_backend, settings_deko3d, renderer_guard.marker_present());
+        if (rd.consume_marker) renderer_guard.previous_launch_crashed();
+        if (rd.fell_back) {
+            if (rd.env_ignored) {
+                renderer_fell_back = true;   // the menu notice too
+                milestone("GFX_BACKEND", "requested=deko3d fallback=vulkan reason=\"the last deko3d launch ended before the first game frame\" "
+                                         "source=env NGB_GFX_BACKEND ignored for this boot (remove the line or set Lab > Renderer to Default)");
+            } else
+                renderer_fall_back("the last deko3d launch ended before the first game frame");
+        }
+        const pgraph::GpuBackendChoice choice =
+            pgraph::choose_gpu_backend(rd.deko3d ? "deko3d" : (backend_forced && !rd.env_ignored && !rd.fell_back) ? env_backend : nullptr, dk_built);
+        if (rd.guarded && choice.kind == pgraph::GpuBackendKind::Deko3d) renderer_guard.arm();
         const char* ff = std::getenv("NGB_GFX_DEKO3D_FAIL");
         std::string line;
         native_gpu = pgraph::open_native_backend(choice, ff && ff[0] == '1', [&](std::string* err) -> std::unique_ptr<pgraph::GpuBackend> {
@@ -1137,7 +1208,11 @@ int main(int argc, char** argv) {
             std::size_t programs = 0;
             for (const std::string& p : {root + "/cache/combiner-pack-dk.bin", std::string("romfs:/ngb/combiner-pack-dk.bin")})
                 if (!programs) programs = dk->load_combiner_pack(p.c_str());
-            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs));
+            milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs) +
+                                      " scratch_per_warp=" + std::to_string(dk->scratch_per_warp()) +
+                                      " queue_mb=" + std::to_string((dk->queue_bytes() + (1u << 19)) >> 20) +
+                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20) +
+                                      " cmd_mb=" + std::to_string(sw::DkNvRenderer::kCmdBytes >> 20));
             return dk;
 #else
             *err = "not built in";
@@ -1145,6 +1220,11 @@ int main(int argc, char** argv) {
 #endif
         }, &line);
         if (!line.empty()) milestone("GFX_BACKEND", line);
+        if (rd.guarded && !native_gpu) {   // not built in, or the open failed (open_native_backend already fell back at runtime)
+            renderer_guard.disarm();
+            renderer_fall_back("deko3d did not start");
+        }
+        if (st_on) st_session.on_backend(line);   // M0 checks the fallback with it (also when the line is empty)
     }
     present::Presenter* active =
         display.open(mode, [&](const char* n, const std::string& d) { milestone(n, d); }, native_gpu != nullptr);
@@ -1155,6 +1235,21 @@ int main(int argc, char** argv) {
         return console_fallback(argc, argv, version, threaded ? &job : nullptr);
     }
     present::Presenter* pres = active;   // R-06 may switch it to the framebuffer presenter mid-run
+#if NGB_HAVE_DEKO3D
+    // RC13: with the deko3d renderer the presenter that records on its device replaces the framebuffer one (zero-copy present).
+    // Either factory returning null keeps the framebuffer presenter: nothing else changes. Before the renderer starts, so its
+    // snapshot path is chosen with the consumer active.
+    if (native_gpu) {
+        if (present::Presenter* dk = display.open_deko3d(static_cast<sw::DkNvRenderer&>(*native_gpu), nwindowGetDefault(), mode,
+                                                         [&](const char* n, const std::string& d) { milestone(n, d); }))
+            pres = dk;
+        else {
+            milestone(ms::kFail, "display-open after deko3d, console fallback");
+            ml.close();
+            return console_fallback(argc, argv, version, threaded ? &job : nullptr);
+        }
+    }
+#endif
     milestone(ms::kDisplayOk, std::string("backend=") + pres->backend_name() + " guest_ms=" + std::to_string(ngb_boot_guest_ms()));
     // Fresh card: the first process only formats the title's cache partition and asks to reboot into itself (about 7 ms
     // of guest time in). The guest is long done by now (the display took far longer), so the renderer and audio would be
@@ -1294,6 +1389,13 @@ int main(int argc, char** argv) {
     sc.mode = to_settings(mode);
     sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
+    sc.renderer_fell_back = renderer_fell_back;
+    bool restart_wanted = false;   // the Renderer row's "Save and restart": chain-load this NRO after the normal exit
+    sc.restart = [&restart_wanted] {
+        restart_wanted = true;
+        return static_cast<bool>(envHasNextLoad());
+    };
+    sc.caps.renderer_choice = dk_built;   // the Renderer row only where deko3d is built in
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
     // The pause gate lives in boot_runtime.cpp; this adapter forwards to it through the C interface.
@@ -1311,6 +1413,36 @@ int main(int argc, char** argv) {
     session.set_clock_baseline(clock_base);
     session.set_cpu_boost(perf.boost() == platform::CpuBoost::FastLoad);
     g_oc_diag = &diag_log;            // OC_RESTORE lines of the applet hook, abort and crash paths
+    // RC13 Cheats (docs/architecture/CHEATS.md). Off at every launch: the engine is made once the game image is known, with the rows
+    // of the user's own <root>/cheats.toml for it; the master switch starts off and is never stored. Applied through the guest
+    // memory window; while any cheat has been applied and "block saves" is on, the kshim gate makes the save folders read-only.
+    const cheats::Table cheat_table = cheats::load_file(root + "/cheats.toml");
+    for (const std::string& w : cheat_table.warnings) milestone("CHEATS", "table warning: " + w);
+    static cheats::FnPatcher cheat_patcher([](std::uint32_t va, std::uint32_t len) { return ngb_boot_guest_ptr(va, len); });
+    std::unique_ptr<cheats::Engine> cheat_engine;
+    bool cheat_gate_on = false;
+    auto cheat_sync = [&] {   // the save gate and the badge follow the engine (any change of master, rows or the preference)
+        const bool block = cheat_engine && cheat_engine->save_blocked(session.applied().cheats.block_saves);
+        if (block != cheat_gate_on) {
+            cheat_gate_on = block;
+            ngb_boot_set_saves_blocked(block ? 1 : 0);
+            milestone("CHEATS", block ? "saves blocked (a cheat was applied)" : "saves unblocked");
+        }
+        session.set_cheat_badge(cheat_engine && cheat_engine->active_count() > 0);
+    };
+    session.menu().hooks.cheat_master = [&](bool on) {
+        if (!cheat_engine) return false;
+        const bool ok = cheat_engine->set_master(on);
+        milestone("CHEATS", std::string("master=") + (on ? "on" : "off") + " active=" + std::to_string(cheat_engine->active_count()));
+        cheat_sync();
+        return ok;
+    };
+    session.menu().hooks.cheat_row = [&](int i, bool on) {
+        if (!cheat_engine) return false;
+        const bool ok = cheat_engine->set_row(static_cast<std::size_t>(i), on);
+        cheat_sync();
+        return ok;
+    };
     platform::overclock_set_restore_log([](const std::string& l) { if (g_oc_diag) g_oc_diag->crash(l); });
     // After apm accepted another official configuration (dock change, focus back): that configuration is the stock now.
     auto rebase = [&](const char* where) {
@@ -1322,6 +1454,7 @@ int main(int argc, char** argv) {
                   " gpu_mhz=" + std::to_string(b.hz[1] / 1000000u) + " emc_mhz=" + std::to_string(b.hz[2] / 1000000u));
     };
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    std::function<std::string()> capture_state;   // Lab capture context (preset, dock, overclock); set once preset_label / oc_name exist; main thread only
     {   // Settings > Experiments (Lab tab): the A/B switches of ngb-env.txt and Export logs (src/platform/env_edit.hpp, log_bundle.hpp).
         std::vector<std::string> launch;
         for (const overlay::Experiment& e : overlay::experiments()) {
@@ -1374,6 +1507,7 @@ int main(int argc, char** argv) {
             if (localtime_r(&t, &tmv)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
             else std::snprintf(stamp, sizeof stamp, "%llu", static_cast<unsigned long long>(t));
             const std::string path = dir + "/frame-" + stamp + ".ngbcap.zst";
+            if (capture_state) { frames.set_capture_context([s = capture_state()] { return s; }); }   // snapshot on this thread
             const bool ok = frames.arm_capture(path, std::string("ngb-switch ") + version + " " + stamp + " renderer=" +
                                                          boot::GameFrames::kind_name(frames.kind()));
             *r = ok ? path : "a capture is pending or the renderer is not running";
@@ -1618,6 +1752,9 @@ int main(int argc, char** argv) {
         const int o = static_cast<int>(session.overclock_profile());
         return oc_names[o >= 0 && o < 4 ? o : 0];
     };
+    capture_state = [&] {
+        return std::string("preset=") + preset_label + "\ndock=" + present::mode_name(pres->mode()) + "\noverclock=" + oc_name() + "\n";
+    };
     {
         char fw[32];
         const u32 hv = hosversionGet();
@@ -1673,7 +1810,10 @@ int main(int argc, char** argv) {
     std::unique_ptr<pgraph::Compositor> compositor;   // the seam (src/pgraph/compositor.hpp); Vulkan here, deko3d plugs in later
     boot::GpuFrameRef gpu_frame;
     bool have_gpu_frame = false;
-    if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
+    if (std::unique_ptr<pgraph::Compositor> dkc = display.take_deko3d_compositor()) {   // RC13: made with the deko3d presenter
+        compositor = std::move(dkc);
+        milestone("PRESENT_PATH", "zero-copy deko3d");
+    } else if (frames.kind() == boot::GameFrames::Kind::Vulkan && display.vulkan()) {
         sw::VkBackend* vk = display.vulkan();
         pgraph::VkShared d;
         d.gipa = sw::VkBackend::instance_proc_addr();
@@ -2455,7 +2595,30 @@ int main(int argc, char** argv) {
             bc.details_on = boot_ui.view() == present::BootView::Full;
             session.set_boot_context(bc);
         }
+        if (!cheat_engine) {   // RC13: once the image hash is known (the boot loads it early), the table's rows for it
+            char h[48];
+            if (ngb_boot_game_image_hash(h, sizeof h) > 0) {
+                const std::string disc_hash = h;
+                const std::vector<cheats::Row>& rows = cheats::rows_for(cheat_table, disc_hash);
+                cheat_engine.reset(new cheats::Engine(cheat_patcher, rows));
+                std::vector<overlay::CheatText> texts;
+                const std::string wanted = "," + session.applied().cheats.rows + ",";
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    texts.push_back({rows[i].id, rows[i].label, rows[i].help});
+                    if (wanted.find("," + rows[i].id + ",") != std::string::npos) cheat_engine->set_row(i, true);   // a wish until the master is on
+                }
+                session.menu().set_cheat_rows(std::move(texts));
+                milestone("CHEATS", "rows=" + std::to_string(rows.size()) + " master=off");   // the hash itself is not logged
+            }
+        }
         const overlay::OverlayOutput out = session.update(dt, pf);
+        if (session.take_cheat_kill() && cheat_engine) {   // ZL+ZR+Minus held for a second, menu open or not
+            cheat_engine->kill();
+            session.menu().cheats_killed();
+            milestone("CHEATS", "killed by chord: every patch reverted, master off");
+            cheat_sync();
+        }
+        session.set_cheat_kill_armed(cheat_engine && cheat_engine->master());   // takes effect from the next frame
         if (session.menu().is_open() != was_open) {
             was_open = session.menu().is_open();
             if (was_open) refresh_effective(now_ms());
@@ -2471,6 +2634,7 @@ int main(int argc, char** argv) {
             f.block = out.block_game_input;
             f.chord = out.chord;
             f.swallow = out.swallow;
+            f.kill_chord = cheat_engine && cheat_engine->master() ? platform::kCheatKillChord : 0;   // RC13: hidden from the game while held
             f.cfg = platform::input_config_from(session.applied().input);
             pump.set_filter(f);
             platform::RumbleValue rv;
@@ -2520,6 +2684,18 @@ int main(int argc, char** argv) {
         if (setup_exit_at && now_ms() >= setup_exit_at) {
             milestone("EXIT", "reason=first-boot-setup-done");
             break;
+        }
+        // Self-test: the mode is over (checkpoints done, watchdog, or its time): write the result, then leave through the normal quit
+        // path below (saves flush); the next mode starts by chain-loading this NRO again.
+        if (st_on && !st_ended) {
+            const std::string why = st_session.should_end(static_cast<std::int64_t>(now_ms()));
+            if (!why.empty()) {
+                st_ended = true;
+                const bool more = st_session.end(st_session.verdict(why));
+                milestone("SELFTEST_END", "why=" + why + " more=" + (more ? "1" : "0"));
+                if (more && !set_next_load_self(argv0, 0)) milestone("SELFTEST_END", "relaunch=unavailable");
+                session.request_exit();
+            }
         }
         // Quitting is deliberate (quit_policy.hpp): the menu's Exit entry, '+' and '-' held 3 s, or '+' held 2 s on a stalled or
         // detailed boot before the first game frame. A short '+' is the game's Start and never gets here.
@@ -2623,7 +2799,7 @@ int main(int argc, char** argv) {
             have_game_frame = game_frame_ever = true;
             milestone("FIRST_GAME_FRAME", std::to_string(game_frame.w) + "x" + std::to_string(game_frame.h));
         }
-        if (game_frame_ever) session.game_frame_seen();   // ends a crash loop before the first game frame (Session::boot_safe_mode)
+        if (game_frame_ever) { session.game_frame_seen(); renderer_guard.disarm(); }   // ends a crash loop before the first game frame (Session::boot_safe_mode)
         {   // Overclock read-back (diagnostics only): clocks as the system reports them right after a profile change, then 2 / 10 / 30 s
             // later, to show whether the rates moved at all and whether the system took them back (apm reasserting its own).
             static settings::OverclockProfile oc_seen = settings::OverclockProfile::Off;
@@ -2763,6 +2939,9 @@ int main(int argc, char** argv) {
         if (gpu_path) {
             presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                 pgraph::GpuFrameHandle f;
+                f.kind = gpu_frame.kind;
+                f.aux[0] = gpu_frame.aux[0];
+                f.aux[1] = gpu_frame.aux[1];
                 f.image = gpu_frame.image;
                 f.view = gpu_frame.view;
                 f.format = gpu_frame.format;
@@ -2781,7 +2960,7 @@ int main(int argc, char** argv) {
                 }
                 return recorded;
             });
-            if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
+            if (!presented && !recorded && !display.gpu_fatal()) {
                 // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
                 milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor->error());
                 frames.set_gpu_present(false);
@@ -2802,9 +2981,7 @@ int main(int argc, char** argv) {
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
-#if NGB_HAVE_VULKAN
-        if (!presented && display.vulkan() && display.vulkan()->fatal()) lost = true;
-#endif
+        if (!presented && display.gpu_fatal()) lost = true;
         if (lost && pres->backend_name() != std::string("nwindow-fb")) {
             milestone("RENDERER_FALLBACK", "renderer=" + std::string(boot::GameFrames::kind_name(frames.kind())) +
                                                " reason=" + (frames.gpu_lost() ? frames.lost_reason() : "presenter"));
@@ -2826,10 +3003,8 @@ int main(int argc, char** argv) {
 #endif
             display.release_vulkan();
         }
-#if NGB_HAVE_VULKAN
         // Acquire timeout or OUT_OF_DATE at present: the frame was dropped and the next one recreates the swapchain.
-        if (!presented && !lost && display.vulkan() && display.vulkan()->frame_dropped()) continue;
-#endif
+        if (!presented && !lost && display.frame_dropped()) continue;
         if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;
@@ -2981,6 +3156,7 @@ int main(int argc, char** argv) {
         if (!ok) milestone("SHUTDOWN_TIMEOUT", std::string(name) + " budget_ms=" + std::to_string(boot::kJoinBudgetMs));
         return ok;
     };
+    renderer_guard.disarm();
     session.mark_clean_exit();                         // the loop ended by a planned path: not a crash, even if a shutdown step hangs
     {   // rc10.1: nothing of ours outlives the process (quit, HOME close, setup restart, a failed present): the CPU boost back to
         // Normal, the official configuration asked again, then every clock off its documented rate written back (OC_RESTORE where=exit).
@@ -3030,6 +3206,7 @@ int main(int argc, char** argv) {
                                  std::to_string(ngb_boot_gate_state(NGB_GATE_RENDERER)) + " audio_gate=" +
                                  std::to_string(ngb_boot_gate_state(NGB_GATE_AUDIO)));
     milestone("RENDERER_STATS", frames.summary() + " pad_publishes=" + std::to_string(pad_bridge.publishes()));
+    display.release_deko3d();   // RC13: the deko3d consumer first (no presented image may still be read), then the renderer
     const bool renderer_down = step("renderer", [&] { frames.stop(); });   // joins the render thread; the shared device is idle after it
 #if NGB_HAVE_PGRAPH_VK
     if (renderer_down && compositor) compositor->close();
@@ -3048,5 +3225,8 @@ int main(int argc, char** argv) {
     diag_log.close();
     ml.close();
     boot_progress_stop();
+    if (restart_wanted && rc == 0) {   // after every shutdown step: the loader starts this NRO again (count 0: a fresh launch)
+        std::fprintf(stderr, "RESTART requested from the menu: next_load=%d\n", set_next_load_self(argv0, 0) ? 1 : 0);
+    }
     return rc;   // the boot thread (if still running) dies with the process
 }

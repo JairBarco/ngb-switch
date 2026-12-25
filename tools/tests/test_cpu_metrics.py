@@ -126,6 +126,20 @@ class CpuMetrics(unittest.TestCase):
         self.assertEqual((f["lock_wait_ms"], f["flip_wait_ms"]), ("76", "653"))
         r = run(["ab", "--a", d, d, d, "--b", d, d, d])
         self.assertIn("ab dev_wait_ms A=1044.000", r.stdout)
+        self.assertNotIn("dev_wait_flip_ms", f)   # a report from before the C2 split has no split fields
+
+    def test_report_device_wait_split(self):
+        d = os.path.join(self.tmp, "s")
+        write_run(d, [40.0] * 500, sample=False)
+        with open(os.path.join(d, "report"), "w") as f:
+            f.write("nv2a: words=10 device_waits=23 device_hold_releases=4 device_wait_ms=1044 idle_jump_ms=5 "
+                    "device_wait_decode_ms=100 device_wait_flip_ms=800 device_wait_uber_ms=120 device_wait_submit_ms=24\n")
+        f = fields(run(["run", d]).stdout)
+        self.assertEqual(f["dev_wait_ms"], "1044")   # the total is not confused with the split fields
+        self.assertEqual((f["dev_wait_decode_ms"], f["dev_wait_flip_ms"], f["dev_wait_uber_ms"], f["dev_wait_submit_ms"]),
+                         ("100", "800", "120", "24"))
+        r = run(["ab", "--a", d, d, d, "--b", d, d, d])
+        self.assertIn("ab dev_wait_flip_ms A=800.000", r.stdout)
 
     def test_bad_inputs_exit_2(self):
         d = os.path.join(self.tmp, "r")

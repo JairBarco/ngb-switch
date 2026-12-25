@@ -20,7 +20,7 @@ Facts from prior research (repos read, not run). Items marked unverified were no
 What we take: nfsmw-nx's commented TOML and auto docked/handheld resolution; ngbrecomp's menu option list; defjam-sw's
 button-layout request. Unverified: that the ngbrecomp Switch fork switches resolution automatically on dock change.
 
-## 3. Schema (config_version = 17)
+## 3. Schema (config_version = 18)
 Global: `config_version`.
 
 `[general]`: `language` (string, "auto" or code), `profile_select` (auto|handheld|docked), `performance_overlay` (bool),
@@ -55,6 +55,14 @@ anisotropy (a stock Balanced handheld profile: 2 -> 4, still Balanced); any othe
 row is now "Texture filtering" ("Filtrado de texturas"): Off, 2x, 4x, 8x, 16x, live. Where the title sets its own
 per-texture max anisotropy (SET_TEXTURE_CONTROL0 LOG_MAX_ANISO), the renderer filters at least that much on that
 texture, as the NV2A did, and the preset may raise it (`NGB_PGRAPH_ANISO_TITLE=0` ignores the title's value).
+
+v18 adds `[general] renderer` ("vulkan" default, or "deko3d"): the GPU backend, a row on the Graphics page tagged EXP. It is read
+once at launch (restart to change; the menu says so on change). `NGB_GFX_BACKEND` in ngb-env.txt overrides it and then skips the
+guard below. A deko3d chosen from the settings is guarded (`src/platform/renderer_guard.hpp`): a marker file
+`settings.toml.renderer-active` exists from just before the backend opens until the first game frame. If the next launch finds it,
+the last deko3d launch ended early (crash, kill, power loss): Vulkan is used, the file is rewritten with `renderer = "vulkan"`
+(the previous file stays as `settings.toml.bak`) and the menu shows a notice. A deko3d that cannot open (not built in, device or
+shader failure) does the same, and the row is hidden in a build without deko3d. Migration 17 to 18 changes nothing.
 
 v17 adds, per profile, `even30` (bool, false): "Even 30 pacing (EXPERIMENTAL)" on the Graphics page, live, on any preset,
 not part of a preset bundle. It turns the presentation scheduler on (`present::PresentScheduler`,
