@@ -542,12 +542,16 @@ void write_fields(std::ostream& os, const std::vector<Field<O>>& fields, const O
 
 template <class O>
 Section make_section(const char* name, std::string head, O Settings::*sub, std::vector<Field<O>> fields) {
-    return {name, [name, sub, fields](Reader& r, Settings& s) { read_fields(r, name, fields, s.*sub); },
-            [name, head, sub, fields](std::ostream& os, const Settings& s) {
-                os << "[" << name << "]\n" << head;
-                write_fields(os, fields, s.*sub);
-                os << "\n";
-            }};
+    // Built member by member rather than as a braced return: GCC 15 at -O2 -g reports the aggregate temporary of the
+    // braced form as uninitialized (a false positive on the std::function members).
+    Section sec{name, {}, {}};
+    sec.read = [name, sub, fields](Reader& r, Settings& s) { read_fields(r, name, fields, s.*sub); };
+    sec.write = [name, head, sub, fields](std::ostream& os, const Settings& s) {
+        os << "[" << name << "]\n" << head;
+        write_fields(os, fields, s.*sub);
+        os << "\n";
+    };
+    return sec;
 }
 
 const std::vector<Field<GraphicsProfile>>& profile_fields() {
@@ -614,15 +618,17 @@ const std::vector<Field<GraphicsProfile>>& profile_fields() {
 }
 
 Section profile_section(const char* name, GraphicsProfile Settings::*sub, const char* blurb, bool docked) {
-    return {name, [name, sub](Reader& r, Settings& s) { read_fields(r, name, profile_fields(), s.*sub); },
-            [name, sub, blurb, docked](std::ostream& os, const Settings& s) {
-                const GraphicsProfile& p = s.*sub;
-                os << "[" << name << "]\n# " << blurb << "\n"
-                   << "# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and\n"
-                   << "# shows Custom when they match none): " << to_string(detect_quality_preset(p, docked, false)) << "\n";
-                write_fields(os, profile_fields(), p);
-                os << "\n";
-            }};
+    Section sec{name, {}, {}};   // member by member, as make_section()
+    sec.read = [name, sub](Reader& r, Settings& s) { read_fields(r, name, profile_fields(), s.*sub); };
+    sec.write = [name, sub, blurb, docked](std::ostream& os, const Settings& s) {
+        const GraphicsProfile& p = s.*sub;
+        os << "[" << name << "]\n# " << blurb << "\n"
+           << "# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and\n"
+           << "# shows Custom when they match none): " << to_string(detect_quality_preset(p, docked, false)) << "\n";
+        write_fields(os, profile_fields(), p);
+        os << "\n";
+    };
+    return sec;
 }
 
 const std::vector<Section>& sections() {

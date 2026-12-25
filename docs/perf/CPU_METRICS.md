@@ -26,6 +26,10 @@ Status: RC13 CPU lane, item C8 ([RC13 plan](../research/RC13_PLAN.md), section A
 - **Device waits.** With the harness `report` (the run's stdout) next to the files, the run line adds the whole-run
   counters `dev_wait_ms` (guest time held behind a busy pusher, the RC12 hold cap), `dev_waits`, `hold_releases`,
   `lock_wait_ms` and `flip_wait_ms`; `ab` compares `dev_wait_ms` too (item C2).
+  Since RC13 C2 the report also splits `dev_wait_ms` by what the pusher was doing when guest time was held:
+  `dev_wait_decode_ms` (parsing), `dev_wait_flip_ms` (waiting for the renderer to take a flip),
+  `dev_wait_uber_ms` (that flip wait while a draw waits for its pipeline) and `dev_wait_submit_ms` (while the
+  renderer submits). The four sum to `dev_wait_ms` up to rounding; `ab` compares each. Counters only.
 - **Window.** The flip log covers the real-time part of the run (`--realtime-from-ms`), the profiler the whole run. They
   are aligned at the end (last flip = profiler end), so the default window is the flip log's span; `--from-s` /
   `--to-s` (seconds from the profiler start) narrow it, e.g. to a `sample` window.

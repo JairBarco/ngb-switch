@@ -109,6 +109,8 @@ ifneq ($(strip $(NGB_DKSH_DIR)),)
 NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
 export NGB_DKSH_ABS
 SOURCE_FILES += src/switch/gfx_dk/dk_renderer.cpp src/switch/gfx_dk/dk_present.cpp src/switch/gfx_dk/dk_overlay.cpp
+# In-game deko3d test actions for the Lab (src/switch/dktest; the replay and probe checks, run only on request).
+SOURCE_FILES += src/switch/dktest/dk_selftest.cpp src/switch/dkprobe/probe_checks.cpp
 BUILD       := $(BUILD)-dk
 endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
@@ -153,7 +155,9 @@ TARGET      := ngb-dkreplay
 BUILD       := build-dkreplay
 SOURCES     := src/switch/dkreplay src/switch/gfx_dk
 SOURCE_FILES := src/gfx/combiner.cpp src/gfx/combiner_glsl.cpp src/gfx/nv_renderer.cpp src/gfx/nv_texture.cpp src/gfx/image.cpp \
-                src/gfx/hash.cpp src/gfx/kelvin.cpp src/gfx/nv_capture.cpp src/gfx/nv_vertex_program.cpp
+                src/gfx/hash.cpp src/gfx/kelvin.cpp src/gfx/nv_capture.cpp src/gfx/nv_vertex_program.cpp \
+                src/overlay/raster.cpp src/overlay/drawlist.cpp src/overlay/font.cpp src/present/overlay_draw.cpp \
+                src/switch/dktest/dk_selftest.cpp src/switch/dkprobe/probe_checks.cpp
 INCLUDES    := src/switch/gfx_dk src/platform/mem
 APP_TITLE   := ngb-dkreplay
 NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))

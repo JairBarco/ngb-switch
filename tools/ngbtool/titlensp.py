@@ -3,7 +3,10 @@
 Unlike the forwarder (forwarder.py) the ExeFS holds the game: main = the NSO built from the game ELF (devkitPro
 elf2nso), main.npdm from the pinned forwarder's hbl.json (application type, every service, address space 39 bit).
 hacBrewPack (pinned, built from source by forwarder.py) wraps ExeFS + control + RomFS into fake-signed NCAs, ticketless.
-With --game-dir the folder is placed under romfs:/game, which the game reads first (platform::game_dir).
+With --game-dir the folder is placed under romfs:/game, which the game reads first (platform::game_dir), and the package's
+cache/ files next to it go to romfs:/ngb/ (shader-recipes.bin, pipeline-seed.bin, combiner-pack-dk.bin: the game reads
+each from sdmc:/switch/ngb-switch/cache first, then romfs:/ngb). With --test-dir a local test-input folder goes to
+romfs:/ngb/test/ (TEST_LAYOUT), so a test build installs as one NSP with nothing copied to the SD card.
 
 Keys: YOUR prod.keys, read in place by hacBrewPack; never copied, logged, committed or put in the output. Output stays
 outside the repository. The whole thing needs docker (devkitPro image) for elf2nso and npdmtool.
@@ -19,6 +22,7 @@ import shutil
 import subprocess
 from typing import Optional
 
+from . import dkpack
 from . import forwarder as fw
 from . import paths
 from . import recipes as recipes_mod
@@ -69,9 +73,64 @@ def split_parts(size: int, part: int = 0xFFFF0000):
     return out
 
 
+# romfs:/ngb/test/ (--test-dir): test inputs for a test build. Captures and the route are game-derived: the folder is
+# local, never in the repository; the tool copies it as it is and lists it. route.txt is required (the self-test route,
+# platform/input_script.hpp); captures/ (<name>.ngbcap with <name>.ngbcap.ref.pam) and defaults.txt (ngb-env.txt lines
+# the test build starts with) are optional. The game side reads it from romfs:/ngb/test/.
+TEST_ROMFS = "test"
+TEST_LAYOUT = ("route.txt", "captures/", "defaults.txt")
+
+
+def test_files(test_dir: str):
+    """The files of a --test-dir folder as sorted romfs-relative paths; ForwarderError when it is not a test folder
+    (no route.txt, a capture without its .ref.pam, a symlink, or anything outside TEST_LAYOUT)."""
+    out = []
+    for root, dirs, files in os.walk(test_dir):
+        dirs.sort()
+        for f in sorted(files) + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            p = os.path.join(root, f)
+            rel = os.path.relpath(p, test_dir).replace(os.sep, "/")
+            if os.path.islink(p):
+                raise fw.ForwarderError("--test-dir: %s is a symlink (copy the file in)" % rel)
+            if not (rel in ("route.txt", "defaults.txt") or (rel.startswith("captures/") and rel.count("/") == 1)):
+                raise fw.ForwarderError("--test-dir: %s is not part of the test layout (%s)" % (rel, ", ".join(TEST_LAYOUT)))
+            out.append(rel)
+    if "route.txt" not in out:
+        raise fw.ForwarderError("--test-dir: no route.txt in %s" % test_dir)
+    caps = [r for r in out if r.endswith(".ngbcap")]
+    for c in caps:
+        if c + ".ref.pam" not in out:
+            raise fw.ForwarderError("--test-dir: %s has no %s.ref.pam" % (c, os.path.basename(c)))
+    return sorted(out)
+
+
+def package_cache(game_dir: str, recipes: Optional[str]):
+    """{romfs:/ngb name: source} for the package's cache files beside the game folder: the recipe list (--recipes or
+    cache/shader-recipes.bin), the pipeline seed (beside the recipe list, else cache/pipeline-seed.bin) and the deko3d
+    combiner pack (cache/combiner-pack-dk.bin, only with at least one program). Each is checked; missing ones are
+    left out."""
+    cache_dir = os.path.join(os.path.dirname(os.path.normpath(game_dir)), "cache")
+    out = {}
+    recipes = shipped_recipes(game_dir, recipes)
+    if recipes:
+        out[recipes_mod.SHIPPED_NAME] = recipes
+    for seed in ([os.path.join(os.path.dirname(recipes), recipes_mod.SEED_NAME)] if recipes else []) + \
+            [os.path.join(cache_dir, recipes_mod.SEED_NAME)]:
+        if os.path.isfile(seed):
+            recipes_mod.check_seed(seed)
+            out[recipes_mod.SEED_NAME] = seed
+            break
+    pack = os.path.join(cache_dir, dkpack.PACK_NAME)
+    if os.path.isfile(pack):
+        if dkpack.pack_programs(pack) <= 0:
+            raise fw.ForwarderError("bad combiner pack: %s" % pack)
+        out[dkpack.PACK_NAME] = pack
+    return out
+
+
 def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], game_dir: Optional[str],
           version: str, cache: Optional[str] = None, work: Optional[str] = None, log=print,
-          recipes: Optional[str] = None) -> str:
+          recipes: Optional[str] = None, test_dir: Optional[str] = None) -> str:
     from . import switchbuild
     env = dict(os.environ)
     cache = fw.checked_path(cache or paths.default_cache_dir(env), "cache")
@@ -83,7 +142,12 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
         raise fw.ForwarderError("no game ELF at %s" % elf)
     if game_dir:
         game_dir = fw.checked_path(game_dir, "dir")
-    recipes = shipped_recipes(game_dir, recipes)
+    if test_dir and not game_dir:
+        raise fw.ForwarderError("--test-dir needs --game-dir (test inputs are game-derived: private NSP only)")
+    if test_dir:
+        test_dir = fw.checked_path(test_dir, "dir")
+        tests = test_files(test_dir)
+    ngb_files = package_cache(game_dir, recipes) if game_dir else {}
     keyf = fw.find_keys(keys, env)
     if not keyf:
         raise fw.ForwarderError("no prod.keys (--prod-keys, NGB_PROD_KEYS or ~/.switch/prod.keys)")
@@ -118,15 +182,19 @@ def build(elf: str, out_dir: str, keys: Optional[str], icon_arg: Optional[str], 
         r = subprocess.run(["cp", "-Rc", "--", game_dir, dst], capture_output=True)  # NOSONAR absolute validated paths, "--" ends options; APFS clone
         if r.returncode != 0:
             shutil.copytree(game_dir, dst)  # NOSONAR path built under a folder validated by checked_path
-        if recipes:   # rc10: the shader recipe list the game prewarms at first launch (romfs:/ngb/shader-recipes.bin)
-            os.makedirs(os.path.join(inputs, "romfs", "ngb"))  # NOSONAR path built under a folder validated by checked_path
-            shutil.copyfile(recipes, os.path.join(inputs, "romfs", "ngb", recipes_mod.SHIPPED_NAME))  # NOSONAR validated paths
-            log("title: shader recipes %s (%d)" % (recipes, recipes_mod.check(recipes)))
-            seed = os.path.join(os.path.dirname(recipes), recipes_mod.SEED_NAME)   # rc10.1: the package's pipeline-cache seed
-            if os.path.isfile(seed):
-                recipes_mod.check_seed(seed)
-                shutil.copyfile(seed, os.path.join(inputs, "romfs", "ngb", recipes_mod.SEED_NAME))  # NOSONAR validated paths
-                log("title: pipeline cache seed %s" % seed)
+        ngb = os.path.join(inputs, "romfs", "ngb")
+        # rc10: the recipe list the game prewarms at first launch; rc10.1: the pipeline-cache seed; RC13: the deko3d
+        # combiner pack. The game reads each from the SD card's cache/ first, then from romfs:/ngb/ (switch/boot).
+        for name, srcf in sorted(ngb_files.items()):
+            os.makedirs(ngb, exist_ok=True)  # NOSONAR path built under a folder validated by checked_path
+            shutil.copyfile(srcf, os.path.join(ngb, name))  # NOSONAR validated paths
+            log("title: romfs:/ngb/%s from %s" % (name, srcf))
+        if test_dir:   # RC13: test inputs, so a test build is one NSP (TEST_LAYOUT)
+            for rel in tests:
+                dst = os.path.join(ngb, TEST_ROMFS, *rel.split("/"))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)  # NOSONAR path built under a folder validated by checked_path
+                shutil.copyfile(os.path.join(test_dir, *rel.split("/")), dst)  # NOSONAR validated paths
+            log("title: romfs:/ngb/%s/ %d files: %s" % (TEST_ROMFS, len(tests), " ".join(tests)))
     else:
         with open(os.path.join(inputs, "romfs", "NO-GAME-DATA.txt"), "w") as fh:  # NOSONAR path built under a folder validated by checked_path
             fh.write("ngb-switch launcher: the game files are read from sdmc:/switch/ngb-switch/game\n")
@@ -207,9 +275,12 @@ def main(argv=None) -> int:
     ap.add_argument("--work", help="scratch folder (needs about 4x the game data; default: <out>/work-title)")
     ap.add_argument("--recipes", help="shader recipe list for romfs:/ngb/ (default: <game-dir>/../cache/shader-recipes.bin "
                                       "when present; needs --game-dir)")
+    ap.add_argument("--test-dir", help="local test inputs for romfs:/ngb/test/ (route.txt, captures/, defaults.txt; "
+                                       "game-derived: never in the repository; needs --game-dir)")
     a = ap.parse_args(argv)
     try:
-        p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache, work=a.work, recipes=a.recipes)
+        p = build(a.elf, a.out, a.prod_keys, a.icon, a.game_dir, a.version, cache=a.cache, work=a.work, recipes=a.recipes,
+                  test_dir=a.test_dir)
     except fw.ForwarderError as e:
         print("error: %s" % e)
         return 1
