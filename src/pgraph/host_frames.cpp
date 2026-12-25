@@ -504,7 +504,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
     if (const char* f = std::getenv("NGB_FLASH_LOG")) impl->flash_log = std::fopen(f, "w");
     // ADR 0028 A/B: NGB_PGRAPH_CPU_FF=1 keeps the fixed-function transform on the CPU.
-    if (std::getenv("NGB_PGRAPH_CPU_FF")) impl->vk.set_gpu_ff(false);
+    if (!raw::gpu_ff_from_env(true)) impl->vk.set_gpu_ff(false);
     // ADR 0028 option 4: NGB_PGRAPH_SPEC=off|sync|async (default async) and the pipeline cache under the user's cache
     // directory (NGB_PGRAPH_CACHE_DIR overrides; NGB_PGRAPH_CACHE_DIR=off disables it).
     if (const char* m = std::getenv("NGB_PGRAPH_SPEC"))
