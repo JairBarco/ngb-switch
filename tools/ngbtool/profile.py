@@ -39,6 +39,7 @@ EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED = 0, 1, 2, 5
 DEFAULT_BINARY = "ngb-host-boot"
 
 _TOP_HEADER = "Sort by top of stack"
+# NOSONAR S8786: the input is one line of a local profiler report (under 200 characters); the lazy name must stop at "(in"
 _SAMPLE_ROW = re.compile(r"^\s+(?P<name>\S.*?)\s+\(in (?P<bin>[^)]+)\)\s+(?:\[[^\]]*\]\s+)?(?P<n>\d+)\s*$")
 _COUNT_ROW = re.compile(r"^\s*(?P<n>\d+)\s+(?P<name>\S+)\s*$")
 _C_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -102,7 +103,7 @@ def parse_sample_text(text: str, binary: str, into: Optional[Counts] = None,
         if not m:
             in_top = False
             continue
-        name = re.sub(r"\s+\+\s+\d+$", "", m.group("name").strip())
+        name = re.sub(r"(?<!\s)\s+\+\s+\d+$", "", m.group("name").strip())
         n = int(m.group("n"))
         if m.group("bin") != binary:
             c.other_binaries += n

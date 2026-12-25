@@ -27,7 +27,7 @@ VERSION = 1
 CHUNK_RE = re.compile(r"^recomp_\d{4}\.c$")
 FUNC_RE = re.compile(r"^void\s+(sub_[0-9A-Fa-f]+)\s*\(\s*void\s*\)\s*$")
 CALLEE_SAVED = ("ebx", "esi", "edi")
-CALL_RE = re.compile(r"\bRECOMP_ABI_CALL\(\s*[^,()]+,\s*(sub_[0-9A-Fa-f]+)\s*\)\s*;")
+CALL_RE = re.compile(r"\bRECOMP_ABI_CALL\(\s*[^,()\s][^,()]*,\s*(sub_[0-9A-Fa-f]+)\s*\)\s*;")
 RELOAD_RE = re.compile(r"\bngb_r_(ebx|esi|edi) = g_\1;")
 _RELOAD_ONLY_RE = re.compile(r"^\s*(?:(?:ngb_r_\w+ = g_\w+|ngb_x_\d+ = NGB_V_FROM_REG\(g_xmm\d\)|"
                              r"ngb_m_\d+ = g_mm\d|NGB_CS_RELOAD\(ngb_r_\w+, g_\w+\));\s*)+$")
