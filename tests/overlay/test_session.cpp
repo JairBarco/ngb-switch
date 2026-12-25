@@ -619,7 +619,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
-    CHECK(text.find("config_version = 17") != std::string::npos);
+    CHECK(text.find("config_version = 19") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Off);
@@ -777,6 +777,26 @@ TEST(boot_crash_loop_resets_graphics_after_two_early_exits_and_a_game_frame_ends
         auto s = oc_session(path, nullptr);
         CHECK(!s->boot_safe_mode() && s->menu().notice_text().empty());
     }
+}
+
+// RC13: the front end falls back from deko3d (start failure or a launch that ended early) and says so in the menu.
+TEST(a_renderer_fallback_shows_a_notice_and_the_row_reads_vulkan) {
+    const std::string path = temp_dir("renderer-fallback") + "/settings.toml";
+    for (const char* ext : {"", ".bak"}) std::remove((path + ext).c_str());
+    st::Settings dk;
+    dk.general.renderer = st::RendererBackend::Deko3d;
+    CHECK(st::save_to_file(path, dk));
+    CHECK(st::fall_back_to_vulkan(path));   // what the front end does before it opens the session
+    ngb::overlay::SessionConfig c;
+    c.settings_path = path;
+    c.renderer_fell_back = true;
+    ngb::overlay::Session s(c);
+    CHECK(s.menu().working().general.renderer == st::RendererBackend::Vulkan);
+    CHECK(s.menu().notice_text().find("deko3d did not start") != std::string::npos);
+    ngb::overlay::SessionConfig plain;
+    plain.settings_path = path;
+    ngb::overlay::Session quiet(plain);
+    CHECK(quiet.menu().notice_text().empty());
 }
 
 TEST(boot_crash_loop_with_default_graphics_changes_nothing) {

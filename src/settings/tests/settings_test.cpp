@@ -71,7 +71,7 @@ TEST(roundtrip_modified) {
 
 TEST(output_has_comments_and_version) {
     std::string t = to_toml(Settings());
-    CHECK(t.find("config_version = 17") != std::string::npos);
+    CHECK(t.find("config_version = 19") != std::string::npos);
     CHECK(t.find("# anisotropic") != std::string::npos);
     CHECK(t.find("[docked]") != std::string::npos && t.find("[handheld]") != std::string::npos);
 }
@@ -357,7 +357,7 @@ TEST(load_recovers_interrupted_save_states) {
 
 TEST(v3_defaults) {
     Settings s;
-    CHECK(kConfigVersion == 17);
+    CHECK(kConfigVersion == 19);
     CHECK(!s.general.overlay_large_text && !s.general.overlay_high_contrast);
     CHECK(s.general.overlay_chord.empty());
     CHECK(std::string(kDefaultOverlayChord) == "minus+r");
@@ -494,7 +494,7 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
         CHECK(to_toml(v).find("even30 = true") != std::string::npos);
         const LoadResult old = load_from_string("config_version = 16\n[handheld]\nstable30 = true\n");
         CHECK(!old.settings.handheld.even30 && old.settings.handheld.stable30);
-        CHECK(to_toml(old.settings).find("config_version = 17") != std::string::npos);
+        CHECK(to_toml(old.settings).find("config_version = 19") != std::string::npos);
         for (int q = 0; q < kQualityPresetCount - 1; ++q) {
             GraphicsProfile g;
             apply_quality_preset(g, static_cast<QualityPreset>(q), false, false);
@@ -508,7 +508,7 @@ TEST(v4_keys_roundtrip_validation_and_migration) {
         Settings v14;
         v14.handheld.anisotropic = 2;
         std::string t = to_toml(v14);
-        const std::string verline = "config_version = 17";   // the version to_toml writes
+        const std::string verline = "config_version = 19";   // the version to_toml writes
         t.replace(t.find(verline), verline.size(), "config_version = 14");
         LoadResult r = load_from_string(t);
         CHECK(r.diag.migrated && r.settings.handheld.anisotropic == 4 && r.settings.docked.anisotropic == 4);
@@ -573,6 +573,61 @@ TEST(migrate_v2_to_v3) {
     // v1 goes through both steps: fps_limit -> fps_cap -> fps_mode.
     LoadResult v1 = load_from_string("config_version = 1\n[graphics]\nfps_limit = 60\n");
     CHECK(v1.diag.migrated && v1.settings.docked.fps_mode == FpsMode::Fps60 && !has_warning(v1.diag, "unknown key"));
+}
+
+TEST(renderer_setting_defaults_to_vulkan_and_migrates_from_v17) {
+    Settings d;
+    CHECK(d.general.renderer == RendererBackend::Vulkan);
+    CHECK(to_toml(d).find("renderer = \"vulkan\"") != std::string::npos);
+    // A v17 file has no key: Vulkan, migrated, no warning.
+    LoadResult v17 = load_from_string("config_version = 17\n[general]\nhud = false\n");
+    CHECK(v17.diag.ok() && v17.diag.migrated && v17.diag.warnings.empty());
+    CHECK(v17.settings.general.renderer == RendererBackend::Vulkan && !v17.settings.general.hud);
+    for (RendererBackend b : {RendererBackend::Vulkan, RendererBackend::Deko3d}) {
+        Settings s;
+        s.general.renderer = b;
+        LoadResult r = load_from_string(to_toml(s));
+        CHECK(r.diag.warnings.empty() && r.settings.general.renderer == b);
+        CHECK(std::string(to_string(b)) == (b == RendererBackend::Deko3d ? "deko3d" : "vulkan"));
+    }
+    LoadResult bad = load_from_string("config_version = 18\n[general]\nrenderer = \"metal\"\n");
+    CHECK(bad.settings.general.renderer == RendererBackend::Vulkan && has_warning(bad.diag, "renderer"));
+}
+
+TEST(fall_back_to_vulkan_rewrites_only_the_renderer_and_keeps_the_old_file) {
+    const std::string path = "renderer_fallback_test.toml";
+    for (const char* ext : {"", ".bak", ".tmp"}) std::remove((path + ext).c_str());
+    std::string err;
+    CHECK(fall_back_to_vulkan(path, &err));   // no file: nothing to do
+    Settings s;
+    s.general.renderer = RendererBackend::Deko3d;
+    s.general.hud = false;
+    s.docked.msaa = MsaaMode::X2;
+    CHECK(save_to_file(path, s));
+    CHECK(fall_back_to_vulkan(path, &err));
+    LoadResult r = load_from_file(path);
+    CHECK(r.diag.ok() && r.settings.general.renderer == RendererBackend::Vulkan);
+    CHECK(!r.settings.general.hud && r.settings.docked.msaa == MsaaMode::X2);
+    std::ifstream bak(path + ".bak", std::ios::binary);
+    std::string old((std::istreambuf_iterator<char>(bak)), std::istreambuf_iterator<char>());
+    CHECK(old.find("renderer = \"deko3d\"") != std::string::npos);
+    CHECK(fall_back_to_vulkan(path, &err));   // already Vulkan: untouched
+    for (const char* ext : {"", ".bak", ".tmp"}) std::remove((path + ext).c_str());
+}
+
+TEST(cheats_preferences_never_store_the_master_switch_and_migrate_from_v18) {
+    Settings d;
+    CHECK(d.cheats.block_saves && d.cheats.rows.empty());
+    { const std::string t = to_toml(d); CHECK(t.find("\nmaster =") == std::string::npos && t.find("\nenable") == std::string::npos && t.find("cheats_on") == std::string::npos); }   // no key for the master switch
+    LoadResult v18 = load_from_string("config_version = 18\n[general]\nhud = false\n");
+    CHECK(v18.diag.ok() && v18.diag.migrated && v18.diag.warnings.empty() && v18.settings.cheats.block_saves);
+    Settings s;
+    s.cheats.block_saves = false;
+    s.cheats.rows = "god,ki";
+    LoadResult r = load_from_string(to_toml(s));
+    CHECK(r.diag.warnings.empty() && !r.settings.cheats.block_saves && r.settings.cheats.rows == "god,ki");
+    LoadResult bad = load_from_string("config_version = 19\n[cheats]\nblock_saves = 3\n");
+    CHECK(bad.settings.cheats.block_saves && has_warning(bad.diag, "block_saves"));
 }
 
 TEST(game_language_setting_and_v4_migration) {
