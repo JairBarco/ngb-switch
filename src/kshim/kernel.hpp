@@ -5,6 +5,7 @@
 // The thunk-ABI entry point (call()) lives in dispatch.cpp; the export table in exports.def.
 // Design: docs/architecture/KERNEL_SHIM.md; decision: docs/adr/0015-kernel-shim.md.
 #pragma once
+#include <atomic>
 #include <bitset>
 #include <cstdint>
 #include <deque>
@@ -127,6 +128,11 @@ public:
     Kernel& operator=(const Kernel&) = delete;
 
     KernelConfig cfg;
+    // RC13 Cheats: while true the game's save folders (T:, U: and E:\TDATA, E:\UDATA: the host's saves/ tree) are read-only to the guest: opening for write,
+    // creating, truncating, renaming and deleting there return the status a read-only drive gives (ACCESS_DENIED /
+    // CANNOT_DELETE), reads and listings still work, and every other drive (Z: X: Y: C:) is unchanged. Handles opened
+    // before it went true keep working. Set by the front end from the cheat engine (settings/cheats.hpp: save_blocked()).
+    std::atomic<bool> saves_blocked{false};
     Diag diag;  // first: the subsystems below report through it
     GuestMemory mem;
     MemoryManager mm;

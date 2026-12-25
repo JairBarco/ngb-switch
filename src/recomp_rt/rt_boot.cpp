@@ -24,6 +24,7 @@
 #include "exports.hpp"
 #include "guest_space.hpp"
 #include "kernel.hpp"
+#include "sha1_hex.hpp"
 #include "mem_budget.hpp"
 #include "mmio_fault.hpp"
 #include "ngb_perf.h"
@@ -72,6 +73,7 @@ public:
 };
 
 struct Runtime {
+    std::string image_hash;   // SHA-1 of the loaded XBE (game_image_hash), written once before the guest starts
     mem::GuestSpace space;
     kshim::KernelConfig cfg;
     kshim::PosixVfs vfs;
@@ -943,6 +945,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         return 3;
     }
     stage_mark("xbe_load");
+    rt->image_hash = kshim::sha1_hex(rt->xbe.data(), rt->xbe.size());   // names the disc for the cheats table (RC13)
     ngb_rt_set_code_range(info.code_lo, info.code_hi);
     progress(nullptr, "default.xbe loaded, " + std::to_string(rt->xbe.size() / 1024) + " KiB");
     rep.stage = "bind";
@@ -1187,6 +1190,12 @@ int64_t device_hold_ns_from_env(const char* v, std::string* why) {
 }
 
 int64_t guest_ms() { return g && g->sched ? g->sched->now_ns() / 1000000 : 0; }
+
+uint8_t* guest_ptr(uint32_t va, uint32_t len) { return g && g->kernel ? g->kernel->mem.phys_ptr(va, len) : nullptr; }
+void set_saves_blocked(bool on) {
+    if (g && g->kernel) g->kernel->saves_blocked.store(on, std::memory_order_relaxed);
+}
+std::string game_image_hash() { return g ? g->image_hash : std::string(); }
 
 GuestClock guest_clock() {
     GuestClock c;

@@ -87,6 +87,7 @@
 #include "relaunch.hpp"
 #include "session.hpp"
 #include "settings_bridge.hpp"
+#include "cheats.hpp"
 #include "guest_rate.hpp"
 #include "thread_cores.hpp"
 #include "env_file.hpp"
@@ -1122,9 +1123,12 @@ int main(int argc, char** argv) {
     boot_progress_set_background(BootStage::Graphics, "opening the display");
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
-    // The GPU backend (RC12 spec 7.4): Vulkan on NXVK unless NGB_GFX_BACKEND=deko3d asks for the native one and it
-    // opens. deko3d is opened first and alone: when it fails it is closed again and the display opens on NXVK as if it
-    // had not been asked for (GFX_BACKEND says so). Without the variable nothing here runs or logs.
+    // The GPU backend (RC12 spec 7.4, RC13 Renderer row): the built-in default is Vulkan on NXVK. deko3d is used when
+    // NGB_GFX_BACKEND=deko3d (ngb-env.txt, Lab) or, with no variable, settings.toml's general.renderer asks for it, and it
+    // opens (platform::decide_renderer also covers the crash-loop guard). deko3d is opened first and alone: when it fails it
+    // is closed again and the display opens on NXVK as if it had not been asked for (GFX_BACKEND says so). With the default
+    // nothing here runs or logs. If the built-in default ever changes, this comment and Lab's "Default" entry (which only
+    // removes the NGB_GFX_BACKEND line: the setting decides again) are the places to update.
     // Self-test chain (RC13, src/platform/selftest_session.hpp): everything below is OFF unless ngb-env.txt has NGB_SELFTEST=1.
     // begin() picks this launch's mode and sets its env (NGB_GFX_BACKEND, ...), so it runs before the backend is chosen. Static: the
     // render thread may still call it while main returns.
@@ -1407,6 +1411,36 @@ int main(int argc, char** argv) {
     session.set_clock_baseline(clock_base);
     session.set_cpu_boost(perf.boost() == platform::CpuBoost::FastLoad);
     g_oc_diag = &diag_log;            // OC_RESTORE lines of the applet hook, abort and crash paths
+    // RC13 Cheats (docs/architecture/CHEATS.md). Off at every launch: the engine is made once the game image is known, with the rows
+    // of the user's own <root>/cheats.toml for it; the master switch starts off and is never stored. Applied through the guest
+    // memory window; while any cheat has been applied and "block saves" is on, the kshim gate makes the save folders read-only.
+    const cheats::Table cheat_table = cheats::load_file(root + "/cheats.toml");
+    for (const std::string& w : cheat_table.warnings) milestone("CHEATS", "table warning: " + w);
+    static cheats::FnPatcher cheat_patcher([](std::uint32_t va, std::uint32_t len) { return ngb_boot_guest_ptr(va, len); });
+    std::unique_ptr<cheats::Engine> cheat_engine;
+    bool cheat_gate_on = false;
+    auto cheat_sync = [&] {   // the save gate and the badge follow the engine (any change of master, rows or the preference)
+        const bool block = cheat_engine && cheat_engine->save_blocked(session.applied().cheats.block_saves);
+        if (block != cheat_gate_on) {
+            cheat_gate_on = block;
+            ngb_boot_set_saves_blocked(block ? 1 : 0);
+            milestone("CHEATS", block ? "saves blocked (a cheat was applied)" : "saves unblocked");
+        }
+        session.set_cheat_badge(cheat_engine && cheat_engine->active_count() > 0);
+    };
+    session.menu().hooks.cheat_master = [&](bool on) {
+        if (!cheat_engine) return false;
+        const bool ok = cheat_engine->set_master(on);
+        milestone("CHEATS", std::string("master=") + (on ? "on" : "off") + " active=" + std::to_string(cheat_engine->active_count()));
+        cheat_sync();
+        return ok;
+    };
+    session.menu().hooks.cheat_row = [&](int i, bool on) {
+        if (!cheat_engine) return false;
+        const bool ok = cheat_engine->set_row(static_cast<std::size_t>(i), on);
+        cheat_sync();
+        return ok;
+    };
     platform::overclock_set_restore_log([](const std::string& l) { if (g_oc_diag) g_oc_diag->crash(l); });
     // After apm accepted another official configuration (dock change, focus back): that configuration is the stock now.
     auto rebase = [&](const char* where) {
@@ -2554,7 +2588,30 @@ int main(int argc, char** argv) {
             bc.details_on = boot_ui.view() == present::BootView::Full;
             session.set_boot_context(bc);
         }
+        if (!cheat_engine) {   // RC13: once the image hash is known (the boot loads it early), the table's rows for it
+            char h[48];
+            if (ngb_boot_game_image_hash(h, sizeof h) > 0) {
+                const std::string disc_hash = h;
+                const std::vector<cheats::Row>& rows = cheats::rows_for(cheat_table, disc_hash);
+                cheat_engine.reset(new cheats::Engine(cheat_patcher, rows));
+                std::vector<overlay::CheatText> texts;
+                const std::string wanted = "," + session.applied().cheats.rows + ",";
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    texts.push_back({rows[i].id, rows[i].label, rows[i].help});
+                    if (wanted.find("," + rows[i].id + ",") != std::string::npos) cheat_engine->set_row(i, true);   // a wish until the master is on
+                }
+                session.menu().set_cheat_rows(std::move(texts));
+                milestone("CHEATS", "rows=" + std::to_string(rows.size()) + " master=off");   // the hash itself is not logged
+            }
+        }
         const overlay::OverlayOutput out = session.update(dt, pf);
+        if (session.take_cheat_kill() && cheat_engine) {   // ZL+ZR+Minus held for a second, menu open or not
+            cheat_engine->kill();
+            session.menu().cheats_killed();
+            milestone("CHEATS", "killed by chord: every patch reverted, master off");
+            cheat_sync();
+        }
+        session.set_cheat_kill_armed(cheat_engine && cheat_engine->master());   // takes effect from the next frame
         if (session.menu().is_open() != was_open) {
             was_open = session.menu().is_open();
             if (was_open) refresh_effective(now_ms());
@@ -2570,6 +2627,7 @@ int main(int argc, char** argv) {
             f.block = out.block_game_input;
             f.chord = out.chord;
             f.swallow = out.swallow;
+            f.kill_chord = cheat_engine && cheat_engine->master() ? platform::kCheatKillChord : 0;   // RC13: hidden from the game while held
             f.cfg = platform::input_config_from(session.applied().input);
             pump.set_filter(f);
             platform::RumbleValue rv;
