@@ -252,7 +252,7 @@ touches the renderer (`nxvk.yml`, "Release configuration").
 headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
 package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. With the backend
 built in and shader recipes shipped, `ngb install` also builds the specialised-combiner pack from those recipes
-(`tools/ngbtool/dkpack.py`: `scripts/gen-combiner-dksh-pack.py` with uam on the host, or in the toolchain's Docker image)
+(`tools/ngbtool/dkpack.py`: `scripts/gen-combiner-dksh-pack.py` with uam on the host, or in the toolchain's Docker image, inputs staged under `$HOME/.cache/ngb/dkpack` because Docker cannot mount temp folders)
 and places it as `cache/combiner-pack-dk.bin`, where the game loads it; without uam or recipes it logs one line and the
 backend draws every combiner with the uber shader. The pack is game-derived: package only, never committed.
 

@@ -90,18 +90,47 @@ class Build(unittest.TestCase):
             seen.append(cmd)
             if cmd[1:2] == ["info"]:
                 return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-            with open(os.path.join(self.work, dkpack.PACK_NAME), "wb") as fh:   # what the container writes
+            mount = next(a for a in cmd if a.startswith("type=bind,") and a.endswith("dst=/work"))
+            stage = mount.split("src=", 1)[1].split(",dst=", 1)[0]
+            # The container sees the staged script, its imports, the template and the list, and writes the pack there.
+            for rel in ("scripts/gen-combiner-dksh-pack.py", "scripts/glsl_vk_to_dk.py", "tools/ngbtool/recipes.py",
+                        "dksh/" + dkpack.TEMPLATE, "recipes.bin"):
+                self.assertTrue(os.path.isfile(os.path.join(stage, rel)), rel)
+            with open(os.path.join(stage, dkpack.PACK_NAME), "wb") as fh:
                 fh.write(b"NGBD" + struct.pack("<IQII", 1, 7, 3, 0))
             return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
         which = lambda name, path=None: "/usr/bin/docker" if name == "docker" else None
-        env = {"PATH": "/usr/bin", "NGB_SWITCH_TOOLCHAIN": "docker"}
+        stage_root = os.path.join(self.tmp, "home", ".cache", "ngb", "dkpack")
+        env = {"PATH": "/usr/bin", "NGB_SWITCH_TOOLCHAIN": "docker", "NGB_DKPACK_STAGE": stage_root,
+               "NGB_DOCKER_MOUNT_ROOTS": os.path.join(self.tmp, "home")}
         r = dkpack.build(paths.REPO_ROOT, template_dir(self.tmp), self.data, self.work, env, which=which, run=run)
         self.assertEqual((r.programs, r.why), (3, []))
         cmd = seen[-1]
-        self.assertIn("/repo/scripts/gen-combiner-dksh-pack.py", cmd)
-        self.assertTrue(any(a.startswith("type=bind,src=%s,dst=/repo" % paths.REPO_ROOT) and a.endswith(",readonly") for a in cmd))
-        self.assertTrue(any(a.endswith("dst=/work") for a in cmd))
+        self.assertIn("/work/scripts/gen-combiner-dksh-pack.py", cmd)
+        mounts = [a for a in cmd if a.startswith("type=bind,")]
+        self.assertEqual(len(mounts), 1)   # only the stage: never the checkout or the build tree (temp folders)
+        self.assertEqual(os.listdir(stage_root), [])   # the stage is removed after the run
+
+    def test_docker_stage_must_be_mountable(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        which = lambda name, path=None: "/usr/bin/docker" if name == "docker" else None
+        env = {"PATH": "/usr/bin", "NGB_SWITCH_TOOLCHAIN": "docker", "HOME": "/private/tmp/somebody",
+               "NGB_DKPACK_STAGE": "/private/tmp/somebody/.cache/ngb/dkpack"}
+        r = dkpack.build(paths.REPO_ROOT, template_dir(self.tmp), self.data, self.work, env, which=which, run=run)
+        self.assertIsNone(r.path)
+        self.assertIn("cannot stage the pack's inputs for Docker", r.why[0])
+        self.assertIn("/private/tmp", r.why[0])
+        self.assertEqual([c for c in calls if c[1:2] != ["info"]], [])   # docker run never called
+        self.assertIsNone(dkpack.docker_mountable("/Users/x/.cache/ngb/dkpack", {"HOME": "/Users/x"}))
+        self.assertIsNotNone(dkpack.docker_mountable("/var/folders/ab/T/x", {"HOME": "/Users/x"}))
+        self.assertIsNotNone(dkpack.docker_mountable("/opt/elsewhere", {"HOME": "/Users/x"}))
+        self.assertIsNone(dkpack.docker_mountable("/private/tmp/shared/x", {"NGB_DOCKER_MOUNT_ROOTS": "/private/tmp/shared"}))
 
     def test_build_for_package_merges_lists(self):
         lst = os.path.join(self.tmp, "a.bin")
