@@ -17,6 +17,9 @@ LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
 TESTS := test_render_scale test_dyn_res test_movie_cap test_stable30 test_gpu_pass_prof test_under30 test_gpu_spikes test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget test_capture
 
+# R4 transform A/B switches (transform_ab.hpp); generic test_% rule.
+TESTS += test_transform_ab
+
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
 $(BUILD)/obj/%.o: %.cpp $(LIB_HDR)
