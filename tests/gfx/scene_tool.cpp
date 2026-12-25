@@ -5,8 +5,15 @@
 //   bless --scenes DIR --golden DIR               (re)write goldens from the CPU reference
 //   glsl  --scene FILE                            print the generated fragment shader of a scene
 //   replay --capture FILE.ngbcap --out DIR [--passes N] [--shadows legacy|lit|map] [--trace N]
+//          [--report] [--dump-draw N|A-B] [--guardband G]
 //                                                  replay a frame capture (src/gfx/nv_capture.hpp) on the CPU
 //                                                  reference: one PNG per flip (flip_NN.png) and a summary line.
+//                                                  --report: per-draw report <out>/draws.txt (tests/gfx/draw_probe.hpp:
+//                                                  clip-space w / NDC extents, NaN/denormals, index range, VP hash,
+//                                                  blend, depth, shadow stages; flags |w| < 1e-3 and |xy/w| > G,
+//                                                  default 8); --dump-draw (implies --report): the surface after each
+//                                                  of those draws (draw_NNNNNN.png) and its clip-space vertices
+//                                                  (draw_NNNNNN.verts.csv).
 //                                                  Captures hold game data: keep them and their PNGs local.
 // Goldens are images we generate from scenes we author (RENDERER.md §16); never images of the game.
 #include "../../src/gfx/combiner_glsl.hpp"
@@ -14,6 +21,7 @@
 #include "../../src/gfx/nv_capture.hpp"
 #include "../../src/gfx/nv_renderer.hpp"
 #include "../../src/gfx/scene.hpp"
+#include "draw_probe.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -50,7 +58,8 @@ const char* arg(int argc, char** argv, const char* name, const char* def = nullp
 int usage() {
     std::fprintf(stderr, "usage: ngb-scene-tool check|bless --scenes DIR --golden DIR [--out DIR]\n"
                          "       ngb-scene-tool glsl --scene FILE\n"
-                         "       ngb-scene-tool replay --capture FILE.ngbcap --out DIR [--passes N] [--shadows legacy|lit|map]\n");
+                         "       ngb-scene-tool replay --capture FILE.ngbcap --out DIR [--passes N] [--shadows legacy|lit|map]\n"
+                         "                             [--report] [--dump-draw N|A-B] [--guardband G]\n");
     return 2;
 }
 
@@ -79,12 +88,30 @@ int replay(int argc, char** argv) {
     int n = 0;
     bool ok = true;
     KelvinStats st;
-    const std::uint64_t flips = nv_capture_replay(c, r, passes, policy, [&](const NvSurface& s) {
+    auto present = [&](const NvSurface& s) {
         Image img;
         char name[32];
         std::snprintf(name, sizeof name, "/flip_%02d.png", n++);
         ok = r.read(s, &img) && write_file_bytes(std::string(out) + name, encode_png(img)) && ok;
-    }, &st);
+    };
+    // Per-draw probe (R2): --report, --dump-draw N|A-B.
+    std::uint64_t da = 0, db = 0;
+    const char* dd = arg(argc, argv, "--dump-draw");
+    const bool dump = dd != nullptr;
+    if (dump && !ngbt_probe::parse_range(dd, &da, &db)) return usage();
+    bool report = dump;
+    for (int i = 2; i < argc; ++i) report = report || std::strcmp(argv[i], "--report") == 0;
+    if (report) {
+        ngbt_probe::DrawProbe::Options po;
+        po.guardband = static_cast<float>(std::atof(arg(argc, argv, "--guardband", "8")));
+        const ngbt_probe::ProbedRun pr =
+            ngbt_probe::run_probed(c, r, passes, policy, po, dump, da, db, out, [] { return std::string("cpu"); }, present);
+        std::printf("replay: report %s/draws.txt draws=%zu flagged=%llu raw_merge=%s flips=%llu%s\n", out, pr.recs.size(),
+                    static_cast<unsigned long long>(pr.flagged), pr.merged ? "ok" : "count-mismatch",
+                    static_cast<unsigned long long>(pr.flips), pr.ok && ok ? "" : " (write FAIL)");
+        return pr.ok && ok && pr.flips ? 0 : 1;
+    }
+    const std::uint64_t flips = nv_capture_replay(c, r, passes, policy, present, &st);
     std::printf("replay: %s preamble=%zu methods=%zu ram_mib=%.1f flips=%llu draws=%llu unsupported=%llu meta=\"%s\"\n",
                 ok ? "ok" : "FAIL", c.preamble.size(), c.methods.size(), c.ram.size() / 1048576.0,
                 static_cast<unsigned long long>(flips), static_cast<unsigned long long>(st.draws),
