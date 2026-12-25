@@ -79,6 +79,9 @@ Check these in addition to the list above when an RC13 build is handed over:
                         flag; then add NGB_PGRAPH_GUARD_CLIP=8 to ngb-env.txt, relaunch, same spot, photo + capture; then remove
                         the line. Report: gone with the flag (yes/no), returns without it (yes/no), and any frame-time change in
                         the overlay. With the flag on, every draw takes the CPU transform, so a frame-time hit is expected.
+                        Control: remove GUARD_CLIP, set NGB_PGRAPH_CPU_FF=1 and NGB_PGRAPH_GPU_VP=0, relaunch, same spot,
+                        photo + capture. If the bug is also gone here, the cause is the GPU vertex path, not guard-band
+                        clipping. (Remove these two lines afterwards.)
 
 What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
 --------------------------------------------------------------------
