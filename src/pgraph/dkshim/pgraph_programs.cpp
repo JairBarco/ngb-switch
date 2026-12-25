@@ -10,6 +10,8 @@
 #include "fsr_easu_frag_spv.h"
 #include "fsr_rcas_frag_spv.h"
 #include "fsr_vert_spv.h"
+#include "overlay_frag_spv.h"
+#include "overlay_vert_spv.h"
 #include "pgraph_bump_frag_spv.h"
 #include "pgraph_ff_vert_spv.h"
 #include "pgraph_frag_spv.h"
@@ -44,6 +46,9 @@ void register_pgraph_programs() {
     add("fsr.vert", Stage::Vertex, kFsrVertSpv, kPushSlot);
     add("fsr_easu.frag", Stage::Fragment, kFsrEasuFragSpv, kPushSlot);
     add("fsr_rcas.frag", Stage::Fragment, kFsrRcasFragSpv, kPushSlot);
+    // The overlay draw list (dk_overlay.cpp): overlay.vert's inv_extent is slot 15 of the vertex stage.
+    add("overlay.vert", Stage::Vertex, kOverlayVertSpv, kPushSlot);
+    add("overlay.frag", Stage::Fragment, kOverlayFragSpv, -1);
 }
 
 }  // namespace ngb::dkshim
