@@ -399,6 +399,21 @@ void VkCompositor::build(const overlay::DrawList& dl, std::vector<Vtx>* v, std::
     }
 }
 
+bool VkCompositor::record(const present::GpuTarget& t, const GpuFrameHandle* src, const overlay::DrawList& dl,
+                          overlay::Color clear, Filter filter, present::GpuTargetState* out, const Picture* picture) {
+    if (!src) return record(t, static_cast<const GpuFrame*>(nullptr), dl, clear, filter, out, picture);
+    GpuFrame f;   // the handle's integers are this backend's own Vulkan handles
+    f.image = reinterpret_cast<VkImage>(static_cast<std::uintptr_t>(src->image));
+    f.view = reinterpret_cast<VkImageView>(static_cast<std::uintptr_t>(src->view));
+    f.format = static_cast<VkFormat>(src->format);
+    f.layout = static_cast<VkImageLayout>(src->layout);
+    f.w = src->w;
+    f.h = src->h;
+    f.seq = src->seq;
+    f.has_alpha = src->has_alpha;
+    return record(t, &f, dl, clear, filter, out, picture);
+}
+
 bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, const overlay::DrawList& dl,
                           overlay::Color clear, Filter filter, present::GpuTargetState* out, const Picture* picture) {
     if (!dev_ || t.slot >= kSlots || t.extent.w <= 0 || t.extent.h <= 0) return fail("record", VK_ERROR_INITIALIZATION_FAILED);

@@ -47,6 +47,7 @@ struct KelvinStats {
     std::uint64_t texture_failures = 0;         // unsupported format or unmapped data
     std::uint64_t window_clip_splits = 0;       // extra per-rectangle draws issued for multi-rectangle or exclusive window clips
     std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
+    std::uint64_t shadow_stages = 0;            // texture stages bound to a real shadow map (GPU_SPIKES attribution)
     std::uint64_t tex_cpu_dxt = 0;              // DXT textures decoded to RGBA on the CPU (the renderer has no BC): 4-8x the bytes
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).

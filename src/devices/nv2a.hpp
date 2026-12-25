@@ -198,13 +198,30 @@ class MethodSink {
 public:
     virtual ~MethodSink() = default;
     virtual void method(const Nv2aMethod& m) = 0;
+    // A run of `n` methods in pusher order (NGB_PUSHER_FAST hands a method header's data words over in one call). Must
+    // behave exactly like method() on each in turn; the default does that.
+    virtual void methods(const Nv2aMethod* m, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) method(m[i]);
+    }
 };
 
 // Fixed-size recorder: counts and a ring of recent methods (tests and the host harness's counts).
 class MethodRecorder final : public MethodSink {
 public:
     static constexpr unsigned kRing = 256;
-    void method(const Nv2aMethod& m) override {
+    void method(const Nv2aMethod& m) override { record(m); }
+    void methods(const Nv2aMethod* m, std::size_t n) override {
+        for (std::size_t i = 0; i < n; ++i) record(m[i]);
+    }
+    uint64_t total() const { return total_; }
+    uint64_t kelvin() const { return kelvin_; }
+    uint64_t subchannel(unsigned s) const { return per_subch_[s & 7]; }
+    unsigned distinct_methods() const { return distinct_; }
+    // k-th most recent (0 = newest); valid for k < min(total, kRing).
+    const Nv2aMethod& recent(unsigned k) const { return ring_[(total_ - 1 - k) % kRing]; }
+
+private:
+    void record(const Nv2aMethod& m) {
         ring_[total_ % kRing] = m;
         ++total_;
         ++per_subch_[m.subchannel & 7];
@@ -215,14 +232,6 @@ public:
             ++distinct_;
         }
     }
-    uint64_t total() const { return total_; }
-    uint64_t kelvin() const { return kelvin_; }
-    uint64_t subchannel(unsigned s) const { return per_subch_[s & 7]; }
-    unsigned distinct_methods() const { return distinct_; }
-    // k-th most recent (0 = newest); valid for k < min(total, kRing).
-    const Nv2aMethod& recent(unsigned k) const { return ring_[(total_ - 1 - k) % kRing]; }
-
-private:
     Nv2aMethod ring_[kRing] = {};
     uint64_t total_ = 0, kelvin_ = 0, per_subch_[8] = {};
     uint32_t seen_[64] = {};
@@ -274,6 +283,7 @@ struct Nv2aStats {
     uint64_t ctx_switches = 0;   // PGRAPH CONTEXT_SWITCH interrupts
     uint64_t ref_writes = 0, semaphore_releases = 0, flips = 0;
     uint64_t runaways = 0;       // runs that hit the per-run word cap without a stall (a jump cycle); async parks
+    uint64_t fast_words = 0;     // NGB_PUSHER_FAST: data words pulled as runs of plain methods (part of words)
 };
 
 #define NGB_HAVE_ASYNC_PUSHER 1  // the pusher thread API below exists (tests/devices/test_devices_pusher_async.cpp)
@@ -319,6 +329,11 @@ public:
     // Attaching guest RAM switches the pushbuffer path from drain/sink to the DMA pusher.
     void set_ram(RamView r, uint32_t ram_size = 64u << 20);
     void set_method_sink(MethodSink* s) { ms_ = s; }
+    // NGB_PUSHER_FAST (RC13 C1): data words of one method header that need nothing from the stub PGRAPH (plain engine
+    // methods, see pull_run_l) are pulled as one run and handed to the sink and the tap in one call each. Same registers,
+    // counters and method order as the per-word path; off = the per-word path only. Set with the model quiet.
+    void set_fast_pull(bool on) { fast_pull_ = on; }
+    bool fast_pull() const { return fast_pull_; }
 
     mem::MmioOps ops() { return mem::MmioOps{this, &Nv2a::mmio_read, &Nv2a::mmio_write}; }
 
@@ -435,6 +450,9 @@ private:
     bool puller_stalled() const;
     bool pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc);  // false: stall, retry the word
     bool pgraph_method(uint32_t subch, uint32_t method, uint32_t param, bool non_inc);
+    // NGB_PUSHER_FAST: pulls up to `max_words` data words of the current method header from host memory `wp` as one run
+    // and updates `state`; returns the words taken (0: the per-word path must take the next word).
+    uint32_t pull_run_l(const uint32_t* wp, uint32_t max_words, uint32_t& state);
     void pusher_error(uint32_t code);
     // How a run of the pusher ended.
     enum class RunEnd : uint8_t { Done, Blocked, Budget, Flip, Runaway };
@@ -469,7 +487,9 @@ private:
     uint32_t sem_dma_ = 0, sem_offset_ = 0;  // PFIFO old-style semaphore (instance offset in RAMIN, offset)
     uint32_t kelvin_sem_dma_ = 0;            // NV097_SET_CONTEXT_DMA_SEMAPHORE (instance offset)
     bool waiting_nop_ = false, waiting_ctx_ = false, waiting_flip_ = false, running_ = false;
+    bool fast_pull_ = false;  // NGB_PUSHER_FAST (set_fast_pull)
     uint64_t methods_run_ = 0;  // methods pulled in the current pusher run (added to methods_ at its end)
+    uint64_t fast_run_ = 0;     // of those, pulled by pull_run_l (added to fast_words_)
     // ADR 0033. mu_ guards the model; the atomics below are readable without it.
     mutable SpinLock mu_;
     PusherOptions popt_;
@@ -507,6 +527,7 @@ private:
     std::atomic<bool> line_{false};
     std::atomic<uint64_t> kicks_{0}, drained_{0}, vblanks_{0}, words_{0}, methods_{0}, jumps_{0}, calls_{0},
         returns_{0}, errors_{0}, stalls_{0}, sw_{0}, ctxsw_{0}, refs_{0}, sems_{0}, flips_{0};
+    std::atomic<uint64_t> fast_words_{0};   // NGB_PUSHER_FAST: data words pulled as runs
     std::atomic<uint64_t> lock_yields_{0};  // async chunks ended early because another thread waited for the lock
     AccessLog unknown_;
 };

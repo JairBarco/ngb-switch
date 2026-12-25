@@ -2,6 +2,7 @@
 #define NGB_TEST_NAME "overlay_menu"
 #include "helpers.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "../../src/settings/settings.hpp"
@@ -740,6 +741,61 @@ TEST(layout_adapts_to_size_and_large_text) {
     CHECK(ui_scale(1080, false) == 2 && ui_scale(400, false) == 1 && ui_scale(400, true) == 2);
     Layout tiny = compute_layout(m, 200, 100);  // degenerate surface: must not crash
     CHECK(tiny.visible_rows >= 1);
+}
+
+// rc13: the help strip at every scale (normal and large text, 720p and 1080p, both languages): the focused row's help is
+// never cut, and no text line of the menu overlaps another one (the list shrinks instead of running into the hint row).
+TEST(help_strip_fits_at_both_text_scales) {
+    int checked = 0;
+    for (const char* lang : {"en", "es"}) {
+        for (bool large : {false, true}) {
+            for (int h : {720, 1080}) {
+                const int w = h * 16 / 9;
+                Settings st;
+                st.general.language = lang;
+                st.input.layout_preset = ngb::settings::ControllerPreset::Custom;
+                Menu m(st, OperationMode::Docked);
+                m.caps.show_unwired_options = false;
+                m.open();
+                if (large) m.set_value(Field::LargeText, 1);
+                for (int p = 0; p < kPageCount; ++p) {
+                    if (static_cast<Page>(p) == Page::Info) continue;
+                    m.set_page(static_cast<Page>(p));
+                    const std::vector<ItemView> items = m.items();
+                    for (std::size_t i = 0; i < items.size(); ++i) {
+                        if (!items[i].focusable || items[i].help.empty()) continue;
+                        m.set_focus(static_cast<int>(i));
+                        const Layout l = compute_layout(m, w, h);
+                        CHECK(l.visible_rows >= 2);
+                        DrawList dl;
+                        draw_menu(m, l, dl);
+                        // the help text appears whole (wrapped over at most two lines, never cut with "...")
+                        std::string joined, tmp;
+                        int help_lines = 0;
+                        std::vector<std::pair<int, int>> bands;   // [y, y + glyph height) of every text line
+                        for (const DrawCmd& c : dl.cmds) {
+                            if (c.type != CmdType::Text) continue;
+                            const std::string t = dl.string_of(c, &tmp);
+                            if (t == "^" || t == "v") continue;   // the scroll arrows sit in the right gutter beside the rows
+                            bands.emplace_back(c.y, c.y + kGlyphH * c.scale);
+                            if (c.color == theme_for(m.high_contrast()).accent && c.x == l.panel.x + 6 * l.scale &&
+                                items[i].help.find(t) != std::string::npos) {
+                                joined += (joined.empty() ? "" : " ") + t;
+                                ++help_lines;
+                            }
+                        }
+                        CHECK(help_lines >= 1 && help_lines <= 2);
+                        CHECK(joined == items[i].help);
+                        std::sort(bands.begin(), bands.end());
+                        for (std::size_t b = 1; b < bands.size(); ++b)
+                            CHECK(bands[b].first >= bands[b - 1].second || bands[b].first == bands[b - 1].first);
+                        ++checked;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(checked > 300);
 }
 
 TEST(saves_through_the_settings_library_and_reloads) {
