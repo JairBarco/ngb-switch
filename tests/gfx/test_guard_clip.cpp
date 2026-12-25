@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Guard-band clip (src/gfx/guard_clip.hpp, NGB_PGRAPH_GUARD_CLIP): what it clips, keeps and drops; that a clipped
+// triangle draws the same pixels on screen (the CPU reference, which never needed the clip); the env switch; and that
+// Kelvin takes the CPU transform with it on. Synthetic data only.
+#include "../../src/gfx/guard_clip.hpp"
+#include "../../src/gfx/image.hpp"
+#include "../../src/gfx/kelvin.hpp"
+#include "nv_streams.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+using namespace ngb::gfx;
+
+namespace {
+int failures = 0;
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++failures;
+    }
+}
+NvVertex v(float x, float y, float w, float r = 1) {
+    NvVertex o;
+    o.pos[0] = x;
+    o.pos[1] = y;
+    o.pos[2] = 0.5f * w;
+    o.pos[3] = w;
+    o.v0[0] = r;
+    o.v0[1] = 1 - r;
+    o.v0[2] = 0;
+    o.v0[3] = 1;
+    return o;
+}
+double signed_area(const NvVertex& a, const NvVertex& b, const NvVertex& c) {
+    const double ax = a.pos[0] / a.pos[3], ay = a.pos[1] / a.pos[3], bx = b.pos[0] / b.pos[3], by = b.pos[1] / b.pos[3],
+                 cx = c.pos[0] / c.pos[3], cy = c.pos[1] / c.pos[3];
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+// The pixels of one triangle list on the CPU reference (colour from v0).
+Image render(const std::vector<NvVertex>& verts, const std::vector<std::uint32_t>& idx) {
+    NvCpuRenderer r;
+    NvSurface s;
+    s.color_offset = 0x1000;
+    s.w = 64;
+    s.h = 48;
+    s.color_format = 8;
+    NvDrawState st;
+    st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+    st.combiner.fin.d = Input{Reg::V0, Map::UnsignedIdentity, Chan::Rgb};
+    st.combiner.fin.g = Input{Reg::V0, Map::UnsignedIdentity, Chan::Alpha};
+    r.clear(s, IRect{0, 0, s.w, s.h}, Vec4{0, 0, 0, 1}, 0xF);
+    r.draw_indexed(s, st, verts, idx);
+    Image img;
+    r.read(s, &img);
+    return img;
+}
+struct Rec final : NvRenderer {   // which path Kelvin took
+    int ff = 0, cpu = 0;
+    bool gpu_ff() const override { return true; }
+    void draw_ff(const NvSurface&, const NvDrawState&, const NvFfDraw&) override { ++ff; }
+    void clear(const NvSurface&, const IRect&, const Vec4&, unsigned) override {}
+    void clear_zs(const NvSurface&, const IRect&, bool, float, bool, std::uint8_t) override {}
+    void draw(const NvSurface&, const NvDrawState&, const std::vector<NvVertex>&) override { ++cpu; }
+    void draw_indexed(const NvSurface&, const NvDrawState&, const std::vector<NvVertex>&, const std::vector<std::uint32_t>&) override {
+        ++cpu;
+    }
+    bool read(const NvSurface&, Image*) override { return false; }
+};
+}  // namespace
+
+int main() {
+    {   // On screen: nothing changes.
+        std::vector<NvVertex> vs = {v(-0.5f, -0.5f, 1), v(0.5f, -0.5f, 1), v(0, 0.5f, 1)};
+        std::vector<std::uint32_t> idx = {0, 1, 2};
+        check(guard_clip(vs, idx, 8.0f) == 0 && vs.size() == 3 && idx == std::vector<std::uint32_t>({0, 1, 2}), "on screen: untouched");
+    }
+    {   // A flung vertex at tiny w (the fight-12720 signature, |x/w| = 1600): clipped to |xy| <= G w, same pixels.
+        std::vector<NvVertex> vs = {v(-0.8f, -0.6f, 1, 1), v(16.0f, -0.4f, 0.01f, 0), v(-0.2f, 0.9f, 1, 0.5f)};
+        std::vector<std::uint32_t> idx = {0, 1, 2};
+        const Image want = render(vs, idx);
+        std::vector<NvVertex> cv = vs;
+        std::vector<std::uint32_t> ci = idx;
+        check(guard_clip(cv, ci, 8.0f) == 1 && ci.size() >= 3 && ci.size() % 3 == 0, "flung vertex: one triangle clipped");
+        bool inside = true, winding = true;
+        const double s0 = signed_area(vs[0], vs[1], vs[2]);
+        for (std::size_t t = 0; t + 2 < ci.size(); t += 3) {
+            for (int k = 0; k < 3; ++k) {
+                const NvVertex& p = cv[ci[t + k]];
+                inside = inside && std::fabs(p.pos[0]) <= 8.0f * p.pos[3] * 1.0001f && std::fabs(p.pos[1]) <= 8.0f * p.pos[3] * 1.0001f;
+            }
+            const double s = signed_area(cv[ci[t]], cv[ci[t + 1]], cv[ci[t + 2]]);
+            winding = winding && (s == 0 || (s > 0) == (s0 > 0));
+        }
+        check(inside, "clipped vertices lie inside the guard band");
+        check(winding, "winding kept");
+        const Image got = render(cv, ci);
+        const CompareResult c = compare_images(got, want, nullptr, 1);
+        check(!c.size_mismatch && c.over_tolerance == 0, "on-screen pixels unchanged by the clip (CPU reference)");
+    }
+    {   // Wholly beyond the guard band (right of x = 8 w): dropped; crossing the eye plane with no far vertex, and wholly
+        // behind it: left alone.
+        std::vector<NvVertex> vs = {v(9, 0, 1), v(12, 1, 1), v(10, -1, 1), v(0, 0, -1), v(0.5f, 0, 1), v(0, 0.5f, 1),
+                                    v(0, 0, -1), v(1, 0, -2), v(0, 1, -1)};
+        std::vector<std::uint32_t> idx = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+        check(guard_clip(vs, idx, 8.0f) == 1 && idx == std::vector<std::uint32_t>({3, 4, 5, 6, 7, 8}),
+              "off-screen dropped; on-screen eye-plane crossing and behind-the-eye kept");
+    }
+    {   // Crossing the eye plane with a flung front vertex: clipped to w >= kNvNearW and the band, same on-screen pixels.
+        std::vector<NvVertex> vs = {v(-0.3f, -0.4f, -1, 1), v(0.6f, -0.5f, 1, 0), v(20, 0.9f, 0.01f, 0.5f)};
+        std::vector<std::uint32_t> idx = {0, 1, 2};
+        const Image want = render(vs, idx);
+        std::vector<NvVertex> cv = vs;
+        std::vector<std::uint32_t> ci = idx;
+        check(guard_clip(cv, ci, 8.0f) == 1 && !ci.empty(), "eye-plane crossing with a far vertex: clipped");
+        bool ok = true;
+        for (std::uint32_t i : ci) {
+            const NvVertex& p = cv[i];
+            ok = ok && p.pos[3] >= kNvNearW * 0.999f && std::fabs(p.pos[0]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f &&
+                 std::fabs(p.pos[1]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f;
+        }
+        check(ok, "clipped vertices in front of the near plane and inside the band");
+        const CompareResult c = compare_images(render(cv, ci), want, nullptr, 1);
+        check(!c.size_mismatch && c.over_tolerance == 0, "crossing: on-screen pixels unchanged (CPU reference)");
+    }
+    {
+        std::vector<NvVertex> vs = {v(0, 0, 1), v(50, 0, 0.01f), v(0, 1, 1)};
+        std::vector<std::uint32_t> idx = {0, 1, 2};
+        check(guard_clip(vs, idx, 0.5f) == 0 && idx.size() == 3, "G < 1: off");
+    }
+
+    unsetenv("NGB_PGRAPH_GUARD_CLIP");
+    check(guard_clip_from_env() == 0.0f, "unset: off");
+    for (const char* bad : {"", "0", "0.5", "-8", "x", "8x", "inf", "nan"}) {
+        setenv("NGB_PGRAPH_GUARD_CLIP", bad, 1);
+        check(guard_clip_from_env() == 0.0f, "invalid values: off");
+    }
+    setenv("NGB_PGRAPH_GUARD_CLIP", "8", 1);
+    check(guard_clip_from_env() == 8.0f, "8");
+
+    // Kelvin: with the switch on, FF draws take the CPU transform (the clip needs clip-space vertices); off, the GPU.
+    for (const bool on : {false, true}) {
+        if (on) setenv("NGB_PGRAPH_GUARD_CLIP", "8", 1);
+        else unsetenv("NGB_PGRAPH_GUARD_CLIP");
+        Rec r;
+        ngbt_nv::Stream s = ngbt_nv::scene_ff_gpu_light();
+        {
+            Kelvin k(r, &s.ram);
+            for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+        }
+        check(on ? (r.ff == 0 && r.cpu > 0) : (r.ff > 0), on ? "switch on: CPU transform" : "switch off: GPU FF as before");
+    }
+    unsetenv("NGB_PGRAPH_GUARD_CLIP");
+
+    if (failures) return 1;
+    std::printf("guard_clip: OK\n");
+    return 0;
+}
