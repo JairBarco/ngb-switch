@@ -152,9 +152,14 @@ int64_t device_hold_ns_from_env(const char* v, std::string* why);
 // sched::Config::device_wait_kind. Decode = the pusher is parsing; the other three = the pusher waits for the renderer
 // to take a flip (after_flip), split by the renderer's phase at that moment (prof_hooks.hpp g_render/g_record: a draw
 // waiting for its pipeline to compile, a queue submit, anything else).
-enum DeviceWaitKind : int { kDevWaitDecode = 0, kDevWaitFlip, kDevWaitUber, kDevWaitSubmit, kDevWaitKinds };
-int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase);
-const char* device_wait_kind_name(int kind);   // "decode", "flip", "uber", "submit"
+// Not in a flip wait, the pusher phase (dev::Nv2a::PusherPhase) splits the rest: Run = decode (inside run_pusher_l), and
+// the time the pusher was NOT decoding: lock = waiting for the device lock, reserve = waiting for tap ring room,
+// idle = between chunks / waking up (kPhaseOther). The seven sum to the waits' wall time.
+enum DeviceWaitKind : int { kDevWaitDecode = 0, kDevWaitFlip, kDevWaitUber, kDevWaitSubmit, kDevWaitLock, kDevWaitReserve,
+                            kDevWaitIdle, kDevWaitKinds };
+int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase,
+                        std::uint8_t pusher_phase = 3 /* dev::Nv2a::kPhaseRun */);
+const char* device_wait_kind_name(int kind);   // "decode", "flip", "uber", "submit", "lock", "reserve", "idle"
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
 // RC13 Cheats (settings/cheats.hpp). Any thread, null / empty / no-op before the boot has loaded the game.

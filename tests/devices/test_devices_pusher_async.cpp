@@ -305,6 +305,23 @@ TEST(async_trace_hash_equals_sync) {
     g.n.stop_pusher();
 }
 
+TEST(pusher_phase_and_cpu_time_counters_do_not_change_the_trace) {
+    // RC13 C2 (counters only): the phase word and the optional thread CPU clock leave the trace and the state as they were.
+    Rig g;
+    g.n.set_cpu_time(true);
+    g.n.set_pusher(async_opts());
+    CHECK(g.n.pusher_phase() == Nv2a::kPhaseOther || g.n.pusher_phase() <= Nv2a::kPhaseRun);
+    stream_s1(g, nothing);
+    CHECK(g.n.wait_quiescent(2 * kSec));
+    CHECK(g.hash.n == kS1Methods);
+    CHECK(g.hash.h == kS1TraceHash);
+    CHECK(g.state_hash() == kS1StateHash);
+    CHECK(g.n.run_wall_ns() > 0);                      // chunks ran under the lock
+    CHECK(g.n.run_cpu_ns() <= g.n.run_wall_ns() * 2);  // thread CPU time cannot much exceed the wall time of the same spans
+    g.n.stop_pusher();
+    CHECK(g.n.pusher_phase() == Nv2a::kPhaseOther);    // idle after the last chunk (the thread has stopped)
+}
+
 TEST(async_trace_hash_equals_sync_for_every_chunk_size) {
     // Jumps, the call, the return and method headers land on every possible chunk boundary.
     for (uint32_t chunk : {1u, 2u, 3u, 5u, 7u, 64u}) {
