@@ -44,6 +44,24 @@ Input page
 
 ![input-en](input-en.png)
 
+## cheats-notice-en
+
+Cheats page: the one-time notice before the list
+
+![cheats-notice-en](cheats-notice-en.png)
+
+## cheats-en
+
+Cheats page: master on, one placeholder row on (greyed rows when the master is off)
+
+![cheats-en](cheats-en.png)
+
+## cheats-es
+
+Cheats page in Spanish
+
+![cheats-es](cheats-es.png)
+
 ## general-en
 
 General page

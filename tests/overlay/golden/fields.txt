@@ -1,0 +1,104 @@
+0 k=1 0..0/1 |Language|Menu language. Automatic follows the console.|=
+1 k=1 0..9/1 |Game language|Needs restart. If the disc lacks it, the game uses its default.|=
+2 k=1 0..2/1 |Profile in use|Auto follows docked or handheld. Forcing docked on handheld is heavy.|=
+3 k=0 0..1/1 |Performance overlay|Shows fps and frame time on screen.|=
+4 k=0 0..1/1 |Large text|Bigger menu text.|=
+5 k=0 0..1/1 |High contrast|Black and white menu colours for easier reading.|=
+6 k=1 0..3/1 |Controller layout|Button layout. Custom lets you remap. The menu chord stays fixed.|=
+7 k=2 0..90/5 |Left stick dead zone|Ignores small stick drift. Too high loses fine aim.|=
+8 k=2 0..90/5 |Right stick dead zone|Ignores small stick drift. Too high loses fine aim.|=
+9 k=2 0..100/10 |Rumble strength|0 to 100 percent. 0 saves a little power.|=
+10 k=0 0..1/1 |HUD|-|
+11 k=2 0..100/5 |Master volume|Percent of console volume. Applies live.|=
+12 k=0 0..1/1 |Room reverb|Original console's room echo on 3D sounds. Off by default.|-CPU
+13 k=2 25..200/5 |Camera sensitivity|Right-stick camera speed, 25 to 200 percent.|=
+14 k=0 0..1/1 |Invert camera Y|Flips the vertical camera axis.|=
+15 k=0 0..1/1 |Frame-time readout|Frame-time graph and over-budget warning. Display only.|=
+16 k=1 0..1/1 |Renderer|Vulkan is proven. deko3d is native and experimental. Restart.|EXP
+17 k=0 0..1/1 |Enable cheats|Turns every cheat on or off at once. Off at every start.|
+18 k=0 0..1/1 |Block game saves while cheats are on|Refuses the game's save writes once a cheat was used.|
+19 k=0 0..1/1 |ngb-switch settings|-|
+20 k=0 0..1/1 |ngb-switch settings|-|
+21 k=0 0..1/1 |ngb-switch settings|-|
+22 k=0 0..1/1 |ngb-switch settings|-|
+23 k=0 0..1/1 |ngb-switch settings|-|
+24 k=0 0..1/1 |ngb-switch settings|-|
+25 k=0 0..1/1 |ngb-switch settings|-|
+26 k=0 0..1/1 |ngb-switch settings|-|
+27 k=0 0..1/1 |ngb-switch settings|-|
+28 k=0 0..1/1 |ngb-switch settings|-|
+29 k=0 0..1/1 |ngb-switch settings|-|
+30 k=0 0..1/1 |ngb-switch settings|-|
+31 k=0 0..1/1 |Profiler in logs|Writes sampling-profiler lines to the logs. Costs CPU. Restart.|-CPU
+32 k=1 0..3/1 |Overclock (optional)|Optional. Applies when picked. Stock on exit, crash and sleep.|+FPS
+33 k=0 0..1/1 |Remember my overclock choice|Reapply Mild or Boosted at start. L+R+Minus skips once.|=
+34 k=4 0..3/1 |ngb-switch settings|-|
+35 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+36 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+37 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+38 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+39 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+40 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+41 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+42 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+43 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+44 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+45 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+46 k=1 0..11/1 |ngb-switch settings|Pick the Switch button that drives this Xbox input (it swaps).|
+47 k=1 0..4/1 |Resolution|Internal render height. Auto = 720p handheld, 1080p docked.|-GPU
+48 k=2 50..450/25 |Resolution scale|Used with Custom scale: height = 480 x scale. High costs GPU.|-GPU
+49 k=1 0..4/1 |Texture filtering|Sharper textures at angles, 1x (off) to 16x.|Q
+50 k=0 0..1/1 |Shadows|The game's shadow maps on or off. Off costs less GPU.|-GPU
+51 k=0 0..1/1 |Bloom|-|
+52 k=0 0..1/1 |Post-processing|-|
+53 k=0 0..1/1 |Widescreen 16:9|16:9 view instead of 4:3. Read at game start: needs a restart.|=
+54 k=1 0..2/1 |Frame rate mode|60; 30 cap shows every 2nd frame (no CPU saving); 2-tick 30 if built.|+FPS
+55 k=0 0..1/1 |V-Sync|-|
+56 k=1 0..2/1 |Anti-aliasing (MSAA)|Smooths edges. Heavy on the GPU; the first change hitches.|-GPU
+57 k=0 0..1/1 |Upscaling (FSR 1)|FSR 1 upscaler. Used only on the Performance preset.|+FPS
+58 k=0 0..1/1 |Movie upscaling (FSR 1)|FSR 1 on the game's cutscene movies only.|Q
+59 k=0 0..1/1 |Stable 30 (adaptive, EXPERIMENTAL)|Lowers render quality step by step when 30 fps slips. Experimental.|EXP
+60 k=0 0..1/1 |Even 30 pacing (EXPERIMENTAL)|Each 30 fps frame held two refreshes. Experimental.|EXP
+61 k=0 0..1/1 |Lower detail under load|-|
+62 k=1 0..0/1 |ngb-switch settings|Keeps GPU upload memory sized between frames. Restart.|EXP
+63 k=1 0..0/1 |ngb-switch settings|Reads scene data ahead (64 blocks). Restart.|EXP
+64 k=1 0..0/1 |ngb-switch settings|Disc reads do not block the game thread. Restart.|EXP
+65 k=1 0..0/1 |ngb-switch settings|Test switch for movie upscaling. Restart.|EXP
+66 k=1 0..0/1 |ngb-switch settings|Bump-mapped surfaces on or off. Restart.|EXP
+67 k=1 0..0/1 |ngb-switch settings|Shadow path: map, lit or legacy. Restart.|EXP
+68 k=1 0..0/1 |ngb-switch settings|Wait for new shaders: all, critical or skip. Restart.|EXP
+69 k=1 0..0/1 |ngb-switch settings|Parse and record on two threads (1) or one (0). Restart.|EXP
+70 k=1 0..0/1 |ngb-switch settings|Forces room reverb on or off. Applies at once.|EXP
+71 k=1 0..0/1 |ngb-switch settings|Audio resampler quality: sinc, cubic or linear. Restart.|EXP
+72 k=1 0..0/1 |ngb-switch settings|Frame pacing grace window, 2 to 8 ms. Restart.|EXP
+73 k=1 0..0/1 |ngb-switch settings|Idle pusher spins, then parks. Restart.|EXP
+74 k=1 0..0/1 |ngb-switch settings|Test override of the renderer: vulkan or deko3d. Restart.|EXP
+75 k=4 0..0/1 |ngb-switch settings|-|
+76 k=4 0..0/1 |ngb-switch settings|-|
+77 k=3 0..0/1 |Capture next frame (developer, stays on SD)|Saves the next frame to the SD card. Developer use.|
+78 k=3 0..0/1 |Export logs (one file to send)|Bundles the logs into one file you can send.|
+79 k=1 0..1/1 |Editing profile|Y switches the profile you edit. Docked and handheld are separate.|
+80 k=1 0..4/1 |Quality preset|Bundles resolution, filtering, MSAA, fps. Editing a row = Custom.|
+81 k=4 0..0/1 |ngb-switch settings|-|
+82 k=4 0..0/1 |ngb-switch settings|-|
+83 k=4 0..0/1 |ngb-switch settings|-|
+84 k=4 0..0/1 |ngb-switch settings|-|
+85 k=4 0..0/1 |ngb-switch settings|-|
+86 k=4 0..0/1 |ngb-switch settings|-|
+87 k=4 0..0/1 |ngb-switch settings|-|
+88 k=4 0..0/1 |ngb-switch settings|-|
+89 k=3 0..0/1 |Reset custom layout|Back to the Xbox layout table.|
+90 k=3 0..0/1 |Save to file|Writes the working settings to the file.|
+91 k=3 0..0/1 |Apply pending changes|Applies changes waiting for a scene change or restart.|
+92 k=3 0..0/1 |Discard unsaved changes|Drops changes not yet saved to the file.|
+93 k=3 0..0/1 |Reset this page to defaults|Puts this page's settings back to defaults.|
+94 k=3 0..0/1 |Reset everything to defaults|Puts every setting back to defaults.|
+95 k=3 0..0/1 |Overwrite file from newer version|The file is from a newer version. Replace it with this one.|
+96 k=3 0..0/1 |Exit to homebrew menu|Leaves to the homebrew menu. Press A twice.|
+97 k=3 0..0/1 |Save and restart now|Saves, closes the game and starts it again with the new renderer.|
+98 k=4 0..0/1 |Cheats change the running game only.|-|
+99 k=4 0..0/1 |They are never written to your game saves.|-|
+100 k=4 0..0/1 |They are off every time the game starts.|-|
+101 k=3 0..0/1 |Continue|Show the cheat list.|
+102 k=4 0..0/1 |No cheats for this disc version|-|
+103 k=4 0..0/1 |ngb-switch settings|-|

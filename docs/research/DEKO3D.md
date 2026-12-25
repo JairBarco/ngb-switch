@@ -238,8 +238,14 @@ nothing of the backend executes unless `NGB_GFX_BACKEND=deko3d` is set: one `get
 # in the devkitpro/devkita64 image (uam, libdeko3d, python3 are there)
 sh scripts/gen-pgraph-dksh.sh "$PWD/build-dksh" "$PWD"
 make ngb-dkprobe NGB_DKSH_DIR=build-dksh                 # ngb-dkprobe.nro
+make ngb-dkreplay NGB_DKSH_DIR=build-dksh                # ngb-dkreplay.nro: <root>/captures/*.ngbcap on deko3d
 make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_DKSH_DIR=build-dksh [NGB_VULKAN=1 NGB_SPV_DIR=<spv>]
 ```
+
+`ngb-dkreplay` (Phase 0 P5, compile-only until a console visit) replays every `<root>/captures/*.ngbcap` through
+DkNvRenderer and judges the first flip against `<capture>.ngbcap.ref.pam` (as the harness writes it) or `<capture>.ref.pam` beside it by the rule the Mac's `ngb-dk-replay` uses
+(`src/gfx/capture_check.hpp`); `DKREPLAY` lines go to `<root>/logs/dkreplay.log`. Captures hold game data: they never
+leave the SD card.
 
 On the console: add `NGB_GFX_BACKEND=deko3d` to `<root>/ngb-env.txt`. Remove the line to go back. A build without
 `NGB_DKSH_DIR` ignores the line and logs `GFX_BACKEND ... note="deko3d not built in: using vulkan"`.
@@ -250,8 +256,11 @@ touches the renderer (`nxvk.yml`, "Release configuration").
 
 `tools/ngb install` builds the backend in only when asked: `NGB_DEKO3D=1 tools/ngb install ...` generates the DKSH
 headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
-package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. The combiner pack is
-not built by `ngb install` yet.
+package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. With the backend
+built in and shader recipes shipped, `ngb install` also builds the specialised-combiner pack from those recipes
+(`tools/ngbtool/dkpack.py`: `scripts/gen-combiner-dksh-pack.py` with uam on the host, or in the toolchain's Docker image, inputs staged under `$HOME/.cache/ngb/dkpack` because Docker cannot mount temp folders)
+and places it as `cache/combiner-pack-dk.bin`, where the game loads it; without uam or recipes it logs one line and the
+backend draws every combiner with the uber shader. The pack is game-derived: package only, never committed.
 
 Proving the fallback on a console: with the backend built in, `NGB_GFX_BACKEND=deko3d` plus `NGB_GFX_DEKO3D_FAIL=1`
 fails the deko3d open on purpose (it is never called); the game must start on NXVK and log

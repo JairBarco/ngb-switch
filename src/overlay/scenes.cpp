@@ -57,6 +57,31 @@ void b_graphics_es(DrawList& d) { menu_scene(d, 1280, 720, Page::Graphics, 3, tr
 void b_performance_es(DrawList& d) { menu_scene(d, 1280, 720, Page::Performance, 1, true, "es", false, false); }
 void b_graphics_large_hc(DrawList& d) { menu_scene(d, 1280, 720, Page::Graphics, 1, true, "en", true, true); }
 void b_general_es_large(DrawList& d) { menu_scene(d, 1280, 720, Page::General, 0, true, "es", true, false); }
+// Cheats page: the one-time notice, then the list with the master on and one synthetic row on (labels are placeholders).
+void cheats_scene(DrawList& d, bool accepted, const char* lang) {
+    Settings s;
+    s.general.language = lang;
+    Menu m(s, ngb::settings::OperationMode::Docked);
+    m.caps.two_tick = true;
+    m.open();
+    m.hooks.cheat_master = [](bool) { return true; };
+    m.hooks.cheat_row = [](int, bool) { return true; };
+    m.set_cheat_rows({{"row-a", "Example cheat A", "A placeholder row from the demo table."},
+                      {"row-b", "Example cheat B", ""},
+                      {"row-c", "Example cheat C", "Another placeholder."}});
+    m.set_page(Page::Cheats);
+    if (accepted) {
+        m.set_focus(3);
+        m.handle(Nav::Accept);
+        m.set_value(Field::CheatsMaster, 1);
+        m.set_value(Field::CheatRow0, 1);
+        m.set_focus(2);
+    }
+    draw_menu(m, d, 1280, 720);
+}
+void b_cheats_notice(DrawList& d) { cheats_scene(d, false, "en"); }
+void b_cheats_en(DrawList& d) { cheats_scene(d, true, "en"); }
+void b_cheats_es(DrawList& d) { cheats_scene(d, true, "es"); }
 void b_graphics_1080(DrawList& d) { menu_scene(d, 1920, 1080, Page::Graphics, 1, true, "en", false, false); }
 // Experiments page: shadows set to map (restart needed), room reverb forced on (live), after an Export logs.
 void experiments_scene(DrawList& d, const char* lang, bool focus_export) {
@@ -208,6 +233,9 @@ const std::vector<Scene>& scenes() {
         {"overclock-notice-en", 1280, 720, "Menu closed: footer notice 'Overclock: Mild (remembered)' after a remembered profile was applied at launch", b_overclock_notice_en},
         {"overclock-es", 1280, 720, "Performance page in Spanish: Overclock Mild chosen, not remembered", b_overclock_es},
         {"input-en", 1280, 720, "Input page", b_input},
+        {"cheats-notice-en", 1280, 720, "Cheats page: the one-time notice before the list", b_cheats_notice},
+        {"cheats-en", 1280, 720, "Cheats page: master on, one placeholder row on (greyed rows when the master is off)", b_cheats_en},
+        {"cheats-es", 1280, 720, "Cheats page in Spanish", b_cheats_es},
         {"general-en", 1280, 720, "General page", b_general},
         {"experiments-en", 1280, 720, "Lab page (Experiments), scrolled down: restart note and Export logs with the path it wrote", b_experiments_en},
         {"experiments-es", 1280, 720, "Lab page (Experiments) in Spanish: A/B switches of ngb-env.txt (yellow: restart needed, green: live)", b_experiments_es},

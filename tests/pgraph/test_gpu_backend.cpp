@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The backend switch (NGB_GFX_BACKEND, src/pgraph/gpu_backend.hpp): Vulkan unless deko3d is asked for and built in.
 #include "../../src/pgraph/gpu_backend.hpp"
+#include "../../src/pgraph/picture_scale.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,18 @@ int main() {
     const auto native = choose_gpu_backend("deko3d", true);
     check(native.kind == GpuBackendKind::Deko3d && native.requested_deko3d && !native.note, "deko3d when built in");
     check(std::strcmp(ngb::pgraph::gpu_backend_name(GpuBackendKind::Vulkan), "vulkan") == 0, "name vulkan");
+    {   // The compositors' scale rule (picture_scale.hpp), shared by Vulkan and deko3d.
+        namespace ps = ngb::pgraph::picture_scale;
+        using F = ngb::pgraph::Compositor::Filter;
+        check(ps::upscale(640, 480, 1280, 720) && !ps::upscale(1280, 720, 1280, 720) && !ps::upscale(1920, 1080, 1280, 720) &&
+                  !ps::upscale(640, 800, 1280, 720),
+              "upscale: no axis larger, one smaller");
+        check(!ps::linear_blit(F::Linear, 1280, 720, 1280, 720) && !ps::linear_blit(F::Fsr, 1280, 720, 1280, 720),
+              "a frame at the picture size is copied texel for texel");
+        check(ps::linear_blit(F::Linear, 640, 480, 1280, 720) && ps::linear_blit(F::Fsr, 1920, 1080, 1280, 720) &&
+                  !ps::linear_blit(F::Nearest, 640, 480, 1280, 720),
+              "scaled: linear unless nearest was asked for");
+    }
     check(std::strcmp(ngb::pgraph::gpu_backend_name(GpuBackendKind::Deko3d), "deko3d") == 0, "name deko3d");
     // The counters cross the interface by value: a default block is all zeros / "none".
     const ngb::pgraph::GpuPipelineStats ps;

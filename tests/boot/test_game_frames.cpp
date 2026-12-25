@@ -52,6 +52,32 @@ TEST(cpu_frames_match_the_reference) {
     gf.stop();
 }
 
+// Self-test hook: on_flip is called once per presented flip with a counter from 1 and a reader of that frame; without it nothing
+// is called and the frame is the same.
+TEST(on_flip_reports_each_flip_and_reads_the_frame_on_request) {
+    GameFrames gf;
+    GameFrames::Options o;
+    o.flip_wait_ms = 2000;
+    std::vector<std::uint64_t> seen;
+    int read_w = 0, read_h = 0;
+    std::size_t read_bytes = 0;
+    o.on_flip = [&](std::uint64_t flip, const GameFrames::Options::FrameReader& rd) {
+        seen.push_back(flip);
+        if (flip == 2) {   // only the checkpoint flip reads the frame back
+            std::vector<std::uint8_t> rgba;
+            if (rd(&rgba, &read_w, &read_h)) read_bytes = rgba.size();
+        }
+    };
+    CHECK(gf.start_cpu(o));
+    ngbt_nv::Stream s = ngbt_nv::scene_clear();
+    feed(gf, s);
+    ngbt_nv::Stream s2 = ngbt_nv::scene_clear();
+    feed(gf, s2);
+    gf.stop();
+    CHECK(seen == (std::vector<std::uint64_t>{1, 2}));
+    CHECK(read_w > 0 && read_h > 0 && read_bytes == static_cast<std::size_t>(read_w) * read_h * 4);
+}
+
 // Lab "Capture next frame" (src/pgraph/frame_capture.hpp): armed, the frame after the next flip is written with the
 // Kelvin state at its start, its methods, RAMIN and guest RAM; it replays to the image the stream draws. Synthetic
 // stream and RAM only.
