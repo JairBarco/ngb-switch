@@ -60,7 +60,7 @@ typedef enum DkResult {
 } DkResult;
 
 typedef void (*DkDebugFunc)(void* userData, const char* context, DkResult result, const char* message);
-typedef void* (*DkAllocFunc)(void* userData, size_t alignment, size_t size);
+typedef DkResult (*DkAllocFunc)(void* userData, size_t alignment, size_t size, void** out);
 typedef void (*DkFreeFunc)(void* userData, void* mem);
 typedef void (*DkCmdBufAddMemFunc)(void* userData, DkCmdBuf cmdbuf, size_t minReqSize);
 
@@ -390,6 +390,12 @@ typedef struct DkVtxBufferState {
     uint32_t divisor;
 } DkVtxBufferState;
 
+typedef enum DkCounter {
+    DkCounter_TimestampPipelineTop = 0,
+    DkCounter_Timestamp = 1,
+    DkCounter_SamplesPassed = 2,
+} DkCounter;
+
 typedef enum DkPrimitive {
     DkPrimitive_Points = 0,
     DkPrimitive_Lines,
@@ -617,6 +623,12 @@ void dkCmdBufBlitImage(DkCmdBuf obj, DkImageView const* srcView, DkImageRect con
                        uint32_t flags, uint32_t factor);
 void dkCmdBufCopyBufferToImage(DkCmdBuf obj, DkCopyBuf const* src, DkImageView const* dstView, DkImageRect const* dstRect, uint32_t flags);
 void dkCmdBufCopyImageToBuffer(DkCmdBuf obj, DkImageView const* srcView, DkImageRect const* srcRect, DkCopyBuf const* dst, uint32_t flags);
+
+// Reports are 16 bytes at addr: a 64-bit value, then a 64-bit GPU timestamp (written when the GPU reaches the command;
+// the stand-in fills them in when the submission's fence signals, timestamps in Maxwell ticks: ns x 384 / 625).
+void dkCmdBufReportCounter(DkCmdBuf obj, DkCounter type, DkGpuAddr addr);
+void dkCmdBufReportValue(DkCmdBuf obj, uint32_t value, DkGpuAddr addr);
+void dkCmdBufResetCounter(DkCmdBuf obj, DkCounter type);
 
 static inline void dkCmdBufBindUniformBuffer(DkCmdBuf obj, DkStage stage, uint32_t id, DkGpuAddr addr, uint32_t size) {
     DkBufExtents e = {addr, size};

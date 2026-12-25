@@ -50,7 +50,8 @@ namespace {
     X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor)                          \
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference)         \
     X(vkCmdClearAttachments) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage)  \
-    X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences) X(vkGetFenceStatus)
+    X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences) X(vkGetFenceStatus) X(vkCreateQueryPool) X(vkDestroyQueryPool)   \
+    X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdFillBuffer)
 
 struct Vk {
 #define DKSHIM_DECL(f) PFN_##f f = nullptr;
@@ -110,7 +111,7 @@ struct ShaderObj {
 enum class Op : std::uint8_t {
     Barrier, Shaders, Ubo, Ssbo, Textures, ImageSet, SamplerSet, Targets, Raster, Color, ColorWrite, Blend, DepthStencil,
     Attribs, VtxBufState, VtxBufs, IdxBuf, Viewport, Scissor, BlendConst, Stencil, ClearColor, ClearZs, Draw, DrawIndexed,
-    Blit, CopyToImage, CopyToBuffer,
+    Blit, CopyToImage, CopyToBuffer, Report,
 };
 struct ViewRef {
     std::uint64_t image = 0;
@@ -147,6 +148,10 @@ struct Submission {
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> desc_pools;
     std::set<std::uint64_t> blocks;
+    // Counter reports: where each goes (a CPU-visible block's bytes) and its timestamp query; filled in at retire.
+    VkQueryPool queries = VK_NULL_HANDLE;
+    struct Report { std::uint8_t* dst = nullptr; std::uint32_t query = 0; std::uint32_t type = 0; };
+    std::vector<Report> reports;
 };
 
 struct PairLayout {
@@ -204,6 +209,9 @@ struct tag_DkMemBlock {
 
 struct tag_DkCmdBuf {
     DkDevice dev = nullptr;
+    void* user = nullptr;
+    DkCmdBufAddMemFunc add_mem = nullptr;
+    bool adding = false;
     std::shared_ptr<CmdListObj> cur;
     std::vector<std::shared_ptr<CmdListObj>> lists;
     std::uint64_t mem_bytes = 0, used_bytes = 0;
@@ -235,6 +243,7 @@ struct tag_DkDevice {
     VkPhysicalDeviceMemoryProperties memprops{};
     VkPhysicalDeviceLimits limits{};
     VkFormat z24 = VK_FORMAT_D24_UNORM_S8_UINT;
+    float ts_period = 0;   // ns per timestamp tick; 0: no graphics timestamps
     bool bc = false;
     DkQueue queue_obj = nullptr;
     DkGpuAddr next_gpu = 0x1000000000ull;
@@ -366,6 +375,18 @@ void retire(DkDevice d, bool wait) {
             ++it;
             continue;
         }
+        if (!it->reports.empty()) {
+            std::vector<std::uint64_t> t(it->reports.size(), 0);
+            if (it->queries)
+                d->vk.vkGetQueryPoolResults(d->device, it->queries, 0, static_cast<std::uint32_t>(t.size()), t.size() * 8, t.data(), 8,
+                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+            for (std::size_t i = 0; i < it->reports.size(); ++i) {
+                const double ns = double(t[i]) * d->ts_period;
+                const std::uint64_t v[2] = {0, static_cast<std::uint64_t>(ns * 384.0 / 625.0)};
+                std::memcpy(it->reports[i].dst, v, 16);
+            }
+        }
+        if (it->queries) d->vk.vkDestroyQueryPool(d->device, it->queries, nullptr);
         d->vk.vkDestroyFence(d->device, it->fence, nullptr);
         d->vk.vkDestroyCommandPool(d->device, it->pool, nullptr);
         for (VkDescriptorPool p : it->desc_pools) d->vk.vkDestroyDescriptorPool(d->device, p, nullptr);
@@ -566,8 +587,44 @@ private:
         case Op::Blit: blit(c); break;
         case Op::CopyToImage:
         case Op::CopyToBuffer: copy(c); break;
+        case Op::Report: report_cmd(c); break;
         }
     }
+
+    // dkCmdBufReportCounter / dkCmdBufReportValue: a = 0 counter (b = type), 1 value (b = value).
+    void report_cmd(const Cmd& c) {
+        std::uint64_t off = 0;
+        DkMemBlock m = resolve(d_, c.addr, c.a ? 4 : 16, "counter report", &off);
+        if (!m || !m->buf) return;
+        note_block(m->id);
+        if (c.a == 1) {   // a value: written by the GPU in order
+            end_rendering();
+            d_->vk.vkCmdFillBuffer(cb_, m->buf, off, 4, c.b);
+            return;
+        }
+        if (!m->cpu) return report(d_, DkResult_BadInput, "dkCmdBufReportCounter", "report into a block the CPU cannot read");
+        if (c.b != DkCounter_Timestamp && c.b != DkCounter_TimestampPipelineTop)
+            return report(d_, DkResult_NotImplemented, "dkCmdBufReportCounter", "timestamps only");
+        Submission::Report r;
+        r.dst = m->cpu + off;
+        r.type = c.b;
+        if (d_->ts_period > 0) {
+            if (!sub_->queries) {
+                VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                qi.queryCount = kMaxReports;
+                d_->vk.vkCreateQueryPool(d_->device, &qi, nullptr, &sub_->queries);
+                end_rendering();
+                d_->vk.vkCmdResetQueryPool(cb_, sub_->queries, 0, kMaxReports);
+            }
+            if (sub_->reports.size() >= kMaxReports) return report(d_, DkResult_OutOfMemory, "dkCmdBufReportCounter", "too many reports in one list");
+            r.query = static_cast<std::uint32_t>(sub_->reports.size());
+            d_->vk.vkCmdWriteTimestamp(cb_, c.b == DkCounter_TimestampPipelineTop ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                      sub_->queries, r.query);
+        }
+        sub_->reports.push_back(r);
+    }
+    static constexpr std::uint32_t kMaxReports = 4096;
 
     void full_barrier() {
         end_rendering();
@@ -1158,23 +1215,26 @@ private:
         ImageObj* im = image_of(d_, c.v0.image, to_image ? "copy destination" : "copy source");
         if (!im) return;
         const auto* r = as<DkImageRect>(c);
+        const bool blocks = is_bc(im->format);
         const std::uint32_t bpp = texel_bytes(im->format);
-        if (is_bc(im->format)) return report(d_, DkResult_NotImplemented, "copy", "BC image copies");
-        const std::uint32_t row = c.b ? c.b : r->width * bpp;
-        const std::uint32_t rows = c.c ? c.c : r->height;
-        const std::uint64_t bytes = std::uint64_t(row) * (rows ? rows - 1 : 0) + std::uint64_t(r->width) * bpp;
+        // BC: whole 4x4 blocks, tightly packed rows of blocks (8 bytes a block for BC1, 16 for BC2/BC3).
+        const std::uint32_t block = im->format == DkImageFormat_RGBA_BC1 ? 8 : 16;
+        if (blocks && (c.b || c.c)) return report(d_, DkResult_NotImplemented, "copy", "BC copies with a row length");
+        const std::uint32_t row = blocks ? (r->width + 3) / 4 * block : c.b ? c.b : r->width * bpp;
+        const std::uint32_t rows = blocks ? (r->height + 3) / 4 : c.c ? c.c : r->height;
+        const std::uint64_t bytes = blocks ? std::uint64_t(row) * rows : std::uint64_t(row) * (rows ? rows - 1 : 0) + std::uint64_t(r->width) * bpp;
         std::uint64_t off = 0;
         DkMemBlock m = resolve(d_, c.addr, bytes, to_image ? "copy source buffer" : "copy destination buffer", &off);
         if (!m || !m->buf) return;
         const std::uint32_t mw = std::max(1u, im->w >> c.v0.mip), mh = std::max(1u, im->h >> c.v0.mip);
         if (c.v0.mip >= im->mips || r->x + r->width > mw || r->y + r->height > mh)
             return report(d_, DkResult_BadInput, "copy", "rectangle outside the image (or mip level)");
-        if (row % bpp) return report(d_, DkResult_MisalignedSize, "copy", "row length not a whole number of texels");
+        if (!blocks && row % bpp) return report(d_, DkResult_MisalignedSize, "copy", "row length not a whole number of texels");
         full_barrier();
         VkBufferImageCopy bc{};
         bc.bufferOffset = off;
-        bc.bufferRowLength = row / bpp;
-        bc.bufferImageHeight = rows;
+        bc.bufferRowLength = is_bc(im->format) ? 0 : row / bpp;
+        bc.bufferImageHeight = is_bc(im->format) ? 0 : rows;
         bc.imageSubresource = {aspects(im->vk_format) == VK_IMAGE_ASPECT_COLOR_BIT ? VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT)
                                                                                    : VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT),
                                c.v0.mip, 0, 1};
@@ -1206,6 +1266,13 @@ Cmd& record(DkCmdBuf cb, Op op, std::size_t est = 16) {
     cb->cur->cmds.emplace_back();
     cb->cur->cmds.back().op = op;
     cb->used_bytes += est;
+    // Out of command memory: deko3d calls the buffer's cbAddMem for more (the stand-in's byte count is an estimate).
+    if (cb->used_bytes > cb->mem_bytes && cb->add_mem && !cb->adding) {
+        cb->adding = true;
+        cb->add_mem(cb->user, cb, est);
+        cb->adding = false;
+        if (cb->used_bytes > cb->mem_bytes) report(cb->dev, DkResult_OutOfMemory, "command memory", "cbAddMem added too little");
+    }
     {
         std::lock_guard<std::mutex> lk(g().mu);
         g().stats.cmd_bytes_peak = std::max(g().stats.cmd_bytes_peak, cb->used_bytes);
@@ -1305,6 +1372,7 @@ bool create_vulkan(DkDevice d) {
                 d->phys = pd;
                 d->family = i;
                 d->limits = pp.limits;
+                if (q[i].timestampValidBits) d->ts_period = pp.limits.timestampPeriod;
                 break;
             }
         if (d->phys) break;
@@ -1619,6 +1687,8 @@ DkCmdBuf dkCmdBufCreate(DkCmdBufMaker const* maker) {
     if (!maker->device) return nullptr;
     auto* c = new tag_DkCmdBuf();
     c->dev = maker->device;
+    c->user = maker->userData;
+    c->add_mem = maker->cbAddMem;
     return c;
 }
 void dkCmdBufDestroy(DkCmdBuf c) {
@@ -1648,6 +1718,7 @@ void dkCmdBufClear(DkCmdBuf c) {
     c->lists.clear();
     c->cur.reset();
     c->used_bytes = 0;
+    c->mem_bytes = 0;   // deko3d drops the buffer's memory too: the next list needs dkCmdBufAddMemory again
 }
 
 DkQueue dkQueueCreate(DkQueueMaker const* maker) {
@@ -2014,3 +2085,17 @@ void dkCmdBufCopyImageToBuffer(DkCmdBuf c, DkImageView const* src, DkImageRect c
     x.addr = dst->addr, x.b = dst->rowLength, x.c = dst->imageHeight;
     x.blob = bytes_of(r, 1);
 }
+
+void dkCmdBufReportCounter(DkCmdBuf c, DkCounter type, DkGpuAddr addr) {
+    Cmd& x = record(c, Op::Report, 16);
+    x.a = 0;
+    x.b = type;
+    x.addr = addr;
+}
+void dkCmdBufReportValue(DkCmdBuf c, uint32_t value, DkGpuAddr addr) {
+    Cmd& x = record(c, Op::Report, 16);
+    x.a = 1;
+    x.b = value;
+    x.addr = addr;
+}
+void dkCmdBufResetCounter(DkCmdBuf, DkCounter) {}
