@@ -70,6 +70,11 @@ Check these in addition to the list above when an RC13 build is handed over:
                         CHEATS lines (master, killed by chord, saves blocked); the disc hash is not printed.
 [ ] D. Help lines       Every row shows its help under the list; with Settings > General > Large text it wraps to two lines and
                         the list shrinks, nothing overlaps.
+[ ] E. deko3d (optional, experimental) Set Settings > Lab > Renderer (test override) to deko3d (or NGB_GFX_BACKEND=deko3d in
+                        ngb-env.txt), restart. boot-ui.log / diag show GFX_BACKEND requested=deko3d and whether it opened or fell
+                        back to Vulkan. Note missing or wrong effects with a photo. Set it back to Default afterwards.
+[ ] F. Capture extras   Settings > Lab > Capture next frame, close the menu: capture/ gets frame-<stamp>.ngbcap.zst, .ref.png and
+                        .settings.txt (preset, dock, overclock lines present). Send the .png and .txt; keep the .zst unless asked.
 
 What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
 --------------------------------------------------------------------
