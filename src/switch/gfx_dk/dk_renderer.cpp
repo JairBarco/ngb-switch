@@ -304,6 +304,7 @@ void DkNvRenderer::close() {
     dev_ = nullptr;
     targets_.clear();
     zetas_.clear();
+    mstargets_.clear();
     textures_.clear();
     samplers_.clear();
     spec_.clear();
@@ -352,10 +353,13 @@ bool DkNvRenderer::alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>*
     return ok_;
 }
 
-bool DkNvRenderer::make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out) {
+bool DkNvRenderer::make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out,
+                              int samples) {
     DkImageLayoutMaker lm;
     dkImageLayoutMakerDefaults(&lm, dev_);
     lm.flags = flags;
+    lm.msMode = samples >= 4 ? DkMsMode_4x : samples == 2 ? DkMsMode_2x : DkMsMode_1x;
+    out->samples = samples;
     lm.format = fmt;
     lm.dimensions[0] = static_cast<std::uint32_t>(w);
     lm.dimensions[1] = static_cast<std::uint32_t>(h);
@@ -373,7 +377,8 @@ DkNvRenderer::Img* DkNvRenderer::target(const NvSurface& s) {
     if (it != targets_.end()) return &it->second;
     if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;
     Img im;
-    if (!make_image(s.w, s.h, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, 1, &target_pool_, &im))
+    const int tw = pgraph::scale::scaled(s.w, quality_.scale), th = pgraph::scale::scaled(s.h, quality_.scale);
+    if (!make_image(tw, th, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, 1, &target_pool_, &im))
         return nullptr;
     target_bytes_ += im.bytes;
     ++work_.targets_created;
@@ -396,7 +401,9 @@ DkNvRenderer::Img* DkNvRenderer::zeta(const NvSurface& s) {
     if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;
     Img im;
     const DkImageFormat f = s.zeta_format == 1 ? DkImageFormat_Z16 : DkImageFormat_Z24S8;
-    if (!make_image(s.w, s.h, f, DkImageFlags_UsageRender, 1, &target_pool_, &im)) return nullptr;
+    // At the colour target's size and sample count (the draw binds them together).
+    const int tw = pgraph::scale::scaled(s.w, quality_.scale), th = pgraph::scale::scaled(s.h, quality_.scale);
+    if (!make_image(tw, th, f, DkImageFlags_UsageRender, 1, &target_pool_, &im, samples_)) return nullptr;
     target_bytes_ += im.bytes;
     Img* p = &zetas_.emplace(k, im).first->second;
     // Its descriptor, for shadow-map stages (the depth read as .r by texelFetch, pgraph_tex.glsl ngb_shadow).
@@ -414,12 +421,71 @@ DkNvRenderer::Img* DkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
     if (!shadow_maps_.load(std::memory_order_relaxed)) return nullptr;
     const std::uint64_t k = surface_key(zs.zeta_offset, zs.surf_w, zs.surf_h) ^ (static_cast<std::uint64_t>(zs.zeta_format) << 60);
     auto it = zetas_.find(k);
-    if (it == zetas_.end() || &it->second == bound_z_) return nullptr;
+    // A multisampled zeta is not sampled (as on Vulkan: the stage reads lit under MSAA).
+    if (it == zetas_.end() || &it->second == bound_z_ || it->second.samples != 1) return nullptr;
     return &it->second;
 }
 
+DkNvRenderer::Img* DkNvRenderer::draw_target(const NvSurface& s) {
+    Img* one = target(s);
+    if (!one || samples_ == 1) return one;
+    const std::uint64_t k = surface_key(s.color_offset, s.w, s.h);
+    auto it = mstargets_.find(k);
+    if (it == mstargets_.end()) {
+        Img im;
+        if (!make_image(one->w, one->h, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender, 1, &target_pool_, &im, samples_))
+            return nullptr;
+        target_bytes_ += im.bytes;
+        it = mstargets_.emplace(k, im).first;
+        // Starts black, as on Vulkan (a partial first draw must not show garbage).
+        DkImageView v;
+        dkImageViewDefaults(&v, &it->second.image);
+        dkCmdBufBindRenderTarget(cmd_, &v, nullptr);
+        bound_color_ = bound_z_ = nullptr;
+        const DkScissor all{0, 0, static_cast<std::uint32_t>(one->w), static_cast<std::uint32_t>(one->h)};
+        dkCmdBufSetScissors(cmd_, 0, &all, 1);
+        dkCmdBufClearColorFloat(cmd_, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 1.0f);
+        recorded_ = true;
+    }
+    return &it->second;
+}
+
+void DkNvRenderer::resolve(std::uint32_t color_offset, int w, int h) {
+    const std::uint64_t k = surface_key(color_offset, w, h);
+    auto ms = mstargets_.find(k);
+    auto one = targets_.find(k);
+    if (ms == mstargets_.end() || one == targets_.end() || !ms->second.ms_dirty) return;
+    DkImageView src, dst;
+    dkImageViewDefaults(&src, &ms->second.image);
+    dkImageViewDefaults(&dst, &one->second.image);
+    dkCmdBufBarrier(cmd_, DkBarrier_Fragments, 0);
+    dkCmdBufResolveImage(cmd_, &src, &dst);
+    dkCmdBufBarrier(cmd_, DkBarrier_Full, DkInvalidateFlags_Image);
+    recorded_ = true;
+    ms->second.ms_dirty = false;
+    one->second.drawn = submits_ + 1;
+}
+
+void DkNvRenderer::drop_targets() {
+    flush();
+    for (auto* m : {&targets_, &zetas_})
+        for (auto& kv : *m) free_desc_.push_back(kv.second.desc);
+    targets_.clear();
+    zetas_.clear();
+    mstargets_.clear();
+    for (Chunk& c : target_pool_)
+        if (c.mem) dkMemBlockDestroy(c.mem);
+    target_pool_.clear();
+    target_bytes_ = 0;
+    bound_color_ = bound_z_ = nullptr;
+    targets_stale_ = false;
+}
+
 void DkNvRenderer::set_quality(const gfx::NvQuality& q) {
-    quality_ = q;
+    const gfx::NvQuality n = pgraph::scale::normalize(q);
+    if (n.scale != quality_.scale || n.msaa != samples_) targets_stale_ = true;   // targets follow at the next draw
+    quality_ = n;
+    samples_ = n.msaa;
     shadow_maps_.store(pgraph::stage::shadow_maps_on(shadow_env_, q.shadow_maps), std::memory_order_relaxed);
 }
 
@@ -595,21 +661,40 @@ void DkNvRenderer::bind_targets(Img* color, Img* z) {
     dkCmdBufBindRenderTarget(cmd_, &cv, z ? &zv : nullptr);
     const DkViewport vp{0.0f, 0.0f, static_cast<float>(color->w), static_cast<float>(color->h), 0.0f, 1.0f};
     dkCmdBufSetViewports(cmd_, 0, &vp, 1);
+    DkMultisampleState ms;
+    dkMultisampleStateDefaults(&ms);
+    ms.mode = ms.rasterizerMode = color->samples >= 4 ? DkMsMode_4x : color->samples == 2 ? DkMsMode_2x : DkMsMode_1x;
+    dkCmdBufBindMultisampleState(cmd_, &ms);
     bound_color_ = color;
     bound_z_ = z;
     ++work_.passes;
+}
+
+// A guest rectangle of `s` as the scissor in target pixels, clamped to the target. False when it is empty there.
+bool DkNvRenderer::set_target_scissor(const NvSurface& s, const IRect& guest, const Img& tgt) {
+    IRect r = pgraph::scale::to_target(guest, s.w, s.h, tgt.w, tgt.h);
+    r.x0 = std::max(0, r.x0);
+    r.y0 = std::max(0, r.y0);
+    r.x1 = std::min(tgt.w, r.x1);
+    r.y1 = std::min(tgt.h, r.y1);
+    if (r.x1 <= r.x0 || r.y1 <= r.y0) return false;
+    const DkScissor sc{static_cast<std::uint32_t>(r.x0), static_cast<std::uint32_t>(r.y0), static_cast<std::uint32_t>(r.x1 - r.x0),
+                       static_cast<std::uint32_t>(r.y1 - r.y0)};
+    dkCmdBufSetScissors(cmd_, 0, &sc, 1);
+    return true;
 }
 
 void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4& c, unsigned channel_mask) {
     if (!ok_ || s.w <= 0 || s.h <= 0 || !flush_if_cmd_full()) return;
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x1 <= x0 || y1 <= y0 || (channel_mask & 0xF) == 0) return;
-    Img* tgt = target(s);
+    if (targets_stale_) drop_targets();
+    Img* one = target(s);
+    Img* tgt = one ? draw_target(s) : nullptr;
     if (!tgt) return;
     bind_targets(tgt, zeta(s));
-    const DkScissor sc{static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(y0), static_cast<std::uint32_t>(x1 - x0),
-                       static_cast<std::uint32_t>(y1 - y0)};
-    dkCmdBufSetScissors(cmd_, 0, &sc, 1);
+    if (!set_target_scissor(s, IRect{x0, y0, x1, y1}, *tgt)) return;
+    if (tgt != one) tgt->ms_dirty = true;
     // channel_mask bit 0 R, 1 G, 2 B, 3 A: DkColorMask's order.
     dkCmdBufClearColorFloat(cmd_, 0, channel_mask & 0xF, static_cast<float>(c.r), static_cast<float>(c.g), static_cast<float>(c.b),
                             static_cast<float>(c.a));
@@ -620,15 +705,14 @@ void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
 
 void DkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) {
     if (!ok_ || s.w <= 0 || s.h <= 0 || (!depth && !stencil) || !flush_if_cmd_full()) return;
+    if (targets_stale_) drop_targets();
     Img* z = zeta(s);
-    Img* tgt = z ? target(s) : nullptr;
+    Img* tgt = z ? draw_target(s) : nullptr;
     if (!z || !tgt) return;
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x1 <= x0 || y1 <= y0) return;
     bind_targets(tgt, z);
-    const DkScissor sc{static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(y0), static_cast<std::uint32_t>(x1 - x0),
-                       static_cast<std::uint32_t>(y1 - y0)};
-    dkCmdBufSetScissors(cmd_, 0, &sc, 1);
+    if (!set_target_scissor(s, IRect{x0, y0, x1, y1}, *tgt)) return;
     dkCmdBufClearDepthStencil(cmd_, depth, std::clamp(d, 0.0f, 1.0f), stencil && s.has_stencil() ? 0xFF : 0x00, st);
     recorded_ = true;
 }
@@ -738,12 +822,15 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     if (gen) ni = gen->count;
     if (!ok_ || (rawa ? ni == 0 : nv == 0) || s.w <= 0 || s.h <= 0) return;
     if (!flush_if_cmd_full()) return;   // room for this draw's commands
-    Img* tgt = target(s);
+    if (targets_stale_) drop_targets();   // a new scale or MSAA: every target is made again at its next use
+    Img* one = target(s);                 // the 1x target (what readers and render-to-texture stages see)
+    Img* tgt = one ? draw_target(s) : nullptr;
     if (!tgt) return;
     Img* zt = zeta(s);
-    // Scissor first: an empty one draws nothing.
+    // Scissor first: an empty one draws nothing. Guest pixels to target pixels (target_scale.hpp).
     IRect sc = st.scissor;
     if (sc.w() <= 0 || sc.h() <= 0) sc = IRect{0, 0, tgt->w, tgt->h};
+    else sc = pgraph::scale::to_target(sc, s.w, s.h, tgt->w, tgt->h);
     sc.x0 = std::max(0, sc.x0);
     sc.y0 = std::max(0, sc.y0);
     sc.x1 = std::min(tgt->w, sc.x1);
@@ -771,8 +858,9 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
         info[4 * i + 1] = info[4 * i + 2] = 1.0f;
         const bool sampled = ts.mode == gfx::NvTexMode::Project2D || bump;
         if (sampled && ts.rt.valid()) {
+            resolve(ts.rt.color_offset, ts.rt.surf_w, ts.rt.surf_h);   // its MSAA twin's pixels, when drawn since
             auto rt = targets_.find(surface_key(ts.rt.color_offset, ts.rt.surf_w, ts.rt.surf_h));
-            if (rt != targets_.end() && rt->second.drawn != 0 && &rt->second != tgt) {
+            if (rt != targets_.end() && rt->second.drawn != 0 && &rt->second != one) {
                 tex[i] = &rt->second;
                 samples_target = true;
                 pgraph::stage::rt_stage(ts, info, i);
@@ -878,7 +966,11 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
                                   : st.raster.cull_front && st.raster.cull_back ? DkFace_FrontAndBack
                                   : st.raster.cull_front ? DkFace_Front : st.raster.cull_back ? DkFace_Back : DkFace_None;
     rs.frontFace = st.raster.front_ccw ? DkFrontFace_CCW : DkFrontFace_CW;
+    // Polygon offset (map shadows): the constant in zeta steps, the slope per target pixel (target_scale.hpp).
+    const pgraph::scale::DepthBias bias = pgraph::scale::depth_bias(st.raster, zt != nullptr, tgt->w, s.w);
+    rs.depthBiasEnableMask = bias.on ? DkPolygonFlag_All : 0;
     dkCmdBufBindRasterizerState(cmd_, &rs);
+    if (bias.on) dkCmdBufSetDepthBias(cmd_, bias.constant, 0.0f, bias.slope);
     DkColorState cs;
     dkColorStateDefaults(&cs);
     cs.blendEnableMask = st.blend.enable ? 1 : 0;
@@ -942,6 +1034,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
         dkCmdBufDraw(cmd_, DkPrimitive_Triangles, static_cast<std::uint32_t>(rawa ? ni : nv), 1, 0, 0);
     }
     tgt->drawn = submits_ + 1;
+    if (tgt != one) tgt->ms_dirty = true;
     recorded_ = true;
     ++work_.draws;
     if (st.blend.enable) ++work_.blended_draws;   // GPU_SPIKES attribution, as on Vulkan
@@ -1045,6 +1138,7 @@ void DkNvRenderer::end_frame() {
 bool DkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     end_frame();
     if (!ok_ || !out) return false;
+    resolve(s.color_offset, s.w, s.h);
     auto it = targets_.find(surface_key(s.color_offset, s.w, s.h));
     if (it == targets_.end() || it->second.drawn == 0) return false;
     Img& im = it->second;
@@ -1089,6 +1183,7 @@ bool DkNvRenderer::open_swapchain(void* native_window, int w, int h) {
 bool DkNvRenderer::present_surface(const NvSurface& s) {
     end_frame();
     if (!ok_ || !swap_) return false;
+    resolve(s.color_offset, s.w, s.h);
     auto it = targets_.find(surface_key(s.color_offset, s.w, s.h));
     if (it == targets_.end() || it->second.drawn == 0) return false;
     const int slot = dkQueueAcquireImage(queue_, swap_);
