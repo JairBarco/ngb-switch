@@ -250,8 +250,11 @@ touches the renderer (`nxvk.yml`, "Release configuration").
 
 `tools/ngb install` builds the backend in only when asked: `NGB_DEKO3D=1 tools/ngb install ...` generates the DKSH
 headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
-package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. The combiner pack is
-not built by `ngb install` yet.
+package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. With the backend
+built in and shader recipes shipped, `ngb install` also builds the specialised-combiner pack from those recipes
+(`tools/ngbtool/dkpack.py`: `scripts/gen-combiner-dksh-pack.py` with uam on the host, or in the toolchain's Docker image)
+and places it as `cache/combiner-pack-dk.bin`, where the game loads it; without uam or recipes it logs one line and the
+backend draws every combiner with the uber shader. The pack is game-derived: package only, never committed.
 
 Proving the fallback on a console: with the backend built in, `NGB_GFX_BACKEND=deko3d` plus `NGB_GFX_DEKO3D_FAIL=1`
 fails the deko3d open on purpose (it is never called); the game must start on NXVK and log

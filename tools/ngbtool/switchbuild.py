@@ -596,4 +596,6 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     shutil.copy2(nro, dest)
     return {"toolchain": tc.kind, "toolchain_image": image, "toolchain_image_id": image_id, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
             "splash": splash_rec, "vulkan": plan.on, "renderer": kind, "glslang": glslang if spv else None,
-            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker, "deko3d": bool(dksh)}
+            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker, "deko3d": bool(dksh),
+            # The DKSH headers and the specialised combiner's template, for the package's combiner pack (dkpack.py).
+            "dksh_dir": os.path.join(tree, DKSH_DIR) if dksh else None}
