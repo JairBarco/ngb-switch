@@ -75,6 +75,7 @@ namespace ngb::overlay {
     X(OcRemembered, "Remembered: {0} (applied at launch; hold L+R+Minus to skip once)", "Recordado: {0} (se aplica al iniciar; mantén L+R+Menos para omitir)") \
     X(NoticeOcRemembered, "Overclock: {0} (remembered)", "Overclock: {0} (recordado)") \
     X(NoticeOcSkipped, "Overclock: remembered {0} skipped this launch", "Overclock: {0} recordado omitido en este inicio") \
+    X(NoticeRendererFallback, "deko3d did not start last time: using Vulkan (the previous file is kept as settings.toml.bak)", "deko3d no arrancó la última vez: se usa Vulkan (el archivo anterior está en settings.toml.bak)") \
     X(NoticeSafeBoot, "Safe start: the last two starts ended early, graphics reset to defaults (old file kept as settings.toml.crashed)", "Inicio seguro: los dos últimos inicios terminaron antes de tiempo, gráficos restablecidos (archivo anterior en settings.toml.crashed)") \
     X(NoticeOcSafeMode, "Overclock: last session ended unexpectedly, remembered profile cleared", "Overclock: la sesión anterior terminó mal, perfil recordado borrado") \
     X(StatusOcApplied, "Overclock {0} applied", "Overclock {0} aplicado") \
@@ -135,6 +136,11 @@ namespace ngb::overlay {
     X(GameLangKorean, "Korean", "Coreano") \
     X(GameLangChinese, "Chinese (Trad.)", "Chino (trad.)") \
     X(GameLangPortuguese, "Portuguese", "Portugués") \
+    X(Renderer, "Renderer", "Renderizador") \
+    X(RendererVulkan, "Vulkan", "Vulkan") \
+    X(RendererDeko3d, "deko3d (experimental)", "deko3d (experimental)") \
+    X(HelpRenderer, "Vulkan is proven. deko3d is native and experimental. Restart.", "Vulkan es el probado. deko3d es nativo y experimental. Reinicia.") \
+    X(StatusRendererRestart, "Renderer changes after saving and restarting the game", "El renderizador cambia al guardar y reiniciar el juego") \
     X(HelpEditProfile, "Y switches the profile you edit. Docked and handheld are separate.", "Y cambia el perfil que editas. Sobremesa y portátil son aparte.") \
     X(HelpLanguage, "Menu language. Automatic follows the console.", "Idioma del menú. Automático sigue a la consola.") \
     X(HelpGameLanguage, "Needs restart. If the disc lacks it, the game uses its default.", "Requiere reinicio. Si el disco no la tiene, usa la suya.") \
