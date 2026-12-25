@@ -2763,6 +2763,9 @@ int main(int argc, char** argv) {
         if (gpu_path) {
             presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                 pgraph::GpuFrameHandle f;
+                f.kind = gpu_frame.kind;
+                f.aux[0] = gpu_frame.aux[0];
+                f.aux[1] = gpu_frame.aux[1];
                 f.image = gpu_frame.image;
                 f.view = gpu_frame.view;
                 f.format = gpu_frame.format;
