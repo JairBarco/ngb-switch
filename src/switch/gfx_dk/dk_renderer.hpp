@@ -35,6 +35,7 @@
 #include "../../pgraph/movie_ring.hpp"
 #include "../../pgraph/raw_draw.hpp"
 #include "../../pgraph/stage_info.hpp"
+#include "../../pgraph/submit_policy.hpp"
 #include "../../pgraph/target_scale.hpp"
 #include "../../pgraph/tex_policy.hpp"
 
@@ -97,7 +98,10 @@ public:
     bool shadow_maps() const override { return shadow_maps_.load(std::memory_order_relaxed); }
     bool fatal() const override { return fatal_; }
     std::uint64_t gpu_next() const override { return submits_ + 1; }
-    std::uint64_t gpu_done() const override { return submits_; }   // every flush waits for the queue
+    std::uint64_t gpu_done() const override { return completed_; }   // the last submit whose fence was seen
+    // Submit contexts in flight (submit_policy.hpp: 3, NGB_PGRAPH_CONTEXTS=2 for two; NGB_DK_WAIT_IDLE=1 for one, every
+    // flush waiting for the GPU as the first slice did). Set before open().
+    void set_submit_contexts(int n) { nctx_ = n <= 1 ? 1 : pgraph::submit::contexts(n); }
 
     // pgraph::GpuBackend
     pgraph::GpuBackendKind kind() const override { return pgraph::GpuBackendKind::Deko3d; }
@@ -138,8 +142,16 @@ public:
 
     std::uint64_t submits() const { return submits_; }
     // Command memory: the most one submitted list used (slice granularity), and the submits forced by it.
-    std::uint64_t cmd_peak_bytes() const { return cmd_slices_.peak_bytes(); }
-    std::uint64_t cmd_flushes() const { return cmd_slices_.forced_flushes(); }
+    std::uint64_t cmd_peak_bytes() const {
+        std::uint64_t p = 0;
+        for (const CmdMemSlices& c : cmd_slices_) p = std::max(p, c.peak_bytes());
+        return p;
+    }
+    std::uint64_t cmd_flushes() const {
+        std::uint64_t n = 0;
+        for (const CmdMemSlices& c : cmd_slices_) n += c.forced_flushes();
+        return n;
+    }
     std::uint64_t textures() const { return textures_.size(); }
 
 private:
@@ -147,10 +159,14 @@ private:
     // Command memory: 16 MB in 256 KB slices handed out on demand (dk_cmd_mem.hpp); a list past 12 MB is submitted
     // before the next draw (the shim measured about 5.1 MB for a heavy frame's ~6.9k draws in one list).
 public:
-    static constexpr std::uint32_t kCmdBytes = 16u << 20, kCmdSlice = 256u << 10, kCmdHighSlices = 48;
+    // Frames in flight: up to kMaxCtx command contexts, each with its own region of the command memory and the data
+    // ring and its fence; flush() submits the recording one and moves to the next, waiting for that one's fence.
+    static constexpr int kMaxCtx = 3;
+    static constexpr std::uint32_t kCmdBytes = 24u << 20, kCmdSlice = 256u << 10;
+    static constexpr std::uint32_t kCmdRegion = kCmdBytes / kMaxCtx, kCmdHighSlices = (kCmdRegion / kCmdSlice) * 3 / 4;
 
 private:
-    static constexpr std::uint32_t kDataBytes = 32u << 20;
+    static constexpr std::uint32_t kDataBytes = 48u << 20, kDataRegion = kDataBytes / kMaxCtx;
     static constexpr std::uint32_t kImageChunk = 32u << 20;
     static constexpr std::uint32_t kMaxImages = 2048, kMaxSamplers = 128;
     static constexpr std::uint64_t kDefaultTexBudget = 256ull << 20;
@@ -178,7 +194,7 @@ private:
     static void add_mem_cb(void* user, DkCmdBuf cmdbuf, std::size_t min_bytes);
     // Before a draw or clear: a list past the high-water mark is submitted first (counted in ring_flushes too).
     bool flush_if_cmd_full() {
-        if (!cmd_slices_.should_flush()) return true;
+        if (!cmd_slices_[cur_].should_flush()) return true;
         ++work_.ring_flushes;
         return flush();
     }
@@ -221,7 +237,22 @@ private:
     DkQueue queue_ = nullptr;
     DkCmdBuf cmd_ = nullptr;
     DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
-    CmdMemSlices cmd_slices_{kCmdBytes, kCmdSlice, kCmdHighSlices};
+    CmdMemSlices cmd_slices_[kMaxCtx] = {{kCmdRegion, kCmdSlice, kCmdHighSlices, 0},
+                                         {kCmdRegion, kCmdSlice, kCmdHighSlices, kCmdRegion},
+                                         {kCmdRegion, kCmdSlice, kCmdHighSlices, 2 * kCmdRegion}};
+    struct Ctx {
+        DkFence fence{};
+        std::uint64_t serial = 0;   // its last submit
+        bool pending = false;       // submitted, fence not seen yet
+    };
+    Ctx ctx_[kMaxCtx];
+    int nctx_ = pgraph::submit::kDefaultContexts, cur_ = 0;
+    std::uint64_t completed_ = 0;
+    // Waits for context i's last submit (its fence) and books its GPU time.
+    bool wait_ctx(int i);
+    // Submits what is recorded and waits for every context: images and descriptors may be freed or rewritten after.
+    bool wait_idle();
+    DkGpuAddr ts_addr(int ctx, int which) const;   // timestamp report 0 (start) / 1 (end) of a context
     std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
