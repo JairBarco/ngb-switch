@@ -20,6 +20,7 @@
 #include "nv_renderer.hpp"
 #include "nv_vertex_program.hpp"
 #include "transform_ab.hpp"
+#include "shadow_pcf_size.hpp"
 
 #include <array>
 #include <cstdint>
@@ -51,6 +52,7 @@ struct KelvinStats {
     std::uint64_t guard_clipped = 0;            // NGB_PGRAPH_GUARD_CLIP: triangles clipped (or dropped) to the guard band
     std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
     std::uint64_t shadow_stages = 0;            // texture stages bound to a real shadow map (GPU_SPIKES attribution)
+    std::uint64_t shadow_pcf_small = 0;         // G5a NGB_PGRAPH_SHADOW_PCF_MIN_PX: shadow draws taken to one compare
     std::uint64_t tex_cpu_dxt = 0;              // DXT textures decoded to RGBA on the CPU (the renderer has no BC): 4-8x the bytes
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
@@ -211,6 +213,9 @@ private:
     void finish_immediate_vertex();
     bool batch_room(std::size_t after);
     void transform(const std::array<Vec4f, kVpInputs>& in, NvVertex* out);
+    // G5a: true when the draw has a shadow-map stage and its estimated screen box is under shadow_pcf_min_px_.
+    bool shadow_draw_small(const NvDrawState& ds, bool on_gpu, const std::vector<NvVertex>& v,
+                           const std::vector<std::uint32_t>* garr, std::size_t n);
     const NvDrawState& draw_state();   // fills ds_ (valid until the next draw)
     NvDrawState ds_;
     static void window_clip_regions(const IRect& base, const std::vector<IRect>& rs, bool exclusive, std::vector<IRect>* out);
@@ -252,6 +257,9 @@ private:
     // R4 transform A/B (transform_ab.hpp, opt-in): NGB_PGRAPH_CPU_SKIN and NGB_PGRAPH_W_MIN, read once.
     bool cpu_skin_ = cpu_skin_from_env();
     float w_min_ = w_min_from_env();
+    // G5a (shadow_pcf_size.hpp, opt-in): NGB_PGRAPH_SHADOW_PCF_MIN_PX, read once; 0 = off. pcf_ds_ holds the marked copy.
+    double shadow_pcf_min_px_ = shadow_pcf_min_px_from_env();
+    NvDrawState pcf_ds_;
     std::map<std::uint32_t, std::uint64_t> unimpl_;
     // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
     std::unordered_map<const char*, std::uint64_t> features_;

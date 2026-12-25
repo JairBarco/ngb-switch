@@ -2159,6 +2159,37 @@ void Kelvin::vp_gpu_state(NvVpDraw* d) {
     d->const_gen = vp_const_gen_;
 }
 
+// G5a (shadow_pcf_size.hpp, opt-in): a draw with a filtered shadow-map stage whose screen box, estimated from its
+// transformed vertices (CPU draws) or the CPU transform of up to kShadowPcfSizeSamples of them (GPU draws), covers
+// fewer than shadow_pcf_min_px_ surface pixels. Near draws (a vertex at or behind the eye) and draws whose vertices
+// cannot be read here (immediate/inline data on the GPU path) are never small.
+bool Kelvin::shadow_draw_small(const NvDrawState& ds, bool on_gpu, const std::vector<NvVertex>& v,
+                               const std::vector<std::uint32_t>* garr, std::size_t n) {
+    bool shadow = false;
+    for (const NvTexStage& t : ds.stages) shadow = shadow || (t.mode == NvTexMode::Shadow && t.mag_linear);
+    if (!shadow) return false;
+    const NvSurface s = surface();
+    ScreenBox box(s.w, s.h);
+    if (!on_gpu) {
+        for (const NvVertex& x : v) {
+            box.add(x.pos);
+            if (box.near()) return false;
+        }
+    } else {
+        if (!garr || garr->empty()) return false;
+        const std::size_t samples = std::min<std::size_t>(kShadowPcfSizeSamples, std::min(n, garr->size()));
+        std::array<Vec4f, kVpInputs> in;
+        NvVertex o;
+        for (std::size_t k = 0; k < samples; ++k) {
+            if (!fetch_array_vertex((*garr)[sample_at(k, samples, garr->size())], &in)) return false;
+            transform(in, &o);
+            box.add(o.pos);
+            if (box.near()) return false;
+        }
+    }
+    return box.small(shadow_pcf_min_px_);
+}
+
 void Kelvin::draw_end() {
     ngb::prof::RenderScope vertex_phase(ngb::prof::kVertex);
     using clk = std::chrono::steady_clock;
@@ -2325,6 +2356,16 @@ void Kelvin::draw_end() {
     }();
     const auto t3 = clk::now();
     st_.state_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(t3 - t2).count());
+    // G5a (opt-in NGB_PGRAPH_SHADOW_PCF_MIN_PX): a small or far shadow draw goes out with its shadow stages marked
+    // pcf_small (one compare). Off, the renderer gets ds itself.
+    const NvDrawState* dsp = &ds;
+    if (shadow_pcf_min_px_ > 0 && shadow_draw_small(ds, on_gpu, v, src == kArrays ? garr : nullptr, n)) {
+        pcf_ds_ = ds;
+        for (NvTexStage& t : pcf_ds_.stages) t.pcf_small = t.mode == NvTexMode::Shadow;
+        dsp = &pcf_ds_;
+        ++st_.shadow_pcf_small;
+    }
+    const NvDrawState& dsd = *dsp;
     if (trace_draws_ > 0 && log_) {
         --trace_draws_;
         const NvSurface s = surface();
@@ -2354,9 +2395,9 @@ void Kelvin::draw_end() {
         vpd.idx = use_gen ? nullptr : &idx;
         vpd.gen = ig;
         if (clip_regions_.empty()) {
-            r_->draw_vp(surface(), ds, vpd);
+            r_->draw_vp(surface(), dsd, vpd);
         } else {
-            NvDrawState part = ds;
+            NvDrawState part = dsd;
             for (const IRect& rg : clip_regions_) { part.scissor = rg; r_->draw_vp(surface(), part, vpd); }
             st_.window_clip_splits += clip_regions_.size();
         }
@@ -2366,17 +2407,17 @@ void Kelvin::draw_end() {
         ffd.idx = use_gen ? nullptr : &idx;
         ffd.gen = ig;
         if (clip_regions_.empty()) {
-            r_->draw_ff(surface(), ds, ffd);
+            r_->draw_ff(surface(), dsd, ffd);
         } else {
-            NvDrawState part = ds;
+            NvDrawState part = dsd;
             for (const IRect& rg : clip_regions_) { part.scissor = rg; r_->draw_ff(surface(), part, ffd); }
             st_.window_clip_splits += clip_regions_.size();
             st_.draws_ff_gpu += clip_regions_.size() - 1;   // one counted above; each renderer call is one FF draw
         }
     } else if (clip_regions_.empty()) {
-        r_->draw_indexed(surface(), ds, v, idx);
+        r_->draw_indexed(surface(), dsd, v, idx);
     } else {
-        NvDrawState part = ds;
+        NvDrawState part = dsd;
         for (const IRect& rg : clip_regions_) { part.scissor = rg; r_->draw_indexed(surface(), part, v, idx); }
         st_.window_clip_splits += clip_regions_.size();
     }
