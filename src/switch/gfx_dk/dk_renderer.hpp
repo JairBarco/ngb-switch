@@ -35,6 +35,7 @@
 #include "../../pgraph/movie_ring.hpp"
 #include "../../pgraph/raw_draw.hpp"
 #include "../../pgraph/stage_info.hpp"
+#include "../../pgraph/target_scale.hpp"
 #include "../../pgraph/tex_policy.hpp"
 
 namespace ngb::sw {
@@ -86,7 +87,10 @@ public:
     void set_gpu_vp(bool on) { gpu_vp_ = on; }
     void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
     void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
-    // Scale and MSAA are not applied yet; shadow maps follow the preset (or NGB_PGRAPH_SHADOWS) from the next draw.
+    // Internal resolution and MSAA (target_scale.hpp, as on Vulkan): targets are made at the scaled size; with MSAA the
+    // draws go to a multisampled image resolved into the 1x target for every reader (render-to-texture, read, present).
+    // A change of either drops every target at the next draw (contents start over). Shadow maps follow the preset (or
+    // NGB_PGRAPH_SHADOWS) from the next draw.
     void set_quality(const gfx::NvQuality& q) override;
     // Shadow-map stages compare with the zeta image (Kelvin's ShadowPolicy::Auto follows it). Any thread.
     bool shadow_maps() const override { return shadow_maps_.load(std::memory_order_relaxed); }
@@ -158,6 +162,8 @@ private:
         std::uint32_t desc = 0;       // slot in the image descriptor set
         std::uint64_t bytes = 0;
         std::uint64_t drawn = 0;      // targets: the submit serial of the last draw into it (0: never drawn)
+        int samples = 1;              // MSAA images: 2 or 4
+        bool ms_dirty = false;        // MSAA colour images: drawn since the last resolve
     };
     struct Chunk {
         DkMemBlock mem = nullptr;
@@ -177,8 +183,16 @@ private:
     }
     bool load_shader(const unsigned char* dksh, std::size_t size, DkShader* out);
     bool alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>* pool, Img* out);
-    bool make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out);
+    bool make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out,
+                    int samples = 1);
     Img* target(const gfx::NvSurface& s);
+    // The image draws into `s` go to: the 1x target, or its MSAA twin (marked dirty by the draw).
+    Img* draw_target(const gfx::NvSurface& s);
+    // Resolves the MSAA twin of the surface with colour offset / guest size into its 1x target when it was drawn since.
+    void resolve(std::uint32_t color_offset, int w, int h);
+    // Every target, zeta and MSAA image goes (scale or MSAA changed): flushed first, descriptors freed, pool released.
+    void drop_targets();
+    bool set_target_scissor(const gfx::NvSurface& s, const gfx::IRect& guest, const Img& tgt);
     Img* zeta(const gfx::NvSurface& s);
     Img* texture(const std::shared_ptr<const gfx::NvTexture>& tp);
     std::uint32_t sampler(const gfx::NvTexStage& ts, bool mips, bool clamp_only);
@@ -240,7 +254,9 @@ private:
     std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
     std::string spec_key_;
     std::vector<Chunk> target_pool_, texture_pool_;
-    std::map<std::uint64_t, Img> targets_, zetas_;   // key: offset << 32 | w << 16 | h
+    std::map<std::uint64_t, Img> targets_, zetas_, mstargets_;   // key: offset << 32 | w << 16 | h (guest size)
+    int samples_ = 1;              // MSAA in effect (quality_.msaa as normalised)
+    bool targets_stale_ = false;   // set_quality changed the scale or MSAA: drop_targets() before the next draw
     std::unordered_map<std::uint64_t, Img> textures_;   // key: NvTexture::hash
     std::map<std::uint64_t, std::uint32_t> samplers_;
     std::vector<std::uint32_t> free_desc_;
