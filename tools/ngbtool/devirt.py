@@ -51,7 +51,7 @@ CHUNK_RE = re.compile(r"^(recomp_\d{4}|hooks_orig)\.c$")
 SIG_RE = re.compile(r"^(?:static\s+)?void\s+(?:sub|ngb_orig)_([0-9A-Fa-f]{8})\s*\(\s*void\s*\)\s*(?:\{.*)?$")
 DISPATCH_RE = re.compile(r"\{\s*0x([0-9A-Fa-f]+)u?\s*,\s*\(recomp_func_t\)\s*([A-Za-z_]\w*)\s*\}")
 HOOK_RE = re.compile(r"\{\s*0x([0-9A-Fa-f]+)u?\s*,\s*\"[^\"]*\"\s*,\s*([A-Za-z_]\w*)\s*\}")
-SAFE_AT_RE = re.compile(r"RECOMP_ICALL_SAFE_AT\(\s*([A-Za-z_]\w*)\s*,\s*([^,()]+?)\s*,\s*0x([0-9A-Fa-f]+)u?\s*\);")
+SAFE_AT_RE = re.compile(r"RECOMP_ICALL_SAFE_AT\(\s*([A-Za-z_]\w*)\s*,\s*([^,()\s](?:[^,()]*[^,()\s])?)\s*,\s*0x([0-9A-Fa-f]+)u?\s*\);")
 ITAIL_RE = re.compile(r"RECOMP_ITAIL\(")
 IDENT_RE = re.compile(r"^[A-Za-z_]\w*$")
 

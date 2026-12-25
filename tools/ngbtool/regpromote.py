@@ -240,7 +240,7 @@ def call_args(code: str, open_paren: int) -> Tuple[List[str], int]:
 
 # ---- header scan: which helpers are register-free ------------------------------------------------------------
 
-_DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)(\([^)]*\))?(.*)$")
+_DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)(?!\w)(\([^)]*\))?(.*)$")
 _INLINE_RE = re.compile(r"^\s*static\s+(?:inline\s+|__inline\s+|__inline__\s+|__attribute__\(\([^)]*\)\)\s+)*"
                         r"[A-Za-z_][\w\s\*]*?\b([A-Za-z_]\w*)\s*\(([^)]*)\)\s*\{?.*$")
 
@@ -719,7 +719,7 @@ def transform_function(name: str, body: List[str], pure: FrozenSet[str], lvalues
         ment = mentions_of(code)
         md = set()
         if len(u.codes) == 1:
-            m = re.match(r"^\s*([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);\s*$", u.codes[0])
+            m = re.match(r"^\s*([A-Za-z_]\w*)\s*=(?!=)([^;]*);\s*$", u.codes[0])
             if m and m.group(1) in gprs + xmms + mmxs and not re.search(r"\b%s\b" % m.group(1), m.group(2)):
                 md = {m.group(1)}
         mdef.append(md)
