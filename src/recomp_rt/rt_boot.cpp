@@ -621,9 +621,10 @@ int run(const BootOptions& opt, BootReport& rep) {
     // NGB_PUSHER_FAST (RC13 C1): "1" pulls runs of plain methods in one go, "0" keeps the per-word path; both modes.
     // On by default (identity routes + CPU A/B passed, docs/perf/CPU_METRICS.md); NGB_PUSHER_FAST=0 turns it off.
     {
-        const bool fast = dev::parse_pusher_fast(std::getenv("NGB_PUSHER_FAST"));
-        rt->devices.nv2a.set_fast_pull(fast);
-        if (fast) rt->log("[boot] NV2A pusher: runs of plain methods (NGB_PUSHER_FAST=1)");
+        const char* pf = std::getenv("NGB_PUSHER_FAST");
+        rt->devices.nv2a.set_fast_pull(dev::parse_pusher_fast(pf));
+        char fbuf[96];
+        rt->log(std::string("[boot] ") + dev::pusher_fast_diag(pf, fbuf, sizeof fbuf));
     }
     if (pusher.mode == dev::PusherMode::Async) {
         // Hooks only in async mode: with them null the scheduler is the deterministic one, bit for bit.

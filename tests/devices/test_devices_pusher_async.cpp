@@ -257,6 +257,14 @@ TEST(pusher_fast_from_env_defaults_to_on) {
     CHECK(!parse_pusher_fast("on"));  // exact "1" only; any other set value is off
 }
 
+TEST(pusher_fast_diag_line_shows_both_states) {
+    char b[96];
+    CHECK(std::strcmp(pusher_fast_diag(nullptr, b, sizeof b), "PUSHER_FAST on (default)") == 0);
+    CHECK(std::strcmp(pusher_fast_diag("", b, sizeof b), "PUSHER_FAST on (default)") == 0);
+    CHECK(std::strcmp(pusher_fast_diag("1", b, sizeof b), "PUSHER_FAST on (env)") == 0);
+    CHECK(std::strcmp(pusher_fast_diag("0", b, sizeof b), "PUSHER_FAST off (env NGB_PUSHER_FAST=0)") == 0);
+}
+
 TEST(pusher_mode_from_env_defaults_to_sync) {
     CHECK(parse_pusher_mode(nullptr) == PusherMode::Sync);
     CHECK(parse_pusher_mode("") == PusherMode::Sync);

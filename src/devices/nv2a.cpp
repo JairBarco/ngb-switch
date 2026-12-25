@@ -49,6 +49,13 @@ bool parse_pusher_fast(const char* s) {
     return s && s[0] ? (s[0] == '1' && s[1] == '\0') : kPusherFastDefault;
 }
 
+const char* pusher_fast_diag(const char* s, char* buf, std::size_t cap) {
+    if (!s || !s[0]) return "PUSHER_FAST on (default)";
+    if (parse_pusher_fast(s)) return "PUSHER_FAST on (env)";
+    std::snprintf(buf, cap, "PUSHER_FAST off (env NGB_PUSHER_FAST=%s)", s);
+    return buf;
+}
+
 void set_method_tap(MethodTap* t) { g_tap.store(t, std::memory_order_release); }
 MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
 
