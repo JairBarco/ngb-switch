@@ -20,6 +20,7 @@ Meta meta_of(Field f) {
     switch (f) {
         case Field::Language: return {ItemKind::Choice, 0, 0, 1};
         case Field::GameLanguage: return {ItemKind::Choice, 0, 9, 1};
+        case Field::Renderer: return {ItemKind::Choice, 0, 1, 1};
         case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
         case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
         case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
@@ -74,6 +75,7 @@ Str label_of(Field f) {
     switch (f) {
         case Field::Language: return Str::Language;
         case Field::GameLanguage: return Str::GameLanguage;
+        case Field::Renderer: return Str::Renderer;
         case Field::ProfileSelect: return Str::ProfileSelect;
         case Field::PerfOverlay: return Str::PerfOverlay;
         case Field::LargeText: return Str::LargeText;
@@ -130,6 +132,7 @@ Str help_of(Field f) {
         case Field::EditProfile: return Str::HelpEditProfile;
         case Field::Language: return Str::HelpLanguage;
         case Field::GameLanguage: return Str::HelpGameLanguage;
+        case Field::Renderer: return Str::HelpRenderer;
         case Field::ProfileSelect: return Str::HelpProfileSelect;
         case Field::PerfOverlay: return Str::HelpPerfOverlay;
         case Field::LargeText: return Str::HelpLargeText;
@@ -179,7 +182,7 @@ const char* chip_of(Field f) {
         case Field::ResPreset: case Field::ResScale: case Field::Shadows: case Field::Msaa: return "-GPU";
         case Field::Aniso: case Field::MovieUpscaling: return "Q";
         case Field::FpsMode: case Field::Overclock: case Field::Upscaling: return "+FPS";
-        case Field::Stable30: case Field::Even30: return "EXP";
+        case Field::Stable30: case Field::Even30: case Field::Renderer: return "EXP";
         case Field::Profiler: case Field::RoomReverb: return "-CPU";
         case Field::Language: case Field::GameLanguage: case Field::ProfileSelect: case Field::PerfOverlay: case Field::LargeText:
         case Field::HighContrast: case Field::Layout: case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble:
@@ -228,7 +231,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
-                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored})
+                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored, Field::Renderer})
             r.push_back({f, 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
@@ -264,6 +267,7 @@ int Menu::get(const Settings& s, Slot sl) const {
             return -1;
         }
         case Field::GameLanguage: return static_cast<int>(s.general.game_language);
+        case Field::Renderer: return static_cast<int>(s.general.renderer);
         case Field::ProfileSelect: return static_cast<int>(s.general.profile_select);
         case Field::PerfOverlay: return s.general.performance_overlay;
         case Field::LargeText: return s.general.overlay_large_text;
@@ -313,6 +317,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             if (v >= 0 && v < static_cast<int>(caps.languages.size())) s.general.language = caps.languages[v];
             break;
         case Field::GameLanguage: s.general.game_language = static_cast<ngb::settings::GameLanguage>(v); break;
+        case Field::Renderer: s.general.renderer = static_cast<ngb::settings::RendererBackend>(v); break;
         case Field::ProfileSelect: s.general.profile_select = static_cast<ProfileSelect>(v); break;
         case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
         case Field::LargeText: s.general.overlay_large_text = v != 0; break;
@@ -372,6 +377,7 @@ ApplyPolicy Menu::policy_of(Slot sl) const {
     if (is_profile_field(sl.f) && sl.prof != active_profile()) return ApplyPolicy::Inactive;
     switch (sl.f) {
         case Field::GameLanguage: return ApplyPolicy::Later;  // the game reads XC_LANGUAGE once at boot
+        case Field::Renderer: return ApplyPolicy::Later;      // the backend opens once at launch
         case Field::Language: return ApplyPolicy::Later;  // the game's own text; the overlay itself follows at once
         case Field::Profiler: return ApplyPolicy::Later;  // the sampler starts at launch (switch/boot/main.cpp)
         case Field::Aniso: return caps.aniso_live ? ApplyPolicy::Immediate : ApplyPolicy::Later;
@@ -474,6 +480,7 @@ void Menu::set_value(Field f, int v) {
     Snapshot before = snap();
     put(working_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
     commit(before);
+    if (f == Field::Renderer) say(Str::StatusRendererRestart);   // the backend opens once at launch: save, then restart the game
 }
 
 int Menu::value_of(Field f) const {
@@ -627,6 +634,7 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
                             Field::Widescreen, Field::Msaa, Field::Upscaling, Field::MovieUpscaling, Field::Stable30, Field::Even30, Field::LowerDetail,
                             Field::Hud})
                 v.push_back(f);
+            if (caps.renderer_choice) v.push_back(Field::Renderer);
             return v;
         }
         case Page::Performance: {
@@ -768,6 +776,10 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.can_dec = v.can_inc = caps.languages.size() > 1;
                 break;
             }
+            case Field::Renderer:
+                v.value = tr(L, cur == 1 ? Str::RendererDeko3d : Str::RendererVulkan);
+                v.can_dec = v.can_inc = true;
+                break;
             case Field::GameLanguage:
                 v.value = tr(L, static_cast<Str>(static_cast<int>(Str::GameLangAuto) + cur));
                 v.can_dec = v.can_inc = true;

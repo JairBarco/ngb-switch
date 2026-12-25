@@ -31,6 +31,7 @@ struct SessionConfig {
     // profile except Off. Nothing is applied until the user picks a profile; the session restores stock on destruction.
     ngb::platform::IClockBackend* clock_backend = nullptr;
     int surface_w = 1280, surface_h = 720;
+    bool renderer_fell_back = false;             // RC13: deko3d was chosen but did not start or crashed early; Vulkan is in use (a notice says so)
     bool allow_exit = false;                     // the front end can quit: the menu offers "Exit to homebrew menu" and the quit holds work
     std::string build_id;                        // shown at the right of the menu footer ("ngb-switch 0.9.0-rc1 (abc1234)"); empty = none
 };
