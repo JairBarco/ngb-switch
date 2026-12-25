@@ -329,6 +329,14 @@ void Session::compose(Image& frame) const {
     DrawList dl;
     ctl_->draw(dl, frame.w, frame.h);
     draw_quit(dl, frame.w, frame.h);
+    if (cheat_badge_) {   // yellow text on a dark plate, plain text so high contrast reads it too
+        const int S = frame.h >= 600 ? 2 : 1;
+        const std::string t = "CHEAT ON";
+        const int w = text_width(t, S) + 8 * S, h = text_height(S) + 4 * S;
+        const int x = frame.w - w - 8 * S, y = 8 * S;
+        dl.rect(x, y, w, h, rgba(0, 0, 0, 200));
+        dl.text(x + 4 * S, y + 2 * S, S, rgba(255, 210, 0), t);
+    }
     render(dl, frame);
 }
 

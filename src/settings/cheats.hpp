@@ -7,6 +7,8 @@
 // The master switch is the engine's state only: it starts off and is never written to settings.toml.
 #pragma once
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -52,6 +54,28 @@ public:
     virtual ~IGuestPatcher() = default;
     virtual bool read(std::uint32_t addr, std::uint8_t* out, std::size_t n) = 0;
     virtual bool write(std::uint32_t addr, const std::uint8_t* in, std::size_t n) = 0;
+};
+
+// An IGuestPatcher over a "host pointer for guest [va, va + n)" function (the boot's guest memory; null = not mapped).
+class FnPatcher final : public IGuestPatcher {
+public:
+    using PtrFn = std::function<std::uint8_t*(std::uint32_t va, std::uint32_t len)>;
+    explicit FnPatcher(PtrFn f) : ptr_(std::move(f)) {}
+    bool read(std::uint32_t addr, std::uint8_t* out, std::size_t n) override {
+        const std::uint8_t* p = n ? ptr_(addr, static_cast<std::uint32_t>(n)) : nullptr;
+        if (!p) return false;
+        std::memcpy(out, p, n);
+        return true;
+    }
+    bool write(std::uint32_t addr, const std::uint8_t* in, std::size_t n) override {
+        std::uint8_t* p = n ? ptr_(addr, static_cast<std::uint32_t>(n)) : nullptr;
+        if (!p) return false;
+        std::memcpy(p, in, n);
+        return true;
+    }
+
+private:
+    PtrFn ptr_;
 };
 
 class Engine {

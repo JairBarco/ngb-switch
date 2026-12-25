@@ -799,6 +799,36 @@ TEST(a_renderer_fallback_shows_a_notice_and_the_row_reads_vulkan) {
     CHECK(quiet.menu().notice_text().empty());
 }
 
+// RC13 Cheats: the CHEAT ON badge appears only while set, in the top-right corner, and never anywhere else.
+TEST(cheat_badge_draws_in_the_top_right_corner_only) {
+    const std::string path = temp_dir("cheat-badge") + "/settings.toml";
+    std::remove(path.c_str());
+    auto s = oc_session(path, nullptr);
+    ngb::overlay::Image a, b;
+    a.w = b.w = 1280;
+    a.h = b.h = 720;
+    a.rgba.assign(static_cast<std::size_t>(a.w) * a.h * 4, 40);
+    b.rgba = a.rgba;
+    s->compose(a);
+    s->set_cheat_badge(true);
+    s->compose(b);
+    int diff = 0, outside = 0;
+    for (int y = 0; y < a.h; ++y)
+        for (int x = 0; x < a.w; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * a.w + x) * 4;
+            if (a.rgba[i] != b.rgba[i] || a.rgba[i + 1] != b.rgba[i + 1] || a.rgba[i + 2] != b.rgba[i + 2]) {
+                ++diff;
+                if (x < a.w - 200 || y > 60) ++outside;
+            }
+        }
+    CHECK(diff > 200 && outside == 0);
+    s->set_cheat_badge(false);
+    ngb::overlay::Image c;
+    c.w = 1280; c.h = 720; c.rgba.assign(a.rgba.size(), 40);
+    s->compose(c);
+    CHECK(c.rgba == a.rgba);
+}
+
 TEST(boot_crash_loop_with_default_graphics_changes_nothing) {
     const std::string path = temp_dir("boot-loop-default") + "/settings.toml";
     for (const char* ext : {"", ".boot-active", ".boot-crashes", ".crashed"}) std::remove((path + ext).c_str());

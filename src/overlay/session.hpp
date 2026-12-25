@@ -63,6 +63,9 @@ public:
     // Quitting (src/platform/quit_policy.hpp): never by a short '+'. The front end refreshes the boot context every pass and
     // leaves its main loop once quit_reason() is not None. Always None when allow_exit is false.
     void set_boot_context(const ngb::platform::BootContext& c) { boot_ctx_ = c; }
+    // RC13 Cheats: the "CHEAT ON" badge in the top-right corner while a cheat is applied in the running game.
+    void set_cheat_badge(bool on) { cheat_badge_ = on; }
+    bool cheat_badge() const { return cheat_badge_; }
     ngb::platform::QuitReason quit_reason() const { return quit_.reason(); }
     // Leaves through the same path as the menu's Exit entry (the front end's quit machine, saves flushed). For the self-test chain.
     void request_exit() { quit_.request_menu_exit(); }
@@ -135,6 +138,7 @@ private:
     int boot_crashes_ = 0;        // launches that ended before the first game frame, counted across launches
     bool boot_marker_on_ = false;
     bool safe_boot_ = false;
+    bool cheat_badge_ = false;
     int oc_crashes_ = 0;          // sessions that crashed with a profile active, counted across launches (OC-3 crash-loop safe mode)
     bool oc_marker_crash_ = false;
     std::string crash_path_;

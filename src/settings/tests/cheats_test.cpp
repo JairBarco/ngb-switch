@@ -112,7 +112,21 @@ static void test_engine() {
     CHECK(!e3.set_row(0, true) && g3.at(0x1000) == 0x00 && g3.at(0x1050) == 0x50 && !e3.tainted());
 }
 
+static void test_fn_patcher() {
+    std::vector<std::uint8_t> ram(0x100, 0xAA);
+    FnPatcher p([&](std::uint32_t va, std::uint32_t len) -> std::uint8_t* {
+        return va >= 0x1000 && va + len <= 0x1000 + ram.size() ? ram.data() + (va - 0x1000) : nullptr;
+    });
+    Engine e(p, {row("a", 0x1010, {1, 2})});
+    CHECK(e.set_master(true) && e.set_row(0, true) && ram[0x10] == 1 && ram[0x11] == 2);
+    e.set_master(false);
+    CHECK(ram[0x10] == 0xAA && ram[0x11] == 0xAA);
+    std::uint8_t b[4];
+    CHECK(!p.read(0x2000, b, 4) && !p.write(0x0FFF, b, 2) && !p.read(0x1000, b, 0));
+}
+
 int main() {
+    test_fn_patcher();
     test_parse();
     test_example_file_is_empty();
     test_engine();
