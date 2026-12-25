@@ -15,7 +15,7 @@ LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_select
            nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp nv_capture.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_render_scale test_dyn_res test_movie_cap test_stable30 test_gpu_pass_prof test_under30 test_gpu_spikes test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget test_capture
+TESTS := test_render_scale test_dyn_res test_movie_cap test_stable30 test_gpu_pass_prof test_under30 test_gpu_spikes test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget test_capture test_draw_probe
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
@@ -43,7 +43,10 @@ $(BUILD)/test_gpu_mem: $(T)/test_gpu_mem.cpp $(T)/nv_streams.hpp $(BUILD)/libngb
 $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
-$(BUILD)/ngb-scene-tool: $(T)/scene_tool.cpp $(BUILD)/libngbgfx.a $(LIB_HDR)
+$(BUILD)/test_draw_probe: $(T)/test_draw_probe.cpp $(T)/draw_probe.hpp $(BUILD)/libngbgfx.a $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
+
+$(BUILD)/ngb-scene-tool: $(T)/scene_tool.cpp $(T)/draw_probe.hpp $(BUILD)/libngbgfx.a $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
 test: all
@@ -56,6 +59,8 @@ capture-replay: $(BUILD)/ngb-scene-tool $(BUILD)/test_capture
 	@mkdir -p $(BUILD)/capture-out
 	NGB_CAPTURE_SYNTH_OUT=$(BUILD)/synthetic.ngbcap $(BUILD)/test_capture > /dev/null
 	$(BUILD)/ngb-scene-tool replay --capture $(BUILD)/synthetic.ngbcap --out $(BUILD)/capture-out --passes 2
+	$(BUILD)/ngb-scene-tool replay --capture $(BUILD)/synthetic.ngbcap --out $(BUILD)/capture-out --dump-draw 0-1 > /dev/null
+	grep -q "^draw=0 " $(BUILD)/capture-out/draws.txt && test -s $(BUILD)/capture-out/draw_000000.png
 	test -s $(BUILD)/capture-out/flip_01.png
 	! $(BUILD)/ngb-scene-tool replay --capture Makefile --out $(BUILD)/capture-out 2> /dev/null
 
