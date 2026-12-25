@@ -144,6 +144,7 @@ struct CmdListObj {
 };
 
 struct Submission {
+    std::uint64_t serial = 0;   // 1, 2, ... in submission order
     VkFence fence = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> desc_pools;
@@ -261,6 +262,7 @@ struct tag_DkDevice {
     std::map<std::string, VkSampler> samplers;
     std::map<DkGpuAddr, std::array<std::uint32_t, 8>> desc_cache;   // what the GPU's descriptor cache holds
     std::vector<Submission> pending;
+    std::uint64_t submitted = 0;   // submissions so far (Submission::serial of the newest)
     std::vector<CmdListObj*> live_lists;
     std::unique_ptr<ImageObj> dummy;   // bound where a texture handle names a never-initialised descriptor
 };
@@ -1816,6 +1818,7 @@ void dkQueueSubmitCommands(DkQueue q, DkCmdList cmds) {
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
     if (d->vk.vkQueueSubmit(d->queue, 1, &si, s.fence) != VK_SUCCESS) report(d, DkResult_Fail, "dkQueueSubmitCommands", "vkQueueSubmit failed");
+    s.serial = ++d->submitted;
     d->pending.push_back(std::move(s));
     bump(&Stats::submits);
 }
@@ -2153,4 +2156,24 @@ void dkCmdBufResolveImage(DkCmdBuf c, DkImageView const* src, DkImageView const*
     Cmd& x = record(c, Op::Resolve, 64);
     x.v0 = view_ref(c, src, "resolve source view");
     x.v1 = view_ref(c, dst, "resolve destination view");
+}
+
+void dkQueueSignalFence(DkQueue q, DkFence* f, bool flush) {
+    (void)flush;
+    if (!q || !f) return;
+    f->queue = q;
+    f->serial = q->dev->submitted;
+}
+DkResult dkFenceWait(DkFence* f, int64_t timeout_ns) {
+    if (!f || !f->queue) return DkResult_Success;
+    DkDevice d = static_cast<DkQueue>(f->queue)->dev;
+    retire(d, false);
+    for (const Submission& s : d->pending) {
+        if (s.serial > f->serial) continue;
+        if (timeout_ns == 0) return DkResult_Timeout;
+        const std::uint64_t t = timeout_ns < 0 ? UINT64_MAX : static_cast<std::uint64_t>(timeout_ns);
+        if (d->vk.vkWaitForFences(d->device, 1, &s.fence, VK_TRUE, t) == VK_TIMEOUT) return DkResult_Timeout;
+    }
+    retire(d, false);
+    return DkResult_Success;
 }

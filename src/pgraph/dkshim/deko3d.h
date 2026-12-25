@@ -35,6 +35,8 @@ typedef uint32_t DkResHandle;
 
 // Opaque objects held by value: a shim id (0: not initialised) and nothing else of meaning.
 typedef struct DkShader { uint64_t id; uint32_t stage; uint32_t valid; } DkShader;
+// A fence: the queue it belongs to and the submission count it waits for (zero-initialised: never signalled).
+typedef struct DkFence { void* queue; uint64_t serial; uint64_t reserved[6]; } DkFence;
 typedef struct DkImageLayout {
     uint32_t type, flags, format, ms, dims[3], mips;
     uint64_t size;
@@ -606,6 +608,11 @@ bool dkQueueIsInErrorState(DkQueue obj);
 void dkQueueSubmitCommands(DkQueue obj, DkCmdList cmds);
 void dkQueueFlush(DkQueue obj);
 void dkQueueWaitIdle(DkQueue obj);
+// The fence signals once every command list submitted to the queue before it has finished on the GPU.
+void dkQueueSignalFence(DkQueue obj, DkFence* fence, bool flush);
+// timeout_ns < 0: wait for ever; 0: poll. DkResult_Timeout when not signalled in time; a never-signalled fence is
+// reported as signalled.
+DkResult dkFenceWait(DkFence* obj, int64_t timeout_ns);
 int dkQueueAcquireImage(DkQueue obj, DkSwapchain swapchain);
 void dkQueuePresentImage(DkQueue obj, DkSwapchain swapchain, int imageSlot);
 
