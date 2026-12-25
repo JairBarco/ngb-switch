@@ -62,6 +62,14 @@ class Counts:
 SymbolMap = Dict[str, List[str]]
 
 
+
+def _strip_plus_offset(name):
+    """Drop a trailing " + <digits>" (a symbol offset) from a profiler row's name; linear, no regex."""
+    head, sep, tail = name.rpartition("+")
+    if sep and head[-1:].isspace() and tail[:1].isspace() and tail.lstrip().isdigit():
+        return head.rstrip()
+    return name
+
 def demangle_map(mangled: Iterable[str], demangle: Callable[[List[str]], List[str]]) -> SymbolMap:
     """Demangled name -> mangled names (several for constructor/destructor variants), Itanium `_Z` names only."""
     names = [m for m in mangled if m.startswith("_Z")]
@@ -103,7 +111,7 @@ def parse_sample_text(text: str, binary: str, into: Optional[Counts] = None,
         if not m:
             in_top = False
             continue
-        name = re.sub(r"(?<!\s)\s+\+\s+\d+$", "", m.group("name").strip())
+        name = _strip_plus_offset(m.group("name").strip())
         n = int(m.group("n"))
         if m.group("bin") != binary:
             c.other_binaries += n
