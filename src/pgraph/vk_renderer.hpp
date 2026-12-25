@@ -861,7 +861,7 @@ private:
     // Movie upscaling (settings v14, NvQuality::movie_fsr): FSR1 EASU into mfsr_mid_, RCAS into the slot's `up` image,
     // both at the size of the render target being drawn (movie_out_w_/h_, set by draw_internal). Objects are made on the
     // first movie frame; a failure turns it off for good (mfsr_error_, the frame as uploaded is sampled instead).
-    int movie_min_w_ = 320, movie_min_h_ = 240;   // smaller rewritten buffers are not movies (tests lower it)
+    int movie_min_w_ = movie::kFsrMinW, movie_min_h_ = movie::kFsrMinH;   // smaller rewritten buffers are not movies (tests lower it)
     Img* movie_fsr(MovieSlot& sl, const gfx::NvTexture& t);
     bool mfsr_open();
     bool mfsr_fb(Img& im);
