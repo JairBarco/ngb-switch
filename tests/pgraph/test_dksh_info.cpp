@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // DKSH header reading and the queue scratch size (src/switch/gfx_dk/dksh_info.hpp), on synthetic headers.
 #include "../../src/switch/gfx_dk/dk_cmd_mem.hpp"
+#include "../../src/switch/gfx_dk/dk_present_slots.hpp"
 #include "../../src/switch/gfx_dk/dk_timestamp.hpp"
 #include "../../src/switch/gfx_dk/dksh_info.hpp"
 
@@ -110,6 +111,37 @@ int main() {
         check(small.next(100, &off) && off == (256u << 10) && small.next(100, &off) && small.next(100, &off) && !small.next(100, &off),
               "no slice past the block");
         check(!small.next((256u << 10) + 1, &off), "a request larger than a slice");
+    }
+    {
+        // Present slots: a presenter three frames behind never has a held image overwritten; frames are dropped instead.
+        ngb::sw::PresentSlots ps;
+        std::uint64_t seq = 0, got = 0;
+        int held[3];
+        for (int k = 0; k < 3; ++k) {
+            const int i = ps.acquire();
+            check(i >= 0, "a free slot");
+            ps.publish(i, ++seq);
+            held[k] = ps.take(got, &got);
+            check(held[k] == i && got == seq, "the presenter takes the newest");
+        }
+        check(ps.acquire() == -1, "all held: the snapshot is dropped");
+        ps.release(held[0]);
+        const int i = ps.acquire();
+        check(i == held[0], "only the released slot is written");
+        ps.publish(i, ++seq);
+        const int j = ps.acquire();
+        check(j == i, "a published frame nobody took is replaced by a newer one");
+        ps.publish(j, ++seq);
+        std::uint64_t s2 = 0;
+        check(ps.take(got, &s2) == j && s2 == seq, "the newest frame is taken");
+        check(ps.take(s2, &s2) == -1, "nothing newer");
+        ps.release(j);
+        const int k = ps.acquire();
+        ps.publish(k, ++seq);
+        check(!ps.hold(k, seq - 1), "a stale handle is not held");
+        check(ps.hold(k, seq) && ps.acquire() != k, "a held slot is not written");
+        ps.reset();
+        check(ps.acquire() >= 0, "reset frees every slot");
     }
     if (failures) return 1;
     std::printf("dksh_info: OK\n");

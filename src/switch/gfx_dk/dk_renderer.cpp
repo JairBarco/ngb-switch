@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "../../gfx/combiner_glsl.hpp"
+#include "dk_shader_load.hpp"
 #include "dk_timestamp.hpp"
 #include "dksh_info.hpp"
 
@@ -136,18 +137,7 @@ void DkNvRenderer::free_cb(void* user, void* mem) {
 
 bool DkNvRenderer::load_shader(const unsigned char* dksh, std::size_t size, DkShader* out) {
     // A program needing more scratch than the queue has would run past the queue's scratch buffer: never loaded.
-    const dksh::Info h = dksh::parse(dksh, size);
-    if (!h.ok || h.scratch > scratch_per_warp_) return false;
-    const std::uint32_t off = align_up(code_used_, DK_SHADER_CODE_ALIGNMENT);
-    if (off + h.code_bytes + DK_SHADER_CODE_UNUSABLE_SIZE > kCodeBytes) return false;
-    std::memcpy(static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(code_mem_)) + off, dksh + h.control_bytes, h.code_bytes);
-    code_used_ = off + h.code_bytes;
-    DkShaderMaker sm;
-    dkShaderMakerDefaults(&sm, code_mem_, off);
-    sm.control = dksh;   // the control section is the file's first control_sz bytes (header included)
-    sm.programId = 0;
-    dkShaderInitialize(out, &sm);
-    return dkShaderIsValid(out);
+    return dk_load_shader(code_mem_, kCodeBytes, &code_used_, dksh, size, scratch_per_warp_, out);
 }
 
 std::size_t DkNvRenderer::load_combiner_pack(const char* path) {
@@ -303,7 +293,10 @@ void DkNvRenderer::close() {
     movies_.clear();
     movie_bytes_ = 0;
     fsr_mid_live_ = false;
-    for (auto* pool : {&target_pool_, &texture_pool_, &movie_pool_}) {
+    consumer_.store(false, std::memory_order_release);
+    for (PresentImg& p : pimg_) p = PresentImg{};
+    pslots_.reset();
+    for (auto* pool : {&target_pool_, &texture_pool_, &movie_pool_, &present_pool_}) {
         for (Chunk& c : *pool)
             if (c.mem) dkMemBlockDestroy(c.mem);
         pool->clear();
@@ -1335,6 +1328,68 @@ bool DkNvRenderer::open_swapchain(void* native_window, int w, int h) {
     swap_w_ = w;
     swap_h_ = h;
     return true;
+}
+
+bool DkNvRenderer::snapshot_frame(const NvSurface& s, pgraph::GpuFrameHandle* out, std::uint64_t avoid) {
+    (void)avoid;   // PresentSlots never hands out a slot the presenter holds
+    std::lock_guard<std::mutex> g(snap_mu_);
+    if (!ok_ || !out || !consumer_.load(std::memory_order_acquire)) return false;
+    end_frame();
+    resolve(s.color_offset, s.w, s.h);
+    auto it = targets_.find(surface_key(s.color_offset, s.w, s.h));
+    if (it == targets_.end() || it->second.drawn == 0) return false;
+    const Img& src = it->second;
+    const int i = pslots_.acquire();
+    if (i < 0) {
+        pslots_.count_drop();   // every image is still being shown: the presenter keeps its frame
+        return false;
+    }
+    PresentImg& p = pimg_[i];
+    if (!p.live || p.im.w != src.w || p.im.h != src.h) {
+        // A new size (or the first frame): a new image; an old one's bytes stay in the pool until the consumer stops.
+        p.live = make_image(src.w, src.h, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, 1,
+                            &present_pool_, &p.im);
+        if (!p.live) {
+            pslots_.release(i);
+            return false;
+        }
+    }
+    DkImageView sv, dv;
+    dkImageViewDefaults(&sv, &src.image);
+    dkImageViewDefaults(&dv, &p.im.image);
+    const DkImageRect r{0, 0, 0, static_cast<std::uint32_t>(src.w), static_cast<std::uint32_t>(src.h), 1};
+    dkCmdBufCopyImage(cmd_, &sv, &r, &dv, &r, 0);
+    recorded_ = true;
+    if (!flush()) {
+        pslots_.release(i);
+        return false;
+    }
+    dkQueueSignalFence(queue_, &p.fence, true);   // the presenter's queue waits on it before sampling
+    out->kind = static_cast<std::uint32_t>(pgraph::GpuBackendKind::Deko3d);
+    out->image = reinterpret_cast<std::uint64_t>(&p.im.image);
+    out->view = 0;
+    out->format = static_cast<std::uint32_t>(DkImageFormat_RGBA8_Unorm);
+    out->layout = 0;
+    out->w = src.w;
+    out->h = src.h;
+    out->seq = ++present_seq_;
+    out->has_alpha = gfx::nv_format_has_alpha(s.color_format);
+    out->aux[0] = reinterpret_cast<std::uint64_t>(&p.fence);
+    out->aux[1] = static_cast<std::uint64_t>(i);
+    pslots_.publish(i, out->seq);
+    ++work_.present_swaps;
+    return true;
+}
+
+void DkNvRenderer::set_consumer(bool on, DkQueue present_queue) {
+    if (on) {
+        consumer_.store(true, std::memory_order_release);
+        return;
+    }
+    std::lock_guard<std::mutex> g(snap_mu_);   // no snapshot in progress after this
+    consumer_.store(false, std::memory_order_release);
+    if (present_queue) dkQueueWaitIdle(present_queue);   // nothing the presenter recorded still samples a slot
+    pslots_.reset();
 }
 
 bool DkNvRenderer::present_surface(const NvSurface& s) {

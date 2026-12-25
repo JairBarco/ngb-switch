@@ -80,6 +80,11 @@ $(BUILD)/test_gpu_backend: $(T)/test_gpu_backend.cpp gpu_backend.hpp $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_gpu_backend.cpp -o $@
 
+# Ping-pong present slots of the deko3d backend under two threads (TSan in `make tsan`).
+$(BUILD)/test_present_slots: $(T)/test_present_slots.cpp ../switch/gfx_dk/dk_present_slots.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(T)/test_present_slots.cpp -o $@ -lpthread
+
 # Raw-attribute draws, the part the backends share (raw_draw.hpp).
 $(BUILD)/test_raw_draw: $(T)/test_raw_draw.cpp raw_draw.hpp $(HDR)
 	@mkdir -p $(BUILD)
@@ -106,7 +111,7 @@ $(BUILD)/test_target_scale: $(T)/test_target_scale.cpp target_scale.hpp $(HDR)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_target_scale.cpp $(G)/render_scale.cpp -o $@
 
 # DKSH header reading for the deko3d backend's queue scratch size (src/switch/gfx_dk/dksh_info.hpp; no deko3d needed).
-$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp ../switch/gfx_dk/dk_timestamp.hpp ../switch/gfx_dk/dk_cmd_mem.hpp
+$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp ../switch/gfx_dk/dk_timestamp.hpp ../switch/gfx_dk/dk_cmd_mem.hpp ../switch/gfx_dk/dk_present_slots.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(T)/test_dksh_info.cpp -o $@
 
@@ -180,9 +185,10 @@ clean:
 
 # The render split's queue and the PGRAPH tap under ThreadSanitizer (no suppressions).
 tsan:
-	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" build/tsan/test_render_split build/tsan/test_pgraph_tap
+	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" build/tsan/test_render_split build/tsan/test_pgraph_tap build/tsan/test_present_slots
 	@cd $(T) && TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_render_split" && \
-	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap"
+	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap" && \
+	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_present_slots"
 
 dk-shim: $(BUILD)/test_dk_shim
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_dk_shim"
