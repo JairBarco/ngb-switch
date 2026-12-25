@@ -53,6 +53,39 @@ Tests
                         check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
                         Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
+What is new in RC13 (0.9.0-rc13, build @BUILD_ID@)
+--------------------------------------------------------------------
+Check these in addition to the list above:
+[ ] A. Renderer row     Settings > Graphics > Renderer shows "Vulkan"; its help line reads "Vulkan is proven. deko3d is native
+                        and experimental. Restart." Pick deko3d: the status line says it changes after saving and restarting
+                        and "Save and restart now" appears. Use it: the game closes and starts again (NRO), or just closes
+                        (installed title: start it again). With deko3d chosen, boot-ui.log has GFX_BACKEND. If deko3d did not
+                        start: Renderer reads Vulkan again, a notice says why, and settings.toml.bak holds the old file.
+[ ] B. Cheats off       Settings > Cheats: the first visit shows the notice (A to continue). "Enable cheats" is Off at every start,
+                        also after you switched it on last time. Without a cheats.toml the page says there are no cheats.
+[ ] C. Cheats (only with a cheats.toml of your own for this disc)
+                        Master On: switched-on rows apply, the CHEAT ON badge shows. A row that cannot apply turns itself off.
+                        Master Off: the game is as before. Try a save while a cheat is on: it must fail, not write. Hold
+                        ZL+ZR+Minus for a second: everything reverts, the master reads Off, the badge is gone. In the diag:
+                        CHEATS lines (master, killed by chord, saves blocked); the disc hash is not printed.
+[ ] D. Help lines       Every row shows its help under the list; with Settings > General > Large text it wraps to two lines and
+                        the list shrinks, nothing overlaps.
+[ ] D2. Faster GPU commands [on]  boot-ui.log / diag show "PUSHER_FAST on". Play 5 minutes of a fight: frame pacing no worse than RC12,
+                        image identical. If anything looks wrong, put NGB_PUSHER_FAST=0 in ngb-env.txt, relaunch, same spot, and say
+                        whether it goes away.
+[ ] E. deko3d (optional, experimental) Set Settings > Lab > Renderer (test override) to deko3d (or NGB_GFX_BACKEND=deko3d in
+                        ngb-env.txt), restart. boot-ui.log / diag show GFX_BACKEND requested=deko3d and whether it opened or fell
+                        back to Vulkan. Note missing or wrong effects with a photo. Set it back to Default afterwards.
+[ ] F. Capture extras   Settings > Lab > Capture next frame, close the menu: capture/ gets frame-<stamp>.ngbcap.zst, .ref.png and
+                        .settings.txt (preset, dock, overclock lines present). Send the .png and .txt; keep the .zst unless asked.
+[ ] G. Ryu A/B (GUARD_CLIP): at the spot where Ryu or a plank looks stretched, take a photo and a Lab "Capture next frame" with no
+                        flag; then add NGB_PGRAPH_GUARD_CLIP=8 to ngb-env.txt, relaunch, same spot, photo + capture; then remove
+                        the line. Report: gone with the flag (yes/no), returns without it (yes/no), and any frame-time change in
+                        the overlay. With the flag on, every draw takes the CPU transform, so a frame-time hit is expected.
+                        Control: remove GUARD_CLIP, set NGB_PGRAPH_CPU_FF=1 and NGB_PGRAPH_GPU_VP=0, relaunch, same spot,
+                        photo + capture. If the bug is also gone here, the cause is the GPU vertex path, not guard-band
+                        clipping. (Remove these two lines afterwards.)
+
 What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
 --------------------------------------------------------------------
 RC12 REPLACES rc11 (same title ID): install it over rc11 the same way (saves, settings and the shader cache stay).
