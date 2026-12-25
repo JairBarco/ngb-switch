@@ -284,6 +284,12 @@ bool DkNvRenderer::open() {
 
 void DkNvRenderer::close() {
     if (queue_) dkQueueWaitIdle(queue_);
+    for (auto* m : {&targets_, &zetas_, &mstargets_})
+        for (auto& kv : *m)
+            if (kv.second.own) dkMemBlockDestroy(kv.second.own);
+    for (Retired& r : graveyard_)
+        if (r.mem) dkMemBlockDestroy(r.mem);
+    graveyard_.clear();
     if (swap_) dkSwapchainDestroy(swap_);
     swap_ = nullptr;
     if (cmd_) dkCmdBufDestroy(cmd_);
@@ -332,6 +338,16 @@ bool DkNvRenderer::alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>*
     const std::uint32_t al = std::max<std::uint32_t>(dkImageLayoutGetAlignment(&layout), 1);
     if (!ok_ || size64 == 0 || size64 > 0x40000000ull) return false;
     const std::uint32_t size = static_cast<std::uint32_t>(size64);
+    if (!pool) {   // its own block (render targets: freed alone)
+        DkMemBlockMaker mm;
+        dkMemBlockMakerDefaults(&mm, dev_, align_up(size, DK_MEMBLOCK_ALIGNMENT));
+        mm.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+        out->own = dkMemBlockCreate(&mm);
+        if (!out->own || !ok_) return false;
+        dkImageInitialize(&out->image, &layout, out->own, 0);
+        out->bytes = size;
+        return ok_;
+    }
     Chunk* c = nullptr;
     for (Chunk& k : *pool) {
         const std::uint32_t at = (k.used + al - 1) / al * al;
@@ -378,19 +394,31 @@ bool DkNvRenderer::make_image(int w, int h, DkImageFormat fmt, std::uint32_t fla
 
 DkNvRenderer::Img* DkNvRenderer::target(const NvSurface& s) {
     const std::uint64_t k = surface_key(s.color_offset, s.w, s.h);
-    auto it = targets_.find(k);
-    if (it != targets_.end()) return &it->second;
-    if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;
-    Img im;
     const int tw = pgraph::scale::scaled(s.w, quality_.scale), th = pgraph::scale::scaled(s.h, quality_.scale);
-    if (!make_image(tw, th, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, 1, &target_pool_, &im))
+    auto it = targets_.find(k);
+    if (it != targets_.end()) {
+        if (it->second.w == tw && it->second.h == th) {
+            it->second.last_frame = frames_;
+            return &it->second;
+        }
+        retire(it->second, true);   // a new internal resolution (dyn-res): this target only, made again below
+        targets_.erase(it);
+    }
+    const std::uint32_t desc = alloc_desc();
+    if (desc >= kMaxImages) return nullptr;
+    Img im;
+    if (!make_image(tw, th, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, 1, nullptr, &im)) {
+        free_desc_.push_back(desc);
         return nullptr;
+    }
     target_bytes_ += im.bytes;
+    work_.target_peak_bytes = std::max(work_.target_peak_bytes, target_bytes_);
     ++work_.targets_created;
+    im.last_frame = frames_;
     auto ins = targets_.emplace(k, im);
     Img* p = &ins.first->second;
     // Its descriptor, for render-to-texture stages (the DkImage lives in the map node: stable address).
-    p->desc = next_desc_++;
+    p->desc = desc;
     DkImageView v;
     dkImageViewDefaults(&v, &p->image);
     dkImageDescriptorInitialize(&static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(desc_mem_))[p->desc], &v, false, false);
@@ -401,18 +429,31 @@ DkNvRenderer::Img* DkNvRenderer::target(const NvSurface& s) {
 DkNvRenderer::Img* DkNvRenderer::zeta(const NvSurface& s) {
     if (!s.has_zeta()) return nullptr;
     const std::uint64_t k = surface_key(s.zeta_offset, s.w, s.h) ^ (static_cast<std::uint64_t>(s.zeta_format) << 60);
-    auto it = zetas_.find(k);
-    if (it != zetas_.end()) return &it->second;
-    if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;
-    Img im;
-    const DkImageFormat f = s.zeta_format == 1 ? DkImageFormat_Z16 : DkImageFormat_Z24S8;
     // At the colour target's size and sample count (the draw binds them together).
     const int tw = pgraph::scale::scaled(s.w, quality_.scale), th = pgraph::scale::scaled(s.h, quality_.scale);
-    if (!make_image(tw, th, f, DkImageFlags_UsageRender, 1, &target_pool_, &im, samples_)) return nullptr;
+    auto it = zetas_.find(k);
+    if (it != zetas_.end()) {
+        if (it->second.w == tw && it->second.h == th && it->second.samples == samples_) {
+            it->second.last_frame = frames_;
+            return &it->second;
+        }
+        retire(it->second, true);
+        zetas_.erase(it);
+    }
+    const std::uint32_t desc = alloc_desc();
+    if (desc >= kMaxImages) return nullptr;
+    Img im;
+    const DkImageFormat f = s.zeta_format == 1 ? DkImageFormat_Z16 : DkImageFormat_Z24S8;
+    if (!make_image(tw, th, f, DkImageFlags_UsageRender, 1, nullptr, &im, samples_)) {
+        free_desc_.push_back(desc);
+        return nullptr;
+    }
     target_bytes_ += im.bytes;
+    work_.target_peak_bytes = std::max(work_.target_peak_bytes, target_bytes_);
+    im.last_frame = frames_;
     Img* p = &zetas_.emplace(k, im).first->second;
     // Its descriptor, for shadow-map stages (the depth read as .r by texelFetch, pgraph_tex.glsl ngb_shadow).
-    p->desc = next_desc_++;
+    p->desc = desc;
     DkImageView v;
     dkImageViewDefaults(&v, &p->image);
     dkImageDescriptorInitialize(&static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(desc_mem_))[p->desc], &v, false, false);
@@ -430,6 +471,7 @@ DkNvRenderer::Img* DkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
     auto it = zetas_.find(k);
     // A multisampled zeta is not sampled (as on Vulkan: the stage reads lit under MSAA).
     if (it == zetas_.end() || it->second.samples != 1) return nullptr;
+    it->second.last_frame = frames_;
     return &it->second;
 }
 
@@ -438,9 +480,14 @@ DkNvRenderer::Img* DkNvRenderer::draw_target(const NvSurface& s) {
     if (!one || samples_ == 1) return one;
     const std::uint64_t k = surface_key(s.color_offset, s.w, s.h);
     auto it = mstargets_.find(k);
+    if (it != mstargets_.end() && (it->second.w != one->w || it->second.h != one->h || it->second.samples != samples_)) {
+        retire(it->second, false);
+        mstargets_.erase(it);
+        it = mstargets_.end();
+    }
     if (it == mstargets_.end()) {
         Img im;
-        if (!make_image(one->w, one->h, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender, 1, &target_pool_, &im, samples_))
+        if (!make_image(one->w, one->h, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender, 1, nullptr, &im, samples_))
             return nullptr;
         target_bytes_ += im.bytes;
         it = mstargets_.emplace(k, im).first;
@@ -474,23 +521,76 @@ void DkNvRenderer::resolve(std::uint32_t color_offset, int w, int h) {
 }
 
 void DkNvRenderer::drop_targets() {
-    wait_idle();   // nothing in flight may still read what goes
     for (auto* m : {&targets_, &zetas_})
-        for (auto& kv : *m) free_desc_.push_back(kv.second.desc);
+        for (auto& kv : *m) retire(kv.second, true);
+    for (auto& kv : mstargets_) retire(kv.second, false);
     targets_.clear();
     zetas_.clear();
     mstargets_.clear();
-    for (Chunk& c : target_pool_)
-        if (c.mem) dkMemBlockDestroy(c.mem);
-    target_pool_.clear();
-    target_bytes_ = 0;
     bound_color_ = bound_z_ = nullptr;
-    targets_stale_ = false;
+    wait_idle();   // reap() frees them
+}
+
+std::uint32_t DkNvRenderer::alloc_desc() {
+    if (!free_desc_.empty()) {
+        const std::uint32_t d = free_desc_.back();
+        free_desc_.pop_back();
+        return d;
+    }
+    return next_desc_ < kMaxImages ? next_desc_++ : kMaxImages;
+}
+
+void DkNvRenderer::retire(Img& im, bool has_desc) {
+    if (&im == bound_color_ || &im == bound_z_) bound_color_ = bound_z_ = nullptr;
+    graveyard_.push_back(Retired{im.own, im.desc, has_desc, submits_ + 1});
+    target_bytes_ -= std::min(target_bytes_, im.bytes);
+    im.own = nullptr;
+}
+
+void DkNvRenderer::reap() {
+    std::size_t keep = 0;
+    for (Retired& r : graveyard_) {
+        if (r.serial <= completed_) {
+            if (r.mem) dkMemBlockDestroy(r.mem);
+            if (r.has_desc) free_desc_.push_back(r.desc);
+        } else {
+            graveyard_[keep++] = r;
+        }
+    }
+    graveyard_.resize(keep);
+}
+
+void DkNvRenderer::evict_targets() {
+    if (!target_budget_ || target_bytes_ <= target_budget_) return;
+    for (auto it = targets_.begin(); it != targets_.end() && target_bytes_ > target_budget_;) {
+        if (it->second.last_frame + kTargetIdleFrames < frames_) {
+            const std::uint64_t k = it->first;
+            retire(it->second, true);
+            auto ms = mstargets_.find(k);
+            if (ms != mstargets_.end()) {
+                retire(ms->second, false);
+                mstargets_.erase(ms);
+            }
+            it = targets_.erase(it);
+            ++work_.targets_evicted;
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = zetas_.begin(); it != zetas_.end() && target_bytes_ > target_budget_;) {
+        if (it->second.last_frame + kTargetIdleFrames < frames_) {
+            retire(it->second, true);
+            it = zetas_.erase(it);
+            ++work_.targets_evicted;
+        } else {
+            ++it;
+        }
+    }
 }
 
 void DkNvRenderer::set_quality(const gfx::NvQuality& q) {
     const gfx::NvQuality n = pgraph::scale::normalize(q);
-    if (n.scale != quality_.scale || n.msaa != samples_) targets_stale_ = true;   // targets follow at the next draw
+    // Targets follow at their next use, one by one (target(), zeta(), draw_target() compare sizes and samples).
     quality_ = n;
     samples_ = n.msaa;
     shadow_maps_.store(pgraph::stage::shadow_maps_on(shadow_env_, q.shadow_maps), std::memory_order_relaxed);
@@ -642,6 +742,7 @@ bool DkNvRenderer::wait_ctx(int i) {
     }
     c.pending = false;
     completed_ = std::max(completed_, c.serial);
+    reap();   // retired targets whose last submit is done
     // The list's GPU time: both its reports are written once its fence signalled.
     const auto* ts = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(desc_mem_)) + kTsOffset + 2 * i * dkts::kReportBytes;
     work_.gpu_ms += dkts::elapsed_ms(dkts::stamp(ts), dkts::stamp(ts + dkts::kReportBytes));
@@ -728,7 +829,6 @@ void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
     if (!ok_ || s.w <= 0 || s.h <= 0 || !flush_if_cmd_full()) return;
     const int x0 = std::max(0, rect.x0), y0 = std::max(0, rect.y0), x1 = std::min(s.w, rect.x1), y1 = std::min(s.h, rect.y1);
     if (x1 <= x0 || y1 <= y0 || (channel_mask & 0xF) == 0) return;
-    if (targets_stale_) drop_targets();
     Img* one = target(s);
     Img* tgt = one ? draw_target(s) : nullptr;
     if (!tgt) return;
@@ -745,7 +845,6 @@ void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
 
 void DkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, float d, bool stencil, std::uint8_t st) {
     if (!ok_ || s.w <= 0 || s.h <= 0 || (!depth && !stencil) || !flush_if_cmd_full()) return;
-    if (targets_stale_) drop_targets();
     Img* z = zeta(s);
     Img* tgt = z ? draw_target(s) : nullptr;
     if (!z || !tgt) return;
@@ -862,7 +961,6 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     if (gen) ni = gen->count;
     if (!ok_ || (rawa ? ni == 0 : nv == 0) || s.w <= 0 || s.h <= 0) return;
     if (!flush_if_cmd_full()) return;   // room for this draw's commands
-    if (targets_stale_) drop_targets();   // a new scale or MSAA: every target is made again at its next use
     Img* one = target(s);                 // the 1x target (what readers and render-to-texture stages see)
     Img* tgt = one ? draw_target(s) : nullptr;
     if (!tgt) return;
@@ -903,6 +1001,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
             resolve(ts.rt.color_offset, ts.rt.surf_w, ts.rt.surf_h);   // its MSAA twin's pixels, when drawn since
             auto rt = targets_.find(surface_key(ts.rt.color_offset, ts.rt.surf_w, ts.rt.surf_h));
             if (rt != targets_.end() && rt->second.drawn != 0 && &rt->second != one) {
+                rt->second.last_frame = frames_;
                 tex[i] = &rt->second;
                 samples_target = true;
                 pgraph::stage::rt_stage(ts, info, i);
@@ -1273,6 +1372,7 @@ void DkNvRenderer::drop_movies() {
 // descriptors, so no recorded draw can read a descriptor a texture reuses.
 void DkNvRenderer::end_frame() {
     ++frames_;
+    evict_targets();
     shadow_pcf_budget_.end_frame(-1.0);   // no GPU timestamps yet: the draw count alone decides (budget off by default)
     work_.shadow_pcf_shed_frames = shadow_pcf_budget_.shed_frames();
     {
