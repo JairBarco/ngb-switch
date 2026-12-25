@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <thread>
 
@@ -38,6 +39,14 @@ inline int64_t steady_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 std::atomic<MethodTap*> g_tap{nullptr};
+// CPU time of the calling thread in ns (0 where the platform has no per-thread CPU clock).
+uint64_t thread_cpu_ns() {
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+#endif
+    return 0;
+}
 }  // namespace
 
 PusherMode parse_pusher_mode(const char* s) {
@@ -1194,17 +1203,25 @@ void Nv2a::pusher_main() {
         // only this thread). false = cancelled or dropping; the chunk still runs (method() drops by itself).
         if (MethodTap* tap = method_tap()) {
             tap->set_deferred_flip(true);  // the flip wait moves to after_flip(): outside the lock, off the guest thread
+            phase_.store(kPhaseReserve, std::memory_order_relaxed);
             (void)tap->reserve(chunk, stop_);
         }
         if (stop_.load(std::memory_order_acquire)) break;
+        phase_.store(kPhaseLockWait, std::memory_order_relaxed);
         RunEnd end;
         uint64_t words = 0;
         bool flip, irq_changed, was_runnable;
         {
             SpinGuard g(mu_);
+            phase_.store(kPhaseRun, std::memory_order_relaxed);
             was_runnable = runnable_.load(std::memory_order_relaxed);
             irq_changed_ = false;
+            const uint64_t w0 = cpu_time_ ? uint64_t(steady_ns()) : 0, c0 = cpu_time_ ? thread_cpu_ns() : 0;
             end = run_pusher_l(chunk, true, &words);
+            if (cpu_time_) {
+                run_wall_ns_.fetch_add(uint64_t(steady_ns()) - w0, std::memory_order_relaxed);
+                run_cpu_ns_.fetch_add(thread_cpu_ns() - c0, std::memory_order_relaxed);
+            }
             flip = flip_hit_;
             irq_changed = irq_changed_;
             irq_changed_ = false;
@@ -1213,6 +1230,7 @@ void Nv2a::pusher_main() {
             runnable_.store(more, std::memory_order_release);
         }
         polling_ = false;
+        phase_.store(kPhaseOther, std::memory_order_relaxed);
         if (irq_changed && popt_.on_irq_changed) popt_.on_irq_changed(popt_.irq_user);
         if (words || was_runnable != more) {
             progress_.fetch_add(1, std::memory_order_release);

@@ -29,7 +29,12 @@ Status: RC13 CPU lane, item C8 ([RC13 plan](../research/RC13_PLAN.md), section A
   Since RC13 C2 the report also splits `dev_wait_ms` by what the pusher was doing when guest time was held:
   `dev_wait_decode_ms` (parsing), `dev_wait_flip_ms` (waiting for the renderer to take a flip),
   `dev_wait_uber_ms` (that flip wait while a draw waits for its pipeline) and `dev_wait_submit_ms` (while the
-  renderer submits). The four sum to `dev_wait_ms` up to rounding; `ab` compares each. Counters only.
+  renderer submits). Not in a flip wait, the pusher thread's phase splits the rest: `dev_wait_decode_ms` is only the
+  time inside `run_pusher_l` (holding the device lock), `dev_wait_lock_ms` waiting for the device lock,
+  `dev_wait_reserve_ms` waiting for tap ring room, `dev_wait_idle_ms` between chunks or waking. The seven sum to
+  `dev_wait_ms` up to rounding; `ab` compares each. `NGB_PUSHER_CPU_TIME=1` (off by default, two clock reads per
+  chunk) adds `pusher_run_wall_ms` / `pusher_run_cpu_ms` (wall vs thread CPU time of the chunks): a CPU time well
+  below wall means the pusher was descheduled or spinning inside a chunk. Counters only.
 - **Window.** The flip log covers the real-time part of the run (`--realtime-from-ms`), the profiler the whole run. They
   are aligned at the end (last flip = profiler end), so the default window is the flip log's span; `--from-s` /
   `--to-s` (seconds from the profiler start) narrow it, e.g. to a `sample` window.

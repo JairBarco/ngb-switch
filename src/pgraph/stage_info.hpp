@@ -36,9 +36,10 @@ inline void pcf_budget_from_env(gfx::ShadowPcfBudget* b) {
     if (const char* e = std::getenv("NGB_PGRAPH_SHADOW_PCF_SPIKE_MS")) b->set_spike(std::atof(e), gfx::kShadowPcfSpikeHold);
 }
 
-// A filtered shadow stage takes the 2x2 PCF unless Shadows Low (NvQuality::shadow_pcf off) or the budget sheds it.
+// A filtered shadow stage takes the 2x2 PCF unless Shadows Low (NvQuality::shadow_pcf off), the budget sheds it, or
+// Kelvin marked the draw small or far (NvTexStage::pcf_small, G5a, opt-in).
 inline bool shadow_pcf(const gfx::NvTexStage& ts, const gfx::NvQuality& q, const gfx::ShadowPcfBudget& b) {
-    return ts.mag_linear && q.shadow_pcf && b.pcf();
+    return ts.mag_linear && q.shadow_pcf && b.pcf() && !ts.pcf_small;
 }
 
 // Render to texture: the target itself is sampled at the internal resolution. Normalised coordinates span the texture
