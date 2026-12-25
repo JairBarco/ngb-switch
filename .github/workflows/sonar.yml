@@ -1,0 +1,71 @@
+name: sonar
+# SonarCloud CI analysis with C++ (the automatic analysis covers only Python, shell, YAML and Docker: src/ C++ is never
+# scanned). The host build's compile database (CMake, plus bear over the per-module Makefiles CMake does not cover) is
+# passed to the scanner as sonar.cfamily.compile-commands. The compile database is always built (it checks that the
+# host build still compiles under bear); the scan runs only when the SONAR_TOKEN secret exists, and needs SonarCloud's
+# automatic analysis switched off (Administration > Analysis Method), or the scanner refuses to run.
+# Not covered: src/switch (devkitA64 only; the scanner would need that compiler at analysis time).
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: sonar-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sonar-cpp:
+    name: sonar (C++ compile database)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # blame data for new-code detection
+      - name: Install the host toolchain, bear, libzstd and the Vulkan headers
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cmake g++ clang bear jq libzstd-dev zstd \
+            libvulkan-dev glslang-tools
+      - name: Compile database - CMake host build (portable core, platform, kshim, devices, sched, glue)
+        run: |
+          cmake -S . -B build-sonar -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build-sonar -j"$(nproc)"
+      - name: Compile database - bear over the module Makefiles (the modules CMake does not build, and their test sources)
+        # -k: one module that does not build here must not hide the rest; the merge step fails if nothing was recorded.
+        run: |
+          mkdir -p build-sonar/bear
+          for m in src/pgraph src/gfx src/present src/overlay src/recomp_rt src/devices src/sched src/glue \
+                   src/kshim src/platform/mem; do
+            out="build-sonar/bear/$(echo "$m" | tr / _).json"
+            bear --output "$out" -- make -k -C "$m" all CXX=g++ -j"$(nproc)" > "$out.log" 2>&1 \
+              || echo "::warning::make -C $m did not finish cleanly under bear (see the compile-db artifact)"
+            echo "$m: $(jq length "$out" 2>/dev/null || echo 0) entries"
+          done
+      - name: Merge into one compile database (one entry per source file)
+        run: |
+          jq -s 'add
+                 | map(. + {key: (if (.file | startswith("/")) then .file else .directory + "/" + .file end)})
+                 | unique_by(.key) | map(del(.key))' \
+            build-sonar/compile_commands.json build-sonar/bear/*.json > compile_commands.sonar.json
+          n=$(jq length compile_commands.sonar.json)
+          echo "compile database: $n translation units"
+          test "$n" -gt 0
+      - name: Upload the compile database and the bear logs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sonar-compile-db
+          path: |
+            compile_commands.sonar.json
+            build-sonar/bear/*.log
+          retention-days: 7
+      - name: SonarCloud scan (skipped without the SONAR_TOKEN secret)
+        if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        with:
+          args: >
+            -Dsonar.cfamily.compile-commands=compile_commands.sonar.json
