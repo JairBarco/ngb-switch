@@ -26,6 +26,7 @@
 #include "gpu_pass_prof.hpp"
 #include "raw_draw.hpp"
 #include "stage_info.hpp"
+#include "target_scale.hpp"
 #include "movie_ring.hpp"
 #include "tex_policy.hpp"
 #include "stage_modules.hpp"
