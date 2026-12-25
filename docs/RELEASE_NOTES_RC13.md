@@ -28,10 +28,44 @@ Renderer and graphics
 - #477: deko3d anisotropic filtering
 - #478: install builds the deko3d combiner pack
 - #479: deko3d texture eviction
+- #480: deko3d GPU pass times
+- #482: deko3d overlay as GPU quads
+- #483: one scale rule for both compositors
+- #488: deko3d upload ring
+
+Cheats
+- #448: cheats engine and [cheats] settings
+- #451: Settings > Cheats tab
+- #481: cheats wiring: guest memory, save blocking, CHEAT ON badge, ZL+ZR+Minus kill chord; the package ships no cheats
+
+Console test tools
+- #438: platform: self-test chain scaffold (modes M0-M5, chain state, checkpoints, watchdog, tile stats); off by default
+- #449: host-boot: --renderer dk-shim draws with the console's deko3d backend on the host stand-in
+- #450: platform: self-test session (mode env, route input, checkpoints, verdict, chain state); off by default
+- #452: scripts: dk_selftest_compare.py, self-test modes against the Vulkan reference mode (export file in, table out)
+- #453: self-test hook; Export logs includes its files
+- #455: pgraph: ngb-dk-replay, frame captures on the deko3d backend over the host stand-in (--vk per-flip diff)
+- #460: switch: ngb-dkreplay NRO, frame captures on the deko3d backend on the console (compile-only)
+- #492: dkprobe: console-only checks for gap 8 (winding/origin, depth as texture, no vertex buffers, timestamp unit)
 
 Performance
 - #416: perf: CPU-lane measurement kit (M1/M2/M3, interleaved A/B runner)
 - #426: pusher runs of plain methods behind NGB_PUSHER_FAST (on by default with #506)
+
+Menu, settings and code structure (no behaviour change)
+- #454: DisplayStack: gpu_fatal() / frame_dropped() so the present loop no longer touches the Vulkan backend
+- #456: present: title strings in one game_profile.hpp (ADR 0048 step 2, R07)
+- #458: scripts: include-direction baseline gets the two edges that moved into pgraph/compositor.hpp (#430)
+- #462: devices: RamView in its own ram_view.hpp (ADR 0048 step 2, R08)
+- #463: Sonar: backtracking-safe regexes (S8786) in tools/scripts, [[ ]] in deliver-package.sh
+- #495: menu field table
+- #496: settings key registry
+- #497: include-direction seams
+
+CI and docs
+- #484: test_dk_shim: scale and MSAA parity, deko3d against Vulkan at the same settings
+- #493: deko3d: clang-tidy fixes (assignments out of if conditions, an initialised read counter)
+- #494: dkshim: clang-tidy fixes (a moved reflection, no assignment in an if condition)
 
 Other changes
 - #411: docs: RC13 engineering plan (CPU, graphics, deko3d, decided UI items)
@@ -69,57 +103,33 @@ Other changes
 Renderer and graphics
 - #486: Lab: Renderer (test override) row
 - #507: Lab: Ryu A/B test row (guard clip, CPU path control)
-- #480: deko3d GPU pass times
-- #482: deko3d overlay as GPU quads
-- #483: one scale rule for both compositors
-- #488: deko3d upload ring
 - #487: GpuBackend::memory_blocks() + gpu_cmd/gpu_data ledger rows (deko3d memory blocks)
 - #489: deko3d: memory_blocks() reports the command and data blocks (gpu_cmd / gpu_data ledger rows)
 - #503: NGB_PGRAPH_GUARD_CLIP (opt-in test flag)
 - #490: deko3d by default where built in (founder's go only; not planned for this build)
 
-Cheats
-- #448: cheats engine and [cheats] settings
-- #451: Settings > Cheats tab
-- #481: cheats wiring: guest memory, save blocking, CHEAT ON badge, ZL+ZR+Minus kill chord; the package ships no cheats
-
 Console test tools
-- #438: platform: self-test chain scaffold (M0-M5, chain state, checkpoints, watchdog, tile stats); off by default
-- #450: platform: self-test session (mode env, route input, checkpoints, verdict, chain state); off by default
-- #453: self-test hook; Export logs includes its files
-- #452: scripts: dk_selftest_compare.py, self-test modes vs the Vulkan reference mode (P6 Mac side)
+- #512: Lab rows that drive the console test from the menu (self-test chain, forced fallback, checks); romfs route; Export logs bundles the dk logs
+- #514: deko3d: in-game test actions (replay and probe checks) for the Lab, off unless called
+- #515: Lab Replay check and Probe check call the in-game deko3d test actions
 - #500: Lab capture also writes a .ref.png and a settings record
 - #501: capture record carries preset, dock state, overclock
 - #499: replay tools: per-draw probe (--report, --dump-draw N|A-B, --diff-draws A-B) for the Ryu broken-look investigation
-- #492: dkprobe: console-only checks for gap 8 (winding/origin, depth as texture, no vertex buffers, timestamp unit)
-- #460: switch: ngb-dkreplay NRO, frame captures on the deko3d backend on the console (compile-only)
-- #449: host-boot: --renderer dk-shim, the console's deko3d backend on the host stand-in (first game-route diffs)
-- #455: pgraph: ngb-dk-replay, frame captures on the deko3d backend over the host stand-in (--vk per-flip diff)
 
 Performance
 - #506: [on][Mac] Faster GPU command processing (NGB_PUSHER_FAST) is now on by default; kill switch NGB_PUSHER_FAST=0 in ngb-env.txt
 - #427: perf: fiber_of record cache behind NGB_SCHED_FAST
 
 Menu, settings and code structure (no behaviour change)
-- #495: menu field table
-- #496: settings key registry
-- #497: include-direction seams
-- #462: devices: RamView in its own ram_view.hpp (ADR 0048 step 2, R08)
-- #456: present: title strings in game_profile.hpp (ADR 0048 step 2, R07)
-- #454: DisplayStack: backend-neutral gpu_fatal()/frame_dropped() (Lex boundary)
-- #458: scripts: include-direction baseline: two edges moved into compositor.hpp
-- #463: Sonar: backtracking-safe regexes (S8786) in tools/scripts, [[ ]] in deliver-package.sh
 - #475: this release text
 
 CI and docs
 - #498: SonarCloud analysis with C++
 - #491: deko3d parity table
+- #508: docs: raw allocation triage (Lex audit R27 step 1)
 - #502: ADR 0049 platform folder split (proposed)
 - #470: docs: regenerate FLAG_REGISTRY.md (generator output, no hand edits)
 - #476: docs: Lex audit status table (what is done, open, dropped, held)
-- #493: deko3d: clang-tidy fixes (assignments out of if conditions, an initialised read counter)
-- #494: dkshim: clang-tidy fixes (a moved reflection, no assignment in an if condition)
-- #484: test_dk_shim: scale and MSAA parity, deko3d against Vulkan at the same settings
 
 ## deko3d test build
 
