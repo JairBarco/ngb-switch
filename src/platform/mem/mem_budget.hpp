@@ -26,6 +26,8 @@ enum class Sub : uint8_t {
     Audio,        // audio ring and mixer buffers
     Stacks,       // host stacks of guest threads and fibers, the boot thread
     Overlay,      // overlay frame image, draw list, font
+    GpuCmd,       // deko3d command memory (GpuBackend::memory_blocks().cmd); 0 on Vulkan
+    GpuData,      // deko3d data blocks (GpuBackend::memory_blocks().data); 0 on Vulkan
     System,       // libnx, NXVK/Mesa internals (BO cache), swapchain
     kCount
 };

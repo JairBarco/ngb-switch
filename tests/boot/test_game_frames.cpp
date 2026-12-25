@@ -97,6 +97,7 @@ TEST(capture_next_frame_writes_a_replayable_file) {
                }},
                static_cast<std::uint32_t>(ram.size()));
     const std::string path = "capture-test.ngbcap";   // the test directory; removed below
+    gf.set_capture_context([] { return std::string("context clocks=test\n"); });
     CHECK(gf.arm_capture(path, "test"));
     CHECK(!gf.arm_capture(path, "test"));   // one pending capture at a time
     feed(gf, ngbt_nv::scene_clear());       // its flip starts the capture
@@ -113,6 +114,17 @@ TEST(capture_next_frame_writes_a_replayable_file) {
     std::string err;
     CHECK(ngb::gfx::nv_capture_read(bytes.data(), bytes.size(), &c, &err));
     std::remove(path.c_str());
+    // R5: the captured frame's own reference image and its settings/clock record, next to the capture.
+    std::vector<std::uint8_t> png, txt;
+    CHECK(ngb::gfx::read_file_bytes(path + ".ref.png", &png) && png.size() > 8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G');
+    CHECK(ngb::gfx::read_file_bytes(path + ".settings.txt", &txt));
+    const std::string rec(txt.begin(), txt.end());
+    CHECK(rec.find("capture=" + path) != std::string::npos && rec.find("meta=test") != std::string::npos &&
+          rec.find("renderer=cpu") != std::string::npos && rec.find("quality scale=") != std::string::npos &&
+          rec.find("ref=png") != std::string::npos && rec.find("wall=") != std::string::npos &&
+          rec.find("context clocks=test") != std::string::npos);
+    std::remove((path + ".ref.png").c_str());
+    std::remove((path + ".settings.txt").c_str());
     CHECK(c.meta == "test");
     CHECK(c.ram == ram);
     CHECK_EQ(c.ramin.size(), 0x100000u);
@@ -276,6 +288,7 @@ struct FakeNativeBackend final : ngb::pgraph::GpuBackend {
     std::uint64_t texture_bytes() const override { return 0; }
     std::uint64_t ring_bytes() const override { return 0; }
     std::uint64_t target_bytes() const override { return 0; }
+    ngb::pgraph::GpuMemoryBlocks memory_blocks() const override { return {4096, 8192, true}; }
     const ngb::pgraph::GpuWorkCounters& work() const override { return counters; }
     bool gpu_pass_profiling() const override { return false; }
     ngb::pgraph::GpuPassTable& gpu_pass_table() override { return table; }
@@ -295,6 +308,9 @@ TEST(native_backend_renders_through_the_interface) {
     CHECK(!gf.start_gpu(nullptr, o, &err));
     CHECK(err == "no backend");
     CHECK(std::string(gf.gpu_backend_name()) == "none");
+    std::uint64_t got_cmd = 0, got_data = 0, ring_calls = 0;
+    o.memory_sample = [&](std::uint64_t, std::uint64_t, std::uint64_t) { ++ring_calls; };
+    o.memory_blocks_sample = [&](std::uint64_t cmd, std::uint64_t data) { got_cmd = cmd; got_data = data; };
     CHECK(gf.start_gpu(std::unique_ptr<ngb::pgraph::GpuBackend>(new FakeNativeBackend), o, &err));
     CHECK(!gf.start_gpu(std::unique_ptr<ngb::pgraph::GpuBackend>(new FakeNativeBackend), o, &err));   // once
     CHECK(err == "already started");
@@ -316,6 +332,7 @@ TEST(native_backend_renders_through_the_interface) {
     for (std::size_t i = 0; same && i < want.rgba.size(); ++i) same = (i % 4 == 3) || out.rgba[i] == want.rgba[i];
     CHECK(same);
     gf.stop();
+    CHECK(ring_calls >= 1 && got_cmd == 4096 && got_data == 8192);   // the backend's own blocks reach the ledger hook after each flip
 }
 
 // Zero-copy path: each flip is a snapshot; the image the presenter holds is passed as "avoid" until a newer one is taken.

@@ -1299,6 +1299,9 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
     CHECK(park && park->label == "Pusher spin-then-park (NGB_PUSHER_PARK)" && park->value == "Default" &&
           park->policy == ApplyPolicy::Later);
     CHECK(experiments()[11].choices.size() == 2 && std::string(experiments()[11].choices[1]) == "1");
+    const ItemView* gfx = find_item(it, Field::Exp12);   // RC13: NGB_GFX_BACKEND, Default / vulkan / deko3d, restart needed
+    CHECK(gfx && gfx->label == "Renderer (test override) (NGB_GFX_BACKEND)" && gfx->value == "Default" && gfx->policy == ApplyPolicy::Later);
+    CHECK(experiments()[12].choices.size() == 3 && std::string(experiments()[12].choices[2]) == "deko3d" && std::string(experiments()[12].choices[1]) == "vulkan");
 
     m.set_focus(6);   // intro + 5: the shadows row
     CHECK(m.items()[m.focus()].field == Field::Exp5);

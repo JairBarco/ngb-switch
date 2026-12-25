@@ -119,6 +119,7 @@ const FieldRow kFieldRows[] = {
     {Field::Exp9, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::Exp10, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::Exp11, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp12, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::ActCaptureFrame, ItemKind::Action, 0, 0, 1, Str::ActCaptureFrame, Str::HelpActCapture, ""},
     {Field::ActExportLogs, ItemKind::Action, 0, 0, 1, Str::ActExportLogs, Str::HelpActExport, ""},
     {Field::EditProfile, ItemKind::Choice, 0, 1, 1, Str::EditingProfile, Str::HelpEditProfile, ""},
@@ -159,7 +160,7 @@ const char* const kXboxLabel[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xb
 const char* const kSwitchLabel[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L stick", "R stick"};
 
 bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
-int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp11 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
+int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp12 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
 int choice_index(const Experiment& e, const std::string& v) {
     for (std::size_t i = 0; i < e.choices.size(); ++i)
         if (v == e.choices[i]) return static_cast<int>(i);
@@ -207,6 +208,9 @@ const std::vector<Experiment>& experiments() {
         {"NGB_PACE_GRACE_MS", Str::ExpPaceGrace, Str::HelpExpPaceGrace, {"", "2", "4", "6", "8"}, false},
         // #339: adaptive spin-then-park for the device lock and the idle pusher; only "1" turns it on; read at boot (rt_boot.cpp).
         {"NGB_PUSHER_PARK", Str::ExpPusherPark, Str::HelpExpPusherPark, {"", "1"}, false},
+        // RC13: the renderer for a test run, same key as the Renderer row's override. It wins over Settings > Graphics > Renderer
+        // and skips the crash-loop guard; "Default" removes the line and the setting decides again. Read at launch.
+        {"NGB_GFX_BACKEND", Str::ExpGfxBackend, Str::HelpExpGfxBackend, {"", "vulkan", "deko3d"}, false},
     };
     return v;
 }
@@ -886,7 +890,7 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
                 break;
             case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
-            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: {
+            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: case Field::Exp12: {
                 const Experiment& e = experiments()[static_cast<std::size_t>(exp_index(f))];
                 const std::string& val = experiment_value(exp_index(f));
                 v.label = std::string(tr(L, e.label)) + " (" + e.key + ")";
