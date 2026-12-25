@@ -171,8 +171,9 @@ test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_st
 	  "$(CURDIR)/$(BUILD)/test_tex_policy" && "$(CURDIR)/$(BUILD)/test_movie_ring" && \
 	  "$(CURDIR)/$(BUILD)/test_stage_info" && "$(CURDIR)/$(BUILD)/test_target_scale"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
-	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present $(BUILD)/test_dk_shim && cd $(T) && \
-	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present" && "$(CURDIR)/$(BUILD)/test_dk_shim"; \
+	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present && cd $(T) && \
+	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present" && \
+	  $(MAKE) --no-print-directory -C "$(CURDIR)" dk-shim; \
 	else echo "vk_renderer: SKIP (no Vulkan headers or glslangValidator)"; fi
 
 # Local draw-path benchmark (not in CI): ms per synthetic frame shaped like the Chapter 1 averages.
@@ -191,7 +192,20 @@ tsan:
 	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap" && \
 	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_present_slots"
 
-dk-shim: $(BUILD)/test_dk_shim
-	@cd $(T) && "$(CURDIR)/$(BUILD)/test_dk_shim"
+# ngb-dk-replay (host): a frame capture on the console's deko3d backend over the stand-in, with --vk the per-flip diff
+# against the Vulkan renderer (docs/research/DEKO3D-SHIM.md). Captures hold game data: local only.
+$(BUILD)/ngb-dk-replay: $(T)/dk_replay.cpp ../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) $(DKSHIM_HDR) $(DKSHIM_GEN) vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) \
+		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
+		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h \
+		$(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers -Idkshim -I$(BUILD)/gen/dkshim $(INC) $(T)/dk_replay.cpp \
+		../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
+dk-replay: $(BUILD)/ngb-dk-replay
 
-.PHONY: all test tsan bench clean vk-replay dk-shim
+# The stand-in test, then ngb-dk-replay --vk on the synthetic capture it writes (our own data, under $(BUILD)).
+dk-shim: $(BUILD)/test_dk_shim $(BUILD)/ngb-dk-replay
+	@cd $(T) && "$(CURDIR)/$(BUILD)/test_dk_shim" "$(CURDIR)/$(BUILD)/dk-shim-capture.ngbcap"
+	@if [ -f "$(CURDIR)/$(BUILD)/dk-shim-capture.ngbcap" ]; then "$(CURDIR)/$(BUILD)/ngb-dk-replay" --capture "$(CURDIR)/$(BUILD)/dk-shim-capture.ngbcap" \
+	  --out "$(CURDIR)/$(BUILD)/dk-replay-out" --vk --shadows legacy; fi
+
+.PHONY: all test tsan bench clean vk-replay dk-shim dk-replay
