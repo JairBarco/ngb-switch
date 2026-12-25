@@ -3,6 +3,7 @@
 #include "rt_fibers.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -27,9 +28,19 @@ struct GuestFiber {
     uint32_t parked_e = 0;  // the frame address we stored at record +0xC when this context last switched away
 };
 
+// NGB_SCHED_FAST=1 (RC13 C5, off by default): fiber_of answers repeated records from a small direct-mapped cache of
+// the map's entries instead of a map search (three per SwitchToFiber). The cache only holds pointers the map owns and
+// is cleared whenever an entry leaves the map, so every lookup returns the same object as before.
+bool fiber_cache_on() {
+    static const bool on = [] { const char* e = std::getenv("NGB_SCHED_FAST"); return e && e[0] == '1' && !e[1]; }();
+    return on;
+}
+constexpr unsigned kFiberCache = 16;
+
 struct State {
     std::unique_ptr<sched::FiberBackend> backend;
     std::map<uint32_t, std::unique_ptr<GuestFiber>> fibers;  // by fiber record VA
+    GuestFiber* cache[kFiberCache] = {};                      // NGB_SCHED_FAST: entries of `fibers`, by (record >> 4)
     uint32_t tls_index_va = 0;                               // 0 = not resolved yet
     bool disabled = false;
     FiberStats stats;
@@ -59,11 +70,15 @@ std::string hex(uint32_t v) {
 }
 
 GuestFiber& fiber_of(uint32_t record) {
-    auto& p = st().fibers[record];
+    State& s = st();
+    GuestFiber** slot = fiber_cache_on() ? &s.cache[(record >> 4) % kFiberCache] : nullptr;
+    if (slot && *slot && (*slot)->record == record) return **slot;
+    auto& p = s.fibers[record];
     if (!p) {
         p.reset(new GuestFiber);
         p->record = record;
     }
+    if (slot) *slot = p.get();
     return *p;
 }
 
@@ -137,6 +152,7 @@ int fibers_stack_freed(uint32_t lo, uint32_t hi) {
             ++s.stats.freed;
             ++n;
             it = s.fibers.erase(it);
+            std::memset(s.cache, 0, sizeof s.cache);   // the cache never outlives a map entry
         } else {
             ++it;
         }

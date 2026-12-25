@@ -152,6 +152,7 @@ test: all
 	"$(CURDIR)/$(BUILD)/test_hk"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_rt"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_fibers"
+	NGB_SCHED_FAST=1 ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_fibers"
 	ASAN_OPTIONS="detect_stack_use_after_return=0:$$ASAN_OPTIONS" \
 	  LSAN_OPTIONS="suppressions=$(T)/lsan.supp:$$LSAN_OPTIONS" "$(CURDIR)/$(BUILD)/test_boot"
 
