@@ -238,8 +238,14 @@ nothing of the backend executes unless `NGB_GFX_BACKEND=deko3d` is set: one `get
 # in the devkitpro/devkita64 image (uam, libdeko3d, python3 are there)
 sh scripts/gen-pgraph-dksh.sh "$PWD/build-dksh" "$PWD"
 make ngb-dkprobe NGB_DKSH_DIR=build-dksh                 # ngb-dkprobe.nro
+make ngb-dkreplay NGB_DKSH_DIR=build-dksh                # ngb-dkreplay.nro: <root>/captures/*.ngbcap on deko3d
 make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_DKSH_DIR=build-dksh [NGB_VULKAN=1 NGB_SPV_DIR=<spv>]
 ```
+
+`ngb-dkreplay` (Phase 0 P5, compile-only until a console visit) replays every `<root>/captures/*.ngbcap` through
+DkNvRenderer and judges the first flip against `<capture>.ngbcap.ref.pam` (as the harness writes it) or `<capture>.ref.pam` beside it by the rule the Mac's `ngb-dk-replay` uses
+(`src/gfx/capture_check.hpp`); `DKREPLAY` lines go to `<root>/logs/dkreplay.log`. Captures hold game data: they never
+leave the SD card.
 
 On the console: add `NGB_GFX_BACKEND=deko3d` to `<root>/ngb-env.txt`. Remove the line to go back. A build without
 `NGB_DKSH_DIR` ignores the line and logs `GFX_BACKEND ... note="deko3d not built in: using vulkan"`.
