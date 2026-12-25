@@ -134,7 +134,8 @@ bool DkOverlayPass::record(DkCmdBuf cmd, int slot, const DkImage* dst, int w, in
         glyph_uploads_ += uploads_.size();
     }
     // The atlas copies (and whatever drew into `dst` before: the clear and the frame's blit) before the quads.
-    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | (first_ ? DkInvalidateFlags_Descriptors : 0u));
+    const std::uint32_t inval = DkInvalidateFlags_Image | (first_ ? static_cast<std::uint32_t>(DkInvalidateFlags_Descriptors) : 0u);
+    dkCmdBufBarrier(cmd, DkBarrier_Full, inval);
     first_ = false;
     if (verts_.empty()) return true;
 
