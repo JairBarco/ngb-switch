@@ -27,6 +27,7 @@ bool Session::begin(std::int64_t now_ms) {
     if (mode_ < 0) {
         std::string r;
         for (const auto& kv : state_.results) r += (r.empty() ? "" : ",") + kv.first + "=" + kv.second;
+        done_ = true;
         log("SELFTEST chain=done results=" + r);
         io_.write(dir_ + "/state.txt", state_.serialize());
         return false;
@@ -36,7 +37,8 @@ bool Session::begin(std::int64_t now_ms) {
     if (!m.backend.empty()) io_.set_env("NGB_GFX_BACKEND", m.backend);
     for (const auto& kv : m.env) io_.set_env(kv.first, kv.second);
     std::string route, err;
-    if (io_.read(dir_ + "/route.txt", &route) && !route_.parse(route, err)) log("SELFTEST mode=" + id_ + " route_error=\"" + err + "\"");
+    const bool have_route = io_.read(dir_ + "/route.txt", &route) || (!route_fallback_.empty() && io_.read(route_fallback_, &route));
+    if (have_route && !route_.parse(route, err)) log("SELFTEST mode=" + id_ + " route_error=\"" + err + "\"");
     start_ms_ = now_ms;
     watchdog_.flip(now_ms);   // the boot counts as progress until the first flip
     {   // Written before the mode runs: a crash or a hard hang leaves this result, and the next start goes on with the
