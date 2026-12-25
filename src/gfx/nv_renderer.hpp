@@ -95,6 +95,9 @@ struct NvTexStage {
     // The title's own max anisotropy for this stage (SET_TEXTURE_CONTROL0 bits 4-5, LOG_MAX_ANISO: 1, 2, 4 or 8). The
     // renderer filters at least this much (as the NV2A did) and at most the device limit; the preset may raise it.
     std::uint8_t max_aniso = 1;
+    // Shadow stages only, G5a (gfx/shadow_pcf_size.hpp, opt-in NGB_PGRAPH_SHADOW_PCF_MIN_PX): the draw is small or far on
+    // screen, so its shadow maps take one compare instead of the 2x2 PCF. Always false unless that switch is set.
+    bool pcf_small = false;
     NvWrap wrap_u = NvWrap::Wrap, wrap_v = NvWrap::Wrap;
     Vec4 border;
     // BumpEnv / BumpEnvLum (SET_TEXTURE_SET_BUMP_ENV_MAT/SCALE/OFFSET, SET_SHADER_OTHER_STAGE_INPUT): the offset is
