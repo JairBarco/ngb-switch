@@ -141,7 +141,11 @@ public:
     std::uint64_t ring_bytes() const override { return kDataBytes + kCmdBytes; }
     std::uint64_t target_bytes() const override { return target_bytes_; }
     const pgraph::GpuWorkCounters& work() const override { return work_; }
-    bool gpu_pass_profiling() const override { return false; }
+    // NGB_PGRAPH_GPU_PASSES=1 (read at open): per-pass GPU time from timestamp reports, the same segments and tables
+    // as on Vulkan (gpu_pass_prof.hpp). Timestamp unit [untested] on a console (dk_timestamp.hpp).
+    bool gpu_pass_profiling() const override { return pass_marks_ != 0; }
+    const pgraph::GpuPassStats& gpu_pass_stats() const { return pass_stats_; }
+    void reset_gpu_pass_stats() { pass_stats_ = pgraph::GpuPassStats(); }
     pgraph::GpuPassTable& gpu_pass_table() override { return pass_table_; }
     const std::string& gpu_timestamp_status() const override { return ts_status_; }
     // Zero-copy present (dk_present.hpp): copies the surface into one of PresentSlots::kSlots images and hands it out as
@@ -292,7 +296,21 @@ private:
     bool wait_ctx(int i);
     // Submits what is recorded and waits for every context: images and descriptors may be freed or rewritten after.
     bool wait_idle();
-    DkGpuAddr ts_addr(int ctx, int which) const;   // timestamp report 0 (start) / 1 (end) of a context
+    DkGpuAddr ts_addr(int ctx, std::uint32_t which) const;   // timestamp report 0 (start) / 1 (end) / 2.. (segments)
+    // Per-pass profiling: segment-start reports per context (pass_marks_, 0 = off), each context's open segments, the
+    // target of the open Pass segment (a new one starts when the target changes or other work came in between).
+    static constexpr std::uint32_t kPassMarks = 1022;
+    std::uint32_t pass_marks_ = 0;
+    std::vector<pgraph::GpuSegMeta> segs_[kMaxCtx];
+    const Img* seg_color_ = nullptr;
+    const Img* seg_z_ = nullptr;
+    pgraph::GpuPassStats pass_stats_;
+    void gpu_mark(pgraph::GpuSeg kind, const Img* im = nullptr, const Img* z = nullptr);
+    pgraph::GpuSegMeta* gpu_seg() { return pass_marks_ && !segs_[cur_].empty() ? &segs_[cur_].back() : nullptr; }
+    void upload_mark() {   // back-to-back uploads: one segment
+        if (pass_marks_ && (!gpu_seg() || gpu_seg()->kind != pgraph::GpuSeg::Upload)) gpu_mark(pgraph::GpuSeg::Upload);
+    }
+    void collect_passes(int ctx, const std::uint8_t* reports);
     std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
