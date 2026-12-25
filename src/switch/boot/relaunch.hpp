@@ -10,6 +10,8 @@
 #include <cstring>
 #include <string>
 
+#include "../../present/game_profile.hpp"
+
 namespace ngb::boot {
 
 constexpr int kMaxRelaunch = 3;
@@ -43,7 +45,7 @@ inline std::string next_load_argv(const std::string& nro_path, int count) {
 // show kSetupDoneMessage for kSetupDoneShowMs, then exit to the launcher. There is no in-process restart: the runtime
 // boots one guest per process (rt_boot.cpp).
 enum class RelaunchAction { None, Relaunch, ExitWithMessage };
-constexpr const char kSetupDoneMessage[] = "First-time setup finished: start Ninja Gaiden Black again";
+constexpr const char* kSetupDoneMessage = ngb::profile::kSetupDoneMessage;   // game_profile.hpp
 constexpr unsigned kSetupDoneShowMs = 6000;
 // rc10 (founder rc9 boot-ui.log: the installed title ended its first start on "The game could not start"): the setup-finished
 // exit is not a failure. The splash shows kSetupDoneMessage as its notice; no "could not start" heading and no BOOT_FAIL line.

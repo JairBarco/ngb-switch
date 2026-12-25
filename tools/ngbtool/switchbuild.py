@@ -75,7 +75,7 @@ SPV_SCRIPT = "gen-pgraph-spv.sh"
 # exactly as before.
 DKSH_DIR = "dksh"
 DKSH_SCRIPTS = ("gen-pgraph-dksh.sh", "glsl_vk_to_dk.py")
-DKSH_HEADERS = ("pgraph_frag_dksh.h", "pgraph_bump_frag_dksh.h", "pgraph_vert_dksh.h", "pgraph_ff_vert_dksh.h", "pgraph_vp_vert_dksh.h", "pgraph_spec_key.h")
+DKSH_HEADERS = ("dk_present_dksh.h", "pgraph_frag_dksh.h", "pgraph_fsr_dksh.h", "pgraph_bump_frag_dksh.h", "pgraph_vert_dksh.h", "pgraph_ff_vert_dksh.h", "pgraph_vp_vert_dksh.h", "pgraph_spec_key.h")
 RENDERER_MARKER = {"vulkan": b"NGB-RENDERER:vulkan", "cpu": b"NGB-RENDERER:cpu"}
 SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_vp_vert_spv.h", "pgraph_spec_frag_spv.h", "pgraph_bump_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h",
                "fsr_vert_spv.h", "fsr_easu_frag_spv.h", "fsr_rcas_frag_spv.h")
@@ -198,8 +198,51 @@ def stage_tree(repo_root: str, tree: str, icon: Optional[str] = None, splash: Op
     dst = os.path.join(tree, "src")
     shutil.rmtree(dst, ignore_errors=True)
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "__pycache__", splash_mod.INC_NAME))
+    stage_test_headers(repo_root, tree)
     # The optional boot splash background (generated into the staged copy only; none = the original art).
     return splash_mod.prepare(splash, tree) if splash else None
+
+
+SOURCE_EXT = (".c", ".cc", ".cpp", ".h", ".hpp", ".inc")
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"((?:\.\./)+[^"]+)"', re.M)
+STAGED_TOP = ("src", "tests")   # what the staged tree may reach with a relative include
+
+
+def stage_test_headers(repo_root: str, tree: str) -> List[str]:
+    """Stage the repo's tests/ files that staged sources reach with a relative include (#include "../../../tests/...",
+    e.g. the synthetic Kelvin scenes the in-game probe checks draw; RC13 #514), following their own relative includes.
+    BuildFailed when a staged source includes, by a relative path, a file that exists in the repo outside src/ and
+    tests/ (it would compile in a checkout and break in the staged tree). Returns the staged tests/ paths."""
+    root = os.path.realpath(repo_root)
+    staged: List[str] = []
+    todo = []
+    for d, _, files in os.walk(os.path.join(tree, "src")):
+        todo += [os.path.join(d, f) for f in files if f.endswith(SOURCE_EXT)]
+    seen = set()
+    while todo:
+        path = todo.pop()
+        rel_in_tree = os.path.relpath(path, tree)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:  # NOSONAR a file in the staged tree
+                text = fh.read()
+        except OSError:
+            continue
+        for inc in INCLUDE_RE.findall(text):
+            target = os.path.realpath(os.path.join(root, os.path.dirname(rel_in_tree), inc))
+            if not os.path.isfile(target):
+                continue   # resolved through -I at build time (generated headers): not a repo path
+            rel = os.path.relpath(target, root)
+            top = rel.split(os.sep, 1)[0]
+            if rel.startswith("..") or top not in STAGED_TOP:
+                raise BuildFailed("%s includes %s, which is outside the staged tree (%s)" % (rel_in_tree, inc, "/".join(STAGED_TOP)))
+            if top == "tests" and rel not in seen:
+                seen.add(rel)
+                out = os.path.join(tree, rel)
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                shutil.copy2(target, out)
+                staged.append(rel.replace(os.sep, "/"))
+                todo.append(out)
+    return sorted(staged)
 
 
 def makefile_wired(tree: str) -> bool:
