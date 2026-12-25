@@ -46,51 +46,112 @@ std::string rows_set(const std::string& list, const std::string& id, bool on) {
     return out;
 }
 
+// Per-field data as a table (audit R15): kind and range, label, help, cost chip. Fields not listed are Info rows with the title as
+// label, no help and no chip. tests/overlay/golden/fields.txt pins the resulting values. Rows with their own data (the Lab rows
+// from experiments(), the cheat rows, the Map rows' shared help) are special-cased in the accessors below.
+struct FieldRow {
+    Field f;
+    ItemKind kind;
+    int min, max, step;
+    Str label, help;
+    const char* chip;
+};
+const FieldRow kFieldRows[] = {
+    {Field::Language, ItemKind::Choice, 0, 0, 1, Str::Language, Str::HelpLanguage, "="},
+    {Field::GameLanguage, ItemKind::Choice, 0, 9, 1, Str::GameLanguage, Str::HelpGameLanguage, "="},
+    {Field::ProfileSelect, ItemKind::Choice, 0, 2, 1, Str::ProfileSelect, Str::HelpProfileSelect, "="},
+    {Field::PerfOverlay, ItemKind::Toggle, 0, 1, 1, Str::PerfOverlay, Str::HelpPerfOverlay, "="},
+    {Field::LargeText, ItemKind::Toggle, 0, 1, 1, Str::LargeText, Str::HelpLargeText, "="},
+    {Field::HighContrast, ItemKind::Toggle, 0, 1, 1, Str::HighContrast, Str::HelpHighContrast, "="},
+    {Field::Layout, ItemKind::Choice, 0, 3, 1, Str::Layout, Str::HelpLayout, "="},
+    {Field::DeadzoneLeft, ItemKind::Number, 0, 90, 5, Str::DeadzoneLeft, Str::HelpDeadzone, "="},
+    {Field::DeadzoneRight, ItemKind::Number, 0, 90, 5, Str::DeadzoneRight, Str::HelpDeadzone, "="},
+    {Field::Rumble, ItemKind::Number, 0, 100, 10, Str::Rumble, Str::HelpRumble, "="},
+    {Field::Hud, ItemKind::Toggle, 0, 1, 1, Str::Hud, Str::Count, ""},
+    {Field::MasterVolume, ItemKind::Number, 0, 100, 5, Str::MasterVolume, Str::HelpMasterVolume, "="},
+    {Field::RoomReverb, ItemKind::Toggle, 0, 1, 1, Str::RoomReverb, Str::HelpRoomReverb, "-CPU"},
+    {Field::CameraSens, ItemKind::Number, 25, 200, 5, Str::CameraSens, Str::HelpCameraSens, "="},
+    {Field::InvertY, ItemKind::Toggle, 0, 1, 1, Str::InvertY, Str::HelpInvertY, "="},
+    {Field::FrameHud, ItemKind::Toggle, 0, 1, 1, Str::FrameHud, Str::HelpFrameHud, "="},
+    {Field::Renderer, ItemKind::Choice, 0, 1, 1, Str::Renderer, Str::HelpRenderer, "EXP"},
+    {Field::CheatsMaster, ItemKind::Toggle, 0, 1, 1, Str::CheatsMaster, Str::HelpCheatsMaster, ""},
+    {Field::CheatsBlockSaves, ItemKind::Toggle, 0, 1, 1, Str::CheatsBlockSaves, Str::HelpCheatsBlockSaves, ""},
+    {Field::Profiler, ItemKind::Toggle, 0, 1, 1, Str::Profiler, Str::HelpProfiler, "-CPU"},
+    {Field::Overclock, ItemKind::Choice, 0, 3, 1, Str::Overclock, Str::HelpOverclock, "+FPS"},
+    {Field::OverclockRemember, ItemKind::Toggle, 0, 1, 1, Str::OcRemember, Str::HelpOcRemember, "="},
+    {Field::OverclockStored, ItemKind::Info, 0, 3, 1, Str::Title, Str::Count, ""},
+    {Field::MapA, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapB, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapX, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapY, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapBlack, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapWhite, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapStart, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapBack, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapLT, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapRT, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapLThumb, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapRThumb, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::ResPreset, ItemKind::Choice, 0, 4, 1, Str::ResPreset, Str::HelpResPreset, "-GPU"},
+    {Field::ResScale, ItemKind::Number, 50, 450, 25, Str::ResScale, Str::HelpResScale, "-GPU"},
+    {Field::Aniso, ItemKind::Choice, 0, 4, 1, Str::Aniso, Str::HelpAniso, "Q"},
+    {Field::Shadows, ItemKind::Toggle, 0, 1, 1, Str::Shadows, Str::HelpShadows, "-GPU"},
+    {Field::Bloom, ItemKind::Toggle, 0, 1, 1, Str::Bloom, Str::Count, ""},
+    {Field::PostProcessing, ItemKind::Toggle, 0, 1, 1, Str::PostProcessing, Str::Count, ""},
+    {Field::Widescreen, ItemKind::Toggle, 0, 1, 1, Str::Widescreen, Str::HelpWidescreen, "="},
+    {Field::FpsMode, ItemKind::Choice, 0, 2, 1, Str::FpsMode, Str::HelpFpsMode, "+FPS"},
+    {Field::VSync, ItemKind::Toggle, 0, 1, 1, Str::VSync, Str::Count, ""},
+    {Field::Msaa, ItemKind::Choice, 0, 2, 1, Str::Msaa, Str::HelpMsaa, "-GPU"},
+    {Field::Upscaling, ItemKind::Toggle, 0, 1, 1, Str::Upscaling, Str::HelpUpscaling, "+FPS"},
+    {Field::MovieUpscaling, ItemKind::Toggle, 0, 1, 1, Str::MovieUpscaling, Str::HelpMovieUpscaling, "Q"},
+    {Field::Stable30, ItemKind::Toggle, 0, 1, 1, Str::Stable30, Str::HelpStable30, "EXP"},
+    {Field::Even30, ItemKind::Toggle, 0, 1, 1, Str::Even30, Str::HelpEven30, "EXP"},
+    {Field::LowerDetail, ItemKind::Toggle, 0, 1, 1, Str::LowerDetail, Str::Count, ""},
+    {Field::Exp0, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp1, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp2, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp3, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp4, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp5, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp6, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp7, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp8, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp9, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp10, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp11, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::ActCaptureFrame, ItemKind::Action, 0, 0, 1, Str::ActCaptureFrame, Str::HelpActCapture, ""},
+    {Field::ActExportLogs, ItemKind::Action, 0, 0, 1, Str::ActExportLogs, Str::HelpActExport, ""},
+    {Field::EditProfile, ItemKind::Choice, 0, 1, 1, Str::EditingProfile, Str::HelpEditProfile, ""},
+    {Field::Quality, ItemKind::Choice, 0, 4, 1, Str::Quality, Str::HelpQuality, ""},
+    {Field::ActResetCustom, ItemKind::Action, 0, 0, 1, Str::ActResetCustom, Str::HelpResetCustom, ""},
+    {Field::ActSave, ItemKind::Action, 0, 0, 1, Str::SaveFile, Str::HelpSave, ""},
+    {Field::ActApply, ItemKind::Action, 0, 0, 1, Str::ApplyPending, Str::HelpApply, ""},
+    {Field::ActDiscard, ItemKind::Action, 0, 0, 1, Str::DiscardChanges, Str::HelpDiscard, ""},
+    {Field::ActResetPage, ItemKind::Action, 0, 0, 1, Str::ResetPage, Str::HelpResetPage, ""},
+    {Field::ActResetAll, ItemKind::Action, 0, 0, 1, Str::ResetAll, Str::HelpResetAll, ""},
+    {Field::ActOverwrite, ItemKind::Action, 0, 0, 1, Str::OverwriteNewer, Str::HelpOverwrite, ""},
+    {Field::ActExit, ItemKind::Action, 0, 0, 1, Str::ExitHomebrew, Str::HelpExit, ""},
+    {Field::ActRestart, ItemKind::Action, 0, 0, 1, Str::RestartNow, Str::HelpRestart, ""},
+    {Field::CheatsNote1, ItemKind::Info, 0, 0, 1, Str::CheatsNote1, Str::Count, ""},
+    {Field::CheatsNote2, ItemKind::Info, 0, 0, 1, Str::CheatsNote2, Str::Count, ""},
+    {Field::CheatsNote3, ItemKind::Info, 0, 0, 1, Str::CheatsNote3, Str::Count, ""},
+    {Field::CheatsAck, ItemKind::Action, 0, 0, 1, Str::CheatsContinue, Str::HelpCheatsContinue, ""},
+    {Field::CheatsNone, ItemKind::Info, 0, 0, 1, Str::CheatsNone, Str::Count, ""},
+};
+const FieldRow& field_row(Field f) {
+    static const std::vector<FieldRow> by_field = [] {
+        std::vector<FieldRow> v(static_cast<std::size_t>(Field::Count));
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] = FieldRow{static_cast<Field>(i), ItemKind::Info, 0, 0, 1, Str::Title, Str::Count, ""};
+        for (const FieldRow& r : kFieldRows) v[static_cast<std::size_t>(r.f)] = r;
+        return v;
+    }();
+    return by_field[static_cast<std::size_t>(f)];
+}
+
 Meta meta_of(Field f) {
     if (cheat_index(f) >= 0) return {ItemKind::Toggle, 0, 1, 1};
-    switch (f) {
-        case Field::Language: return {ItemKind::Choice, 0, 0, 1};
-        case Field::GameLanguage: return {ItemKind::Choice, 0, 9, 1};
-        case Field::Renderer: return {ItemKind::Choice, 0, 1, 1};
-        case Field::CheatsMaster: case Field::CheatsBlockSaves: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::CheatsAck: return {ItemKind::Action, 0, 0, 1};
-        case Field::CheatsNote1: case Field::CheatsNote2: case Field::CheatsNote3: case Field::CheatsNone: return {ItemKind::Info, 0, 0, 1};
-        case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
-        case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
-        case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
-        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows: case Field::Upscaling:
-        case Field::MovieUpscaling: case Field::Stable30: case Field::Even30:
-            return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
-        case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Profiler: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Overclock: return {ItemKind::Choice, 0, 3, 1};
-        case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::OverclockStored: return {ItemKind::Info, 0, 3, 1};   // hidden: carries the remembered profile for change tracking
-        case Field::Quality: return {ItemKind::Choice, 0, 4, 1};
-        case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
-        case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
-            return {ItemKind::Choice, 0, 11, 1};
-        case Field::ActResetCustom: return {ItemKind::Action, 0, 0, 1};
-        case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
-        case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11:
-            return {ItemKind::Choice, 0, 0, 1};   // the choices come from experiments()
-        case Field::ActExportLogs: return {ItemKind::Action, 0, 0, 1};
-        case Field::ActCaptureFrame: return {ItemKind::Action, 0, 0, 1};
-        case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
-        case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
-        case Field::MasterVolume: return {ItemKind::Number, 0, 100, 5};                               // schema 0-100
-        case Field::CameraSens: return {ItemKind::Number, 25, 200, 5};                                // schema 25-200
-        case Field::Msaa: return {ItemKind::Choice, 0, 2, 1};
-        case Field::ResPreset: return {ItemKind::Choice, 0, 4, 1};
-        case Field::ResScale: return {ItemKind::Number, 50, 450, 25};                                 // schema 0.5-4.5
-        case Field::Aniso: return {ItemKind::Choice, 0, 4, 1};
-        case Field::FpsMode: return {ItemKind::Choice, 0, 2, 1};
-        case Field::EditProfile: return {ItemKind::Choice, 0, 1, 1};
-        case Field::ActSave: case Field::ActApply: case Field::ActDiscard: case Field::ActResetPage:
-        case Field::ActResetAll: case Field::ActOverwrite: case Field::ActExit: case Field::ActRestart: return {ItemKind::Action, 0, 0, 1};
-        default: return {ItemKind::Info, 0, 0, 1};
-    }
+    const FieldRow& r = field_row(f);
+    return {r.kind, r.min, r.max, r.step};
 }
 
 XboxInput map_input(Field f) { return static_cast<XboxInput>(static_cast<int>(f) - static_cast<int>(Field::MapA)); }
@@ -106,136 +167,21 @@ int choice_index(const Experiment& e, const std::string& v) {
 }
 
 Str label_of(Field f) {
-    switch (f) {
-        case Field::Language: return Str::Language;
-        case Field::GameLanguage: return Str::GameLanguage;
-        case Field::Renderer: return Str::Renderer;
-        case Field::CheatsMaster: return Str::CheatsMaster;
-        case Field::CheatsBlockSaves: return Str::CheatsBlockSaves;
-        case Field::CheatsAck: return Str::CheatsContinue;
-        case Field::CheatsNote1: return Str::CheatsNote1;
-        case Field::CheatsNote2: return Str::CheatsNote2;
-        case Field::CheatsNote3: return Str::CheatsNote3;
-        case Field::CheatsNone: return Str::CheatsNone;
-        case Field::ProfileSelect: return Str::ProfileSelect;
-        case Field::PerfOverlay: return Str::PerfOverlay;
-        case Field::LargeText: return Str::LargeText;
-        case Field::HighContrast: return Str::HighContrast;
-        case Field::Layout: return Str::Layout;
-        case Field::FrameHud: return Str::FrameHud;
-        case Field::Profiler: return Str::Profiler;
-        case Field::Overclock: return Str::Overclock;
-        case Field::OverclockRemember: return Str::OcRemember;
-        case Field::Quality: return Str::Quality;
-        case Field::ActResetCustom: return Str::ActResetCustom;
-        case Field::DeadzoneLeft: return Str::DeadzoneLeft;
-        case Field::DeadzoneRight: return Str::DeadzoneRight;
-        case Field::Rumble: return Str::Rumble;
-        case Field::ResPreset: return Str::ResPreset;
-        case Field::ResScale: return Str::ResScale;
-        case Field::Aniso: return Str::Aniso;
-        case Field::Shadows: return Str::Shadows;
-        case Field::Bloom: return Str::Bloom;
-        case Field::PostProcessing: return Str::PostProcessing;
-        case Field::Widescreen: return Str::Widescreen;
-        case Field::FpsMode: return Str::FpsMode;
-        case Field::VSync: return Str::VSync;
-        case Field::Msaa: return Str::Msaa;
-        case Field::Upscaling: return Str::Upscaling;
-        case Field::MovieUpscaling: return Str::MovieUpscaling;
-        case Field::Stable30: return Str::Stable30;
-        case Field::Even30: return Str::Even30;
-        case Field::LowerDetail: return Str::LowerDetail;
-        case Field::Hud: return Str::Hud;
-        case Field::MasterVolume: return Str::MasterVolume;
-        case Field::RoomReverb: return Str::RoomReverb;
-        case Field::CameraSens: return Str::CameraSens;
-        case Field::InvertY: return Str::InvertY;
-        case Field::EditProfile: return Str::EditingProfile;
-        case Field::ActSave: return Str::SaveFile;
-        case Field::ActApply: return Str::ApplyPending;
-        case Field::ActDiscard: return Str::DiscardChanges;
-        case Field::ActResetPage: return Str::ResetPage;
-        case Field::ActResetAll: return Str::ResetAll;
-        case Field::ActOverwrite: return Str::OverwriteNewer;
-        case Field::ActExit: return Str::ExitHomebrew;
-        case Field::ActRestart: return Str::RestartNow;
-        case Field::ActExportLogs: return Str::ActExportLogs;
-        case Field::ActCaptureFrame: return Str::ActCaptureFrame;
-        default: return Str::Title;
-    }
+    return field_row(f).label;
 }
 
 // The help line of a focused row (loc.hpp Help*). Str::Count: the row has none (info rows, notes, unwired options).
 Str help_of(Field f) {
     if (f >= Field::MapA && f <= Field::MapRThumb) return Str::HelpMap;
     if (exp_index(f) >= 0) return experiments()[static_cast<std::size_t>(exp_index(f))].help;
-    switch (f) {
-        case Field::EditProfile: return Str::HelpEditProfile;
-        case Field::Language: return Str::HelpLanguage;
-        case Field::GameLanguage: return Str::HelpGameLanguage;
-        case Field::Renderer: return Str::HelpRenderer;
-        case Field::CheatsMaster: return Str::HelpCheatsMaster;
-        case Field::CheatsBlockSaves: return Str::HelpCheatsBlockSaves;
-        case Field::CheatsAck: return Str::HelpCheatsContinue;
-        case Field::ProfileSelect: return Str::HelpProfileSelect;
-        case Field::PerfOverlay: return Str::HelpPerfOverlay;
-        case Field::LargeText: return Str::HelpLargeText;
-        case Field::HighContrast: return Str::HelpHighContrast;
-        case Field::Layout: return Str::HelpLayout;
-        case Field::ActResetCustom: return Str::HelpResetCustom;
-        case Field::DeadzoneLeft: case Field::DeadzoneRight: return Str::HelpDeadzone;
-        case Field::Rumble: return Str::HelpRumble;
-        case Field::CameraSens: return Str::HelpCameraSens;
-        case Field::InvertY: return Str::HelpInvertY;
-        case Field::MasterVolume: return Str::HelpMasterVolume;
-        case Field::RoomReverb: return Str::HelpRoomReverb;
-        case Field::Profiler: return Str::HelpProfiler;
-        case Field::FrameHud: return Str::HelpFrameHud;
-        case Field::Overclock: return Str::HelpOverclock;
-        case Field::OverclockRemember: return Str::HelpOcRemember;
-        case Field::Quality: return Str::HelpQuality;
-        case Field::ResPreset: return Str::HelpResPreset;
-        case Field::ResScale: return Str::HelpResScale;
-        case Field::Aniso: return Str::HelpAniso;
-        case Field::Shadows: return Str::HelpShadows;
-        case Field::Widescreen: return Str::HelpWidescreen;
-        case Field::FpsMode: return Str::HelpFpsMode;
-        case Field::Msaa: return Str::HelpMsaa;
-        case Field::Upscaling: return Str::HelpUpscaling;
-        case Field::MovieUpscaling: return Str::HelpMovieUpscaling;
-        case Field::Stable30: return Str::HelpStable30;
-        case Field::Even30: return Str::HelpEven30;
-        case Field::ActCaptureFrame: return Str::HelpActCapture;
-        case Field::ActExportLogs: return Str::HelpActExport;
-        case Field::ActSave: return Str::HelpSave;
-        case Field::ActApply: return Str::HelpApply;
-        case Field::ActDiscard: return Str::HelpDiscard;
-        case Field::ActResetPage: return Str::HelpResetPage;
-        case Field::ActResetAll: return Str::HelpResetAll;
-        case Field::ActOverwrite: return Str::HelpOverwrite;
-        case Field::ActExit: return Str::HelpExit;
-        case Field::ActRestart: return Str::HelpRestart;
-        default: return Str::Count;
-    }
+    return field_row(f).help;
 }
 
 // Cost chip, plain ASCII so it reads in high contrast without colour: +FPS faster, -GPU / -CPU costs that, Q quality only,
 // = neutral, EXP experimental. Costs are estimates (SETTINGS_GFX_MATRIX.md), nothing is console-measured.
 const char* chip_of(Field f) {
     if (exp_index(f) >= 0) return "EXP";
-    switch (f) {
-        case Field::ResPreset: case Field::ResScale: case Field::Shadows: case Field::Msaa: return "-GPU";
-        case Field::Aniso: case Field::MovieUpscaling: return "Q";
-        case Field::FpsMode: case Field::Overclock: case Field::Upscaling: return "+FPS";
-        case Field::Stable30: case Field::Even30: case Field::Renderer: return "EXP";
-        case Field::Profiler: case Field::RoomReverb: return "-CPU";
-        case Field::Language: case Field::GameLanguage: case Field::ProfileSelect: case Field::PerfOverlay: case Field::LargeText:
-        case Field::HighContrast: case Field::Layout: case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble:
-        case Field::CameraSens: case Field::InvertY: case Field::MasterVolume: case Field::FrameHud: case Field::OverclockRemember:
-        case Field::Widescreen: return "=";
-        default: return "";
-    }
+    return field_row(f).chip;
 }
 
 int round100(double x) { return static_cast<int>(std::lround(x * 100.0)); }
