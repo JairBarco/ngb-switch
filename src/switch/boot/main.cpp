@@ -2588,7 +2588,8 @@ int main(int argc, char** argv) {
         if (!cheat_engine) {   // RC13: once the image hash is known (the boot loads it early), the table's rows for it
             char h[48];
             if (ngb_boot_game_image_hash(h, sizeof h) > 0) {
-                const std::vector<cheats::Row>& rows = cheats::rows_for(cheat_table, h);
+                const std::string disc_hash = h;
+                const std::vector<cheats::Row>& rows = cheats::rows_for(cheat_table, disc_hash);
                 cheat_engine.reset(new cheats::Engine(cheat_patcher, rows));
                 std::vector<overlay::CheatText> texts;
                 const std::string wanted = "," + session.applied().cheats.rows + ",";
