@@ -98,7 +98,7 @@ def tree_sha256(root: str) -> str:
     return h.hexdigest()
 
 
-_KV = re.compile(r"(\w+)=(-?\d+)")
+_KV = re.compile(r"(?<!\w)(\w+)=(-?\d+)")
 
 
 def _kv(line: str) -> Dict[str, int]:

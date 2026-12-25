@@ -183,6 +183,20 @@ void PgraphTap::method(const dev::Nv2aMethod& m) {
     }
 }
 
+void PgraphTap::methods(const dev::Nv2aMethod* m, std::size_t n) {
+    if (!running_.load(std::memory_order_acquire)) return;
+    const std::uint64_t h = head_.load(std::memory_order_relaxed);
+    bool fits = h - tail_.load(std::memory_order_acquire) + n <= mask_ + 1;
+    for (std::size_t i = 0; fits && i < n; ++i) fits = !(m[i].grclass == 0x97 && m[i].method == kFlipIncrementWrite);
+    if (!fits) {   // a wait, a drop or a flip may happen part way: exactly the per-method path
+        for (std::size_t i = 0; i < n; ++i) method(m[i]);
+        return;
+    }
+    overflowing_ = false;
+    for (std::size_t i = 0; i < n; ++i) ring_[(h + i) & mask_] = Rec{m[i].method, m[i].param, m[i].grclass};
+    head_.store(h + n, std::memory_order_release);
+}
+
 void PgraphTap::start(Consumer* c) {
     stop();
     consumer_ = c;

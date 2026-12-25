@@ -34,6 +34,8 @@ namespace ngb::boot {
 // A flipped frame kept on the GPU (zero-copy present, ADR 0025 amendment 6): pgraph::GpuFrame with its Vulkan handles
 // as integers, so this header stays free of Vulkan. The presenter blits it into the swapchain on the same queue.
 struct GpuFrameRef {
+    std::uint32_t kind = 0;                // pgraph::GpuFrameHandle::kind (GpuBackendKind; 0 = Vulkan)
+    std::uint64_t aux[2] = {0, 0};         // GpuFrameHandle::aux (a second backend's extra handles)
     std::uint64_t image = 0, view = 0;
     std::uint32_t format = 0, layout = 0;
     int w = 0, h = 0;
@@ -48,6 +50,11 @@ public:
     struct Options {
         unsigned ring_log2 = 20;   // PgraphTap ring: 1 Mi method records
         int flip_wait_ms = 50;     // a flip waits this long at most for the render thread
+        // Self-test chain (src/platform/selftest_session.hpp, off unless NGB_SELFTEST=1): called on the thread that owns the
+        // renderer after each presented flip with the flip's number (from 1) and a reader of that frame as RGBA8 (the renderer's
+        // read(): the caller only reads on checkpoint flips, it costs a GPU sync). Empty: nothing is called, nothing changes.
+        using FrameReader = std::function<bool(std::vector<std::uint8_t>* rgba, int* w, int* h)>;
+        std::function<void(std::uint64_t flip, const FrameReader&)> on_flip;
         std::function<void()> on_render_thread;  // runs once on the render thread before its first method (core pinning)
         std::function<void(const std::string&)> log;  // Kelvin's log (unimplemented methods); local only
         // Render-target budget for the Vulkan renderer (VkNvRenderer::set_target_budget), from the memory budget plan
@@ -116,6 +123,9 @@ public:
     // Renderer quality from the settings (F2): applied by the render thread at the next flip, so a frame is never
     // drawn half at one scale (ADR 0002 apply class LIVE, "next frame"). Any thread.
     void set_quality(const gfx::NvQuality& q);
+    // The scale and MSAA count of the last set_quality (side-effect free; GPU_SPIKES attribution).
+    struct QualityNow { double scale = 0; int msaa = 1; };
+    QualityNow quality_requested() const;
     // rc10.1: what the shipped pipeline-cache seed did at start (VkNvRenderer::pipeline_seed_status; "none" without Vulkan).
     const char* pipeline_seed_status() const;
     std::uint64_t pipeline_cache_bytes() const;
@@ -174,9 +184,15 @@ public:
     // flip goes to `path` (.ngbcap, or .ngbcap.zst). false: not started or a capture is pending. The file holds game
     // data and stays on the SD card. capture_result(): the last finished capture's line ("path=... bytes=..." or
     // "fail=..."), with captures_finished() counting them.
+    // Ground truth for the replay (RC13 plan-gfx s7 R5): at the captured frame's flip the surface as this renderer drew
+    // it goes to <path>.ref.png and a settings/clock record to <path>.settings.txt (renderer, quality, counters, wall and
+    // steady clocks, the capture meta, and the owner's capture_context() text: clock rates, preset, dock state). Only for
+    // an armed capture (Lab "Capture next frame"): nothing else changes. The files hold game data like the capture.
     bool arm_capture(const std::string& path, const std::string& meta);
     std::string capture_result() const;
     std::uint64_t captures_finished() const;
+    // Extra lines for <capture>.settings.txt, asked once per capture on the render thread (keep it cheap, read-only).
+    void set_capture_context(std::function<std::string()> f);
     // ADR 0041: cumulative render-thread phase times and counts (Vulkan renderer; valid false otherwise). The diag log
     // prints per-flip deltas per block (platform::format_render_phases).
     struct RenderPhases {
@@ -188,6 +204,7 @@ public:
         // GFX-12 (ADR 0028 amendment 4): transform-program draws on the GPU, vertices the CPU interpreter ran, and the
         // renderer's GPU time (timestamp queries; 0 when the device has none).
         std::uint64_t vp_gpu_draws = 0, vp_cpu_vertices = 0, gpu_us = 0;
+        std::uint64_t shadow_stages = 0, blended_draws = 0;   // cumulative: shadow-map texture stages (Kelvin), blended draws (GPU_SPIKES)
         std::uint64_t movie_frames = 0;   // rc12: movie frames decoded so far (gfx::KelvinStats::movie_frames), for gfx::MovieCap
         // rc11 stall attribution: full GPU drains (count, ns), render targets created, and the guest's waits on a full
         // or two-flips-ahead render split queue (us).
@@ -203,6 +220,8 @@ public:
     // class, cumulative since boot, refreshed every NGB_PGRAPH_GPU_PASSES_SECS, default 60), '\n' separated, for
     // "GPU_PASSES ..." diag lines; empty when it is off or no refresh happened yet.
     std::string gpu_passes_report() const;
+    // GPU_SPIKES lines (src/gfx/gpu_spikes.hpp), one per scene class with frames, '\n' terminated; blk_* count since the last call.
+    std::string gpu_spikes_lines(const char* prefix);
     std::string texture_bc_status() const;   // Vulkan renderer: "bc=1" or "bc=0 reason=..." (MEM-7)
     // rc10 first-launch prewarm phase (VkNvRenderer::begin_prewarm_phase): main thread, after start_vulkan and before
     // install(). begin returns the recipes in the phase (0: no screen; also on the CPU renderer).

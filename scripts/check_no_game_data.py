@@ -75,10 +75,10 @@ SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
 MARK_LABEL = re.compile(rb"^[ \t]*loc_[0-9A-Fa-f]{8}:", re.M)
 MARK_SUB = re.compile(rb"\bsub_[0-9A-Fa-f]{8}\b")
-MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\r?\n?[ \t]*\{", re.M)
+MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*(?:\r?\n[ \t]*)?\{", re.M)
 # apply-annotations outputs (tools/ngbtool/hooksplit.py) under any file name: renamed lifted bodies, the toolkit's
 # per-function header comment, and the banner hooksplit writes into hooks_orig.c and hooks_table.c.
-MARK_ORIG = re.compile(rb"^[ \t]*void[ \t]+ngb_orig_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\r?\n?[ \t]*\{", re.M)
+MARK_ORIG = re.compile(rb"^[ \t]*void[ \t]+ngb_orig_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*(?:\r?\n[ \t]*)?\{", re.M)
 MARK_HEADER = re.compile(rb"^ \* Original: 0x[0-9A-Fa-f]{8} - 0x[0-9A-Fa-f]{8}", re.M)
 MARK_BANNER = re.compile(rb"stage apply-annotations from the player" + rb"'s own lift")
 HEX_BYTE = re.compile(rb"0x[0-9A-Fa-f]{2}\b")
@@ -236,7 +236,7 @@ def scan_archive(rel, path, cfg):
                     if not i.is_dir():
                         bad += [("%s!%s" % (rel, i.filename), w) for w in scan(i.filename, i.file_size, _seekable(zf, i), cfg)]
         else:
-            with tarfile.open(path, "r:*") as tf:
+            with tarfile.open(path, "r:*") as tf:  # NOSONAR path comes from the walk of the checked tree
                 for m in tf:
                     if m.isfile():
                         bad += [("%s!%s" % (rel, m.name), w) for w in scan(m.name, m.size, _seekable_tar(path, m.name), cfg)]

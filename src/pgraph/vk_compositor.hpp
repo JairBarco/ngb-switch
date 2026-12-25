@@ -20,56 +20,55 @@
 #include <vector>
 
 #include "../overlay/drawlist.hpp"
+#include "../present/overlay_draw.hpp"
 #include "../present/presenter.hpp"
+#include "compositor.hpp"
 #include "vk_renderer.hpp"
 
 namespace ngb::pgraph {
 
-class VkCompositor {
+class VkCompositor final : public Compositor {
 public:
-    // Fsr: FSR1 EASU + RCAS when the frame is an upscale (no axis larger than the picture, one smaller), else the Linear blit. Linear and
-    // Nearest never touch an FSR object (frames bit-identical to a build without FSR).
-    enum class Filter : std::uint8_t { Nearest, Linear, Fsr };
+    using Compositor::record;
+    using Compositor::Filter;
+    using Compositor::Picture;
     static constexpr float kFsrSharpnessDefault = 0.25f;   // RCAS stops (AMD FSR1 sample default; 0 = strongest)
     static constexpr std::uint32_t kSlots = 4;   // >= every backend's frames in flight
 
     VkCompositor() = default;
-    ~VkCompositor() { close(); }
+    ~VkCompositor() override { close(); }
     VkCompositor(const VkCompositor&) = delete;
     VkCompositor& operator=(const VkCompositor&) = delete;
 
     bool open(const VkShared& dev);
-    void close();
-    bool is_open() const { return dev_ != VK_NULL_HANDLE; }
+    void close() override;
+    bool is_open() const override { return dev_ != VK_NULL_HANDLE; }
 
-    // Where the game picture lands on the target (half-open pixel rectangle). Null = the whole target. A smaller rectangle
-    // is a 4:3 pillarbox for a game booted without widescreen; the rest of the target is cleared first.
-    struct Picture { int x0, y0, x1, y1; };
 
     // Records the frame into t (image in TRANSFER_DST_OPTIMAL on entry). `src` may be null (then `clear` fills the
     // target). `dl` may be empty (then no render pass is recorded). *out says the layout the target is left in.
     bool record(const present::GpuTarget& t, const GpuFrame* src, const overlay::DrawList& dl, overlay::Color clear,
                 Filter filter, present::GpuTargetState* out, const Picture* picture = nullptr);
+    // The seam's form: the kept frame as integer handles (GpuFrameHandle carries a VkImage, VkImageView, VkFormat, VkImageLayout).
+    bool record(const present::GpuTarget& t, const GpuFrameHandle* src, const overlay::DrawList& dl, overlay::Color clear,
+                Filter filter, present::GpuTargetState* out, const Picture* picture) override;
 
-    const std::string& error() const { return err_; }
+    const std::string& error() const override { return err_; }
     std::uint64_t glyph_uploads() const { return glyph_uploads_; }
     std::uint64_t quads() const { return quads_; }
     // FSR1 (Filter::Fsr): RCAS sharpness in stops (clamped to 0..2), frames upscaled with it so far, and why it is off
     // for good when its objects could not be created (then Filter::Fsr records the Linear blit).
-    void set_fsr_sharpness(float stops) { fsr_sharp_ = stops < 0.0f ? 0.0f : stops > 2.0f ? 2.0f : stops; }
-    float fsr_sharpness() const { return fsr_sharp_; }
-    std::uint64_t fsr_frames() const { return fsr_frames_; }
-    const std::string& fsr_error() const { return fsr_err_; }
+    void set_fsr_sharpness(float stops) override { fsr_sharp_ = stops < 0.0f ? 0.0f : stops > 2.0f ? 2.0f : stops; }
+    float fsr_sharpness() const override { return fsr_sharp_; }
+    std::uint64_t fsr_frames() const override { return fsr_frames_; }
+    const std::string& fsr_error() const override { return fsr_err_; }
     // Stable 30: create the FSR objects (shader modules, both pipelines, the intermediate image) on the next recorded
     // frame even while the filter is Linear, so a later switch to Filter::Fsr compiles nothing during play.
-    void set_fsr_prewarm(bool on) { fsr_prewarm_ = on; }
-    bool fsr_ready() const { return easu_pipe_ != VK_NULL_HANDLE && rcas_pipe_ != VK_NULL_HANDLE; }
+    void set_fsr_prewarm(bool on) override { fsr_prewarm_ = on; }
+    bool fsr_ready() const override { return easu_pipe_ != VK_NULL_HANDLE && rcas_pipe_ != VK_NULL_HANDLE; }
 
 private:
-    struct Vtx {
-        float x, y, u, v;
-        std::uint32_t rgba;
-    };
+    using Vtx = present::OverlayVertex;   // the same layout the pipeline's vertex input describes
     struct Buf {
         VkBuffer buf = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -87,7 +86,6 @@ private:
     bool make_pipeline(VkFormat fmt);
     void drop_targets();
     Target* target_for(const present::GpuTarget& t);
-    int glyph_slot(std::uint32_t cp, std::vector<std::uint32_t>* uploads);
     std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want) const;
     bool fsr_open();
     void fsr_close();
@@ -96,7 +94,6 @@ private:
     bool fsr_mid(int w, int h);
     bool fsr_prepare(const present::GpuTarget& t, int w, int h);
     void fsr_record(VkCommandBuffer cmd, const present::GpuTarget& t, const GpuFrame& src, int px0, int py0, int px1, int py1);
-    void build(const overlay::DrawList& dl, std::vector<Vtx>* v, std::vector<std::uint32_t>* uploads);
 
 #define NGB_CO_INSTANCE_FNS(X) X(GetPhysicalDeviceMemoryProperties) X(GetDeviceProcAddr)
 #define NGB_CO_DEVICE_FNS(X)                                                                                           \
@@ -126,8 +123,7 @@ private:
     VkDeviceMemory atlas_mem_ = VK_NULL_HANDLE;
     VkImageView atlas_view_ = VK_NULL_HANDLE;
     VkImageLayout atlas_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
-    std::unordered_map<std::uint32_t, int> glyphs_;   // code point -> cell (cell 0 = solid)
-    int next_cell_ = 1;
+    present::OverlayBatch batch_;   // which cell holds which glyph, and the quads (src/present/overlay_draw.hpp)
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;

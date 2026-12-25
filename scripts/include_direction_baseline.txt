@@ -1,0 +1,18 @@
+# Existing wrong-direction includes (ADR 0048). Only ever shrinks; regenerate with --write-baseline.
+src/pgraph/compositor.hpp -> src/overlay/drawlist.hpp
+src/pgraph/compositor.hpp -> src/present/presenter.hpp
+src/pgraph/host_frames.cpp -> src/overlay/png.hpp
+src/pgraph/host_frames.cpp -> src/overlay/session.hpp
+src/pgraph/host_frames.hpp -> src/present/presenter.hpp
+src/pgraph/vk_compositor.cpp -> src/overlay/font.hpp
+src/pgraph/vk_compositor.hpp -> vulkan/vulkan.h
+src/pgraph/vk_compositor.hpp -> src/overlay/drawlist.hpp
+src/pgraph/vk_compositor.hpp -> src/present/presenter.hpp
+src/pgraph/vk_loader.hpp -> vulkan/vulkan.h
+src/pgraph/vk_offscreen.hpp -> vulkan/vulkan.h
+src/pgraph/vk_offscreen.hpp -> src/present/presenter.hpp
+src/pgraph/vk_renderer.hpp -> vulkan/vulkan.h
+src/platform/diag_log.hpp -> src/platform/audio_pacer.hpp
+src/platform/input_pump.hpp -> src/platform/xbox_pad_bridge.hpp
+src/recomp_rt/rt_boot.hpp -> src/recomp_rt/game_speed.hpp
+src/sched/fiber.cpp -> switch.h

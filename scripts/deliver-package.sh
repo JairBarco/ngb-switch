@@ -29,7 +29,7 @@ dry=0
 deep=1
 min_free_gb=15
 args=()
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry=1 ;;
     --skip-deep) deep=0 ;;
@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-if [ "${#args[@]}" -ne 3 ]; then
+if [[ "${#args[@]}" -ne 3 ]]; then
   echo "usage: deliver-package.sh [--dry-run] [--skip-deep] [--min-free-gb N] <package-dir> <iso-folder> <version>" >&2
   exit 2
 fi
@@ -57,22 +57,22 @@ say() { echo "deliver-package: $*"; }
 case "$version" in
   ''|*[!0-9A-Za-z._-]*|.*) die "version '$version' must use only letters, digits, . _ - (and not start with a dot)" ;;
 esac
-[ -d "$pkg_in" ] || die "package dir '$pkg_in' is not a directory"
-[ -d "$iso_in" ] || die "iso folder '$iso_in' is not a directory"
+[[ -d "$pkg_in" ]] || die "package dir '$pkg_in' is not a directory"
+[[ -d "$iso_in" ]] || die "iso folder '$iso_in' is not a directory"
 pkg=$(cd "$pkg_in" && pwd -P)
 iso=$(cd "$iso_in" && pwd -P)
-[ "$pkg" != "$iso" ] || die "package dir and iso folder are the same folder"
+[[ "$pkg" != "$iso" ]] || die "package dir and iso folder are the same folder"
 case "$pkg/" in "$iso"/*) die "package dir is inside the iso folder" ;; esac
 case "$iso/" in "$pkg"/*) die "iso folder is inside the package dir" ;; esac
-[ -x "$ngb" ] || [ -f "$ngb" ] || die "ngb tool not found at $ngb"
+[[ -x "$ngb" ]] || [[ -f "$ngb" ]] || die "ngb tool not found at $ngb"
 for t in zip unzip python3; do command -v "$t" >/dev/null 2>&1 || die "$t is required"; done
 if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
 else sha() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
 
 for n in switch-sd INSTALL.txt TEST-CHECKLIST.txt MANIFEST.json; do
-  [ -e "$pkg/$n" ] || die "package dir has no $n"
+  [[ -e "$pkg/$n" ]] || die "package dir has no $n"
 done
-[ ! -L "$pkg/switch-sd" ] && [ -d "$pkg/switch-sd/switch" ] || die "package dir has no real switch-sd/switch folder"
+[[ ! -L "$pkg/switch-sd" ]] && [[ -d "$pkg/switch-sd/switch" ]] || die "package dir has no real switch-sd/switch folder"
 
 # Free space in GiB (whole, rounded down) of the volume holding $1.
 free_gb() { df -Pk "$1" | awk 'NR==2 { printf "%d\n", $4 / 1048576 }'; }
@@ -82,7 +82,7 @@ space_ok() { # label, then the folders to check
   shift
   for d in "$@"; do
     f=$(free_gb "$d")
-    [ "$f" -gt "$min_free_gb" ] || die "free space on $(volume_of "$d") is ${f} GB (needs more than $min_free_gb GB) before: $label"
+    [[ "$f" -gt "$min_free_gb" ]] || die "free space on $(volume_of "$d") is ${f} GB (needs more than $min_free_gb GB) before: $label"
   done
   say "free space ok before: $label ($min_free_gb GB floor)"
 }
@@ -91,7 +91,7 @@ space_ok() { # label, then the folders to check
 space_ok "verify" "$pkg" "$iso"
 say "verifying $pkg"
 "$ngb" package --verify --package-dir "$pkg" || die "package --verify failed"
-if [ "$deep" = 1 ]; then
+if [[ "$deep" = 1 ]]; then
   "$ngb" package --verify --deep --package-dir "$pkg" || die "package --verify --deep failed"
 fi
 
@@ -121,8 +121,8 @@ info=$(read_manifest "$pkg") || die "manifest check failed (see above)"
 nro_sha=${info% *}
 nro_bytes=${info#* }
 nro="$pkg/switch-sd/switch/ngb-switch/ngb-switch.nro"
-[ -f "$nro" ] || die "ngb-switch.nro missing from the package"
-[ "$(sha "$nro")" = "$nro_sha" ] || die "NRO sha256 differs from the manifest"
+[[ -f "$nro" ]] || die "ngb-switch.nro missing from the package"
+[[ "$(sha "$nro")" = "$nro_sha" ]] || die "NRO sha256 differs from the manifest"
 say "manifest ok: smoke.ok, renderer=vulkan, annotation_set present, game_speed=on; NRO $nro_sha"
 
 zipname="ngb-switch-$version.zip"
@@ -130,15 +130,15 @@ pkg_kb=$(du -sk "$pkg" | cut -f1)
 
 # Where it will go: what the script would delete, from the allowlist only.
 planned=()
-if [ -e "$iso/$ALLOW_DIR" ] || [ -L "$iso/$ALLOW_DIR" ]; then planned+=("$iso/$ALLOW_DIR/ (whole folder)"); fi
+if [[ -e "$iso/$ALLOW_DIR" ]] || [[ -L "$iso/$ALLOW_DIR" ]]; then planned+=("$iso/$ALLOW_DIR/ (whole folder)"); fi
 for z in "$iso"/$ALLOW_ZIP_GLOB; do
-  if [ -f "$z" ] || [ -L "$z" ]; then planned+=("$z"); fi
+  if [[ -f "$z" ]] || [[ -L "$z" ]]; then planned+=("$z"); fi
 done
 for n in "${ALLOW_FILES[@]}"; do
-  if [ -e "$iso/$n" ] || [ -L "$iso/$n" ]; then planned+=("$iso/$n"); fi
+  if [[ -e "$iso/$n" ]] || [[ -L "$iso/$n" ]]; then planned+=("$iso/$n"); fi
 done
 
-if [ "$dry" = 1 ]; then
+if [[ "$dry" = 1 ]]; then
   say "DRY RUN: nothing was changed. Checks passed."
   say "would build $zipname in a scratch dir next to $pkg and run unzip -t"
   for p in ${planned[@]+"${planned[@]}"}; do say "would delete: $p"; done
@@ -149,7 +149,7 @@ fi
 
 # ---- 2. zip in a scratch dir next to the package ---------------------------------------------------------------
 scratch=
-cleanup() { if [ -n "$scratch" ] && [ -d "$scratch" ]; then rm -rf -- "$scratch"; fi; }
+cleanup() { if [[ -n "$scratch" ]] && [[ -d "$scratch" ]]; then rm -rf -- "$scratch"; fi; }
 trap cleanup EXIT
 space_ok "zip" "$pkg" "$iso"
 scratch=$(mktemp -d "$(dirname "$pkg")/.deliver-scratch.XXXXXX")
@@ -162,20 +162,20 @@ say "zip tested ok"
 
 # ---- 3. replace in the iso folder (allowlist only) -------------------------------------------------------------
 # A different volume means the move is a copy: the iso volume must keep the floor after it.
-if [ "$(volume_of "$pkg")" != "$(volume_of "$iso")" ]; then
+if [[ "$(volume_of "$pkg")" != "$(volume_of "$iso")" ]]; then
   need_gb=$(( (pkg_kb + $(du -sk "$zip_path" | cut -f1)) / 1048576 + 1 ))
   f=$(free_gb "$iso")
-  [ $((f - need_gb)) -gt "$min_free_gb" ] || die "moving ~${need_gb} GB onto $(volume_of "$iso") would leave less than $min_free_gb GB free (has ${f} GB)"
+  [[ $((f - need_gb)) -gt "$min_free_gb" ]] || die "moving ~${need_gb} GB onto $(volume_of "$iso") would leave less than $min_free_gb GB free (has ${f} GB)"
 fi
 space_ok "delete and move" "$pkg" "$iso"
 
-[ ! -L "$iso/$ALLOW_DIR" ] || rm -f -- "$iso/${ALLOW_DIR:?}"
-if [ -d "$iso/$ALLOW_DIR" ]; then rm -rf -- "$iso/${ALLOW_DIR:?}"; fi
+[[ ! -L "$iso/$ALLOW_DIR" ]] || rm -f -- "$iso/${ALLOW_DIR:?}"
+if [[ -d "$iso/$ALLOW_DIR" ]]; then rm -rf -- "$iso/${ALLOW_DIR:?}"; fi
 for z in "$iso"/$ALLOW_ZIP_GLOB; do
-  if [ -f "$z" ] || [ -L "$z" ]; then rm -f -- "$z"; fi
+  if [[ -f "$z" ]] || [[ -L "$z" ]]; then rm -f -- "$z"; fi
 done
 for n in "${ALLOW_FILES[@]}"; do
-  if [ -e "$iso/$n" ] || [ -L "$iso/$n" ]; then rm -f -- "${iso:?}/$n"; fi
+  if [[ -e "$iso/$n" ]] || [[ -L "$iso/$n" ]]; then rm -f -- "${iso:?}/$n"; fi
 done
 mv -- "$pkg/switch-sd" "$iso/switch-sd"
 mv -- "$pkg/INSTALL.txt" "$iso/INSTALL.txt"
@@ -186,12 +186,12 @@ mv -- "$zip_path" "$iso/$zipname"
 # ---- 4. verify in place and report -----------------------------------------------------------------------------
 say "verifying in place: $iso"
 "$ngb" package --verify --package-dir "$iso" || die "in-place verify FAILED: the folder is delivered but not valid, rebuild it"
-if [ "$deep" = 1 ]; then
+if [[ "$deep" = 1 ]]; then
   "$ngb" package --verify --deep --package-dir "$iso" || die "in-place deep verify FAILED"
 fi
 unzip -tq "$iso/$zipname" >/dev/null || die "in-place unzip -t failed"
 nro_here="$iso/switch-sd/switch/ngb-switch/ngb-switch.nro"
-[ "$(sha "$nro_here")" = "$nro_sha" ] || die "NRO sha256 changed during delivery"
+[[ "$(sha "$nro_here")" = "$nro_sha" ]] || die "NRO sha256 changed during delivery"
 zip_bytes=$(wc -c <"$iso/$zipname" | tr -d ' ')
 say "DELIVERED version $version into $iso"
 say "NRO sha256 $(sha "$nro_here")  ($nro_bytes bytes)"

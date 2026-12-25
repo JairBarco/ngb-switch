@@ -102,7 +102,10 @@ void stable30_host_frame(double frame_ms, double cpu_ms, double gpu_ms) {
 double host_flip_gpu_ms() { return g_s30_gpu_ms.load(std::memory_order_relaxed); }
 
 struct HostFrames::Impl final : PgraphTap::Consumer {
-    VkNvRenderer vk;
+    VkNvRenderer vk;   // the Vulkan renderer; Vulkan-only calls (pipelines(), shared(), rt_samples()...) stay on it
+    std::unique_ptr<GpuBackend> native;   // an injected backend (Options::open_native); null on the Vulkan path
+    GpuBackend& gb;   // everything the harness needs from any backend goes through the seam
+    explicit Impl(std::unique_ptr<GpuBackend> n) : native(std::move(n)), gb(native ? *native : static_cast<GpuBackend&>(vk)) {}
     // Render split (render_split.hpp; on unless NGB_RENDER_SPLIT=0): Kelvin draws through it; destroyed before vk.
     std::unique_ptr<RenderSplit> split;
     std::unique_ptr<FrameDumpBackend> backend;
@@ -260,7 +263,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         }
         s30_last = now;
         if (s30_base.msaa > 1) {   // as on the console: an MSAA step (either way) only with its pipelines built
-            const auto ps = vk.pipeline_stats();
+            const auto ps = gb.pipeline_stats();
             const bool ready = ps.prewarm_other_ready && ps.prewarm_left == 0 && ps.spec_requested <= ps.spec_built + ps.spec_failed;
             s30.set_up_blocked(!ready && s30.level() >= 2);
             const bool offer = ready || s30.level() >= 2;
@@ -278,7 +281,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void stable30_set(int before, const char* what) {
         bool f = false;
         const gfx::NvQuality q = gfx::stable30_apply(s30_base, s30.level(), s30_floor, &f);
-        vk.set_quality(q);
+        gb.set_quality(q);
         gfx::stable30_publish_level(true, s30.level());   // under30: level=
         fsr = s30_fsr_base || f;
         std::fprintf(stderr, "[pgraph] STABLE30 step=%s flip=%llu level=%d (%s) from=%d scale=%.3f msaa=%d pcf=%d aniso=%d fsr=%d %s\n",
@@ -320,14 +323,14 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         const FrameStats f = frame_stats(im.rgba.data(), im.w, im.h);
         ++flash_frames;
         for (const auto& e : flash.push(f)) ++(e.stale ? flash_stale : flash_spikes);
-        const auto& w = vk.work();
+        const auto& w = gb.work();
         const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::steady_clock::now().time_since_epoch()).count();
         std::fprintf(flash_log, "%llu %lld %.3f %.3f %.5f %016llx %llu %llu %llu %llu %llu %llu\n", (unsigned long long)flips,
                      now, f.luma, f.luma_centre, f.white, (unsigned long long)f.hash, (unsigned long long)k.draws,
                      (unsigned long long)w.present_swaps, (unsigned long long)w.present_copies,
                      (unsigned long long)w.present_fills, (unsigned long long)w.present_fills_skipped,
-                     (unsigned long long)vk.pipeline_stats().uber_draws);
+                     (unsigned long long)gb.pipeline_stats().uber_draws);
     }
     // Per-flip counters for frame-time analysis (NGB_PGRAPH_FRAME_LOG=<file>, local measurement, ADR 0028): wall
     // clock (ms since the epoch, as --timeline), then cumulative render-thread busy and CPU time, GPU time, pipelines
@@ -337,10 +340,10 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void log_frame(const gfx::KelvinStats& k) {
         if (!frame_log) return;
         const PgraphTap::Counters c = tap->counters();
-        const auto& w = vk.work();
+        const auto& w = gb.work();
         const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                   std::chrono::system_clock::now().time_since_epoch()).count();
-        const auto ps = vk.pipeline_stats();
+        const auto ps = gb.pipeline_stats();
         RenderSplit::Counters sc;
         if (split) sc = split->counters();
         std::fprintf(frame_log, "%llu %lld %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %.3f %llu %llu %llu %llu %llu "
@@ -363,11 +366,11 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     std::string pass_report;
     std::uint32_t scene_seen = 0;   // the last profiler scene close seen (prof_hooks.hpp g_scene_closed)
     void gpu_pass_window() {
-        if (!vk.gpu_pass_profiling()) return;
+        if (!gb.gpu_pass_profiling()) return;
         if (flips == pass_from && pass_from) vk.reset_gpu_pass_stats();
         if (flips == pass_to && pass_to) pass_report = vk.gpu_pass_stats().report(pass_to - pass_from);
         // rc11 R1: the console's per-class GPU_PASSES table, fed the same way as boot::GameFrames does on the console
-        GpuPassTable& t = vk.gpu_pass_table();
+        GpuPassTable& t = gb.gpu_pass_table();
         t.end_flip();
         const std::uint32_t sc = ngb::prof::g_scene_closed.load(std::memory_order_acquire);
         if (sc != scene_seen) {
@@ -393,7 +396,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
     void present(const gfx::NvSurface& s, const gfx::KelvinStats& kst, bool cap_ref = false) {
         if (cap_ref) {   // the captured frame's surface as the GPU drew it (the replay's reference)
             gfx::Image g;
-            if (vk.read(s, &g)) {   // PNG to look at, PAM for ngb-vk-replay --ref
+            if (gb.read(s, &g)) {   // PNG to look at, PAM for ngb-vk-replay --ref
                 gfx::write_file_bytes(capture_out + ".ref.png", gfx::encode_png(g));
                 gfx::write_file_bytes(capture_out + ".ref.pam", gfx::encode_pam(g));
             }
@@ -408,7 +411,7 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
         gpu_pass_window();
         {   // GPU time of the newest flip with timestamps (cumulative counter, lags the flip by a frame or two): for the
             // harness's gpu-scale load model and Stable 30. A counter only; nothing is drawn differently.
-            const double gpu_total = vk.work().gpu_ms;
+            const double gpu_total = gb.work().gpu_ms;
             if (gpu_total > s30_gpu_prev) g_s30_gpu_ms.store(gpu_total - s30_gpu_prev, std::memory_order_relaxed);
             s30_gpu_prev = gpu_total;
         }
@@ -424,17 +427,17 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
             if (tg.n && flips % tg.n == 0) {
                 gfx::NvQuality q = vk.quality();
                 q.scale = (flips / tg.n) % 2 ? tg.b : tg.a;
-                vk.set_quality(q);
+                gb.set_quality(q);
             }
         }
         gfx::Image img;
         bool ok;
         if (ref && ref_img_flip == flips) {   // reference diff frame: read the GPU image back and compare
             gfx::Image g;
-            if (vk.read(s, &g)) ref_compare(g);
+            if (gb.read(s, &g)) ref_compare(g);
         }
         if (readback_all) {
-            ok = vk.read(s, &img);
+            ok = gb.read(s, &img);
         } else if (gpu_presenter) {
             step_overlay();
             // The Switch path on the host (ADR 0025 amendment 6): snapshot, blit into the "swapchain" image (output
@@ -457,10 +460,15 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
                 }
             }
         } else if (backend->wants(backend->frames)) {
-            ok = vk.read(s, &img);
+            ok = gb.read(s, &img);
         } else {
-            GpuFrame f;
-            ok = vk.snapshot(s, &f);
+            if (native) {   // an injected backend: a snapshot when it has one, else nothing to keep (the frame is not written)
+                GpuFrameHandle h;
+                ok = !native->snapshots() || native->snapshot_frame(s, &h, 0);
+            } else {
+                GpuFrame f;
+                ok = vk.snapshot(s, &f);
+            }
         }
         if (!ok) ++present_failures;
         else if (!img.rgba.empty()) {
@@ -480,38 +488,49 @@ struct HostFrames::Impl final : PgraphTap::Consumer {
 std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err) {
     const char* home = std::getenv("HOME");
     if (!prepare_frame_dir(o.dir, home ? home : "", err)) return nullptr;
-    auto impl = std::make_unique<Impl>();
-    PFN_vkGetInstanceProcAddr gipa = load_vulkan_loader();
-    if (!gipa) {
-        *err = "no Vulkan loader (install: brew install molten-vk vulkan-loader)";
-        return nullptr;
+    std::unique_ptr<GpuBackend> injected;
+    if (o.open_native) {
+        injected = o.open_native(err);
+        if (!injected) {
+            if (err && err->empty()) *err = "the injected backend did not open";
+            return nullptr;
+        }
     }
-    if (!impl->vk.open(gipa)) {
-        *err = impl->vk.error();
-        return nullptr;
+    auto impl = std::make_unique<Impl>(std::move(injected));
+    const bool vulkan = !impl->native;   // the Vulkan-only parts below run for the default backend only
+    if (vulkan) {
+        PFN_vkGetInstanceProcAddr gipa = load_vulkan_loader();
+        if (!gipa) {
+            *err = "no Vulkan loader (install: brew install molten-vk vulkan-loader)";
+            return nullptr;
+        }
+        if (!impl->vk.open(gipa)) {
+            *err = impl->gb.error();
+            return nullptr;
+        }
     }
     impl->backend = std::make_unique<FrameDumpBackend>(o.dir, o.every);
     impl->tap = std::make_unique<PgraphTap>(PgraphTap::Options{20, o.flip_wait_ms});
     // The reference diff reads both decoders at the flip on one thread: no split with it.
     if (render_split_from_env() && !std::getenv("NGB_PGRAPH_REF_DIFF")) {
-        impl->split = std::make_unique<RenderSplit>(impl->vk);
+        impl->split = std::make_unique<RenderSplit>(impl->gb);
         std::fprintf(stderr, "[pgraph] render split on (NGB_RENDER_SPLIT=0 turns it off): parse and record on two threads\n");
     }
-    impl->kelvin = std::make_unique<gfx::Kelvin>(impl->split ? static_cast<gfx::NvRenderer&>(*impl->split) : impl->vk,
+    impl->kelvin = std::make_unique<gfx::Kelvin>(impl->split ? static_cast<gfx::NvRenderer&>(*impl->split) : static_cast<gfx::NvRenderer&>(impl->gb),
                                                  &impl->tap->memory());
     impl->kelvin->set_log([](const std::string& l) { std::fprintf(stderr, "%s\n", l.c_str()); });
     impl->readback_all = std::getenv("NGB_PGRAPH_READBACK") != nullptr;
     if (const char* f = std::getenv("NGB_FLASH_LOG")) impl->flash_log = std::fopen(f, "w");
     // ADR 0028 A/B: NGB_PGRAPH_CPU_FF=1 keeps the fixed-function transform on the CPU.
-    if (std::getenv("NGB_PGRAPH_CPU_FF")) impl->vk.set_gpu_ff(false);
+    if (vulkan && !raw::gpu_ff_from_env(true)) impl->vk.set_gpu_ff(false);
     // ADR 0028 option 4: NGB_PGRAPH_SPEC=off|sync|async (default async) and the pipeline cache under the user's cache
     // directory (NGB_PGRAPH_CACHE_DIR overrides; NGB_PGRAPH_CACHE_DIR=off disables it).
-    if (const char* m = std::getenv("NGB_PGRAPH_SPEC"))
+    if (const char* m = vulkan ? std::getenv("NGB_PGRAPH_SPEC") : nullptr)
         impl->vk.set_spec_pipelines(!std::strcmp(m, "off") ? SpecPipelines::Off
                                     : !std::strcmp(m, "sync") ? SpecPipelines::Sync : SpecPipelines::Async);
     // Production default: no pipeline is built on the render thread. NGB_PGRAPH_SYNC_UBER=1 restores the old first-use
     // compile (A/B for docs/perf/HITCHES.md).
-    impl->vk.set_async_uber(!std::getenv("NGB_PGRAPH_SYNC_UBER"));
+    impl->gb.set_async_uber(!std::getenv("NGB_PGRAPH_SYNC_UBER"));
     // rc10.1: before the pipeline cache opens, as on the console: the prewarm builds at the MSAA the draws use.
     // F2 on the harness (local measurement): NGB_PGRAPH_SCALE=1.5 (handheld 720p) or 2.25 (docked 1080p),
     // NGB_PGRAPH_ANISO=1..16.
@@ -552,7 +571,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         }
         // MEM-7: texture-cache cap in MiB (default: the renderer's 256, the application plan's cap).
         if (const char* v = std::getenv("NGB_PGRAPH_TEX_BUDGET_MB"))
-            impl->vk.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
+            impl->gb.set_texture_budget(static_cast<std::uint64_t>(std::atof(v) * 1048576.0));
         // Stable 30 (NGB_STABLE30=1; off: nothing below runs). The first level's scale is the preset's dynamic-resolution
         // floor (NGB_STABLE30_FLOOR overrides; 0.75 without a preset). NGB_STABLE30_GPU_GATE_MS moves the GPU gate,
         // NGB_STABLE30_LEVEL=n pins level n from the first frame (cost of one level, no controller).
@@ -567,7 +586,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
             if (const char* v = std::getenv("NGB_STABLE30_GPU_GATE_MS")) sc.gpu_gate_ms = std::atof(v);
             impl->s30 = gfx::Stable30Controller(sc);
             impl->s30.set_available(gfx::stable30_available(q, impl->s30_floor, false));
-            impl->vk.set_prewarm_also_samples({1, 2});   // as the console does (#298): both preset MSAA counts are prewarmed
+            impl->gb.set_prewarm_also_samples({1, 2});   // as the console does (#298): both preset MSAA counts are prewarmed
             impl->compositor.set_fsr_prewarm(true);
             std::fprintf(stderr, "[pgraph] STABLE30 on avail=0x%x floor=%.3f gpu_gate_ms=%.1f\n", impl->s30.available(),
                          impl->s30_floor, impl->s30.config().gpu_gate_ms);
@@ -581,7 +600,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
                 std::fprintf(stderr, "[pgraph] STABLE30 pinned level=%d fsr=%d\n", std::atoi(v), impl->fsr ? 1 : 0);
             }
         }
-        impl->vk.set_quality(q);
+        impl->gb.set_quality(q);
         if (impl->fsr) std::fprintf(stderr, "[pgraph] upscaler fsr1 easu+rcas (NGB_PGRAPH_FSR=1, Performance preset)\n");
         if (q != gfx::NvQuality())
             std::fprintf(stderr, "[pgraph] quality scale=%.3f anisotropy=%d msaa=%d lod_bias=%.1f\n", impl->vk.quality().scale,
@@ -597,26 +616,26 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         else if (home) dir = std::string(home) + "/.cache/ngb-switch/pipelines";
 #endif
         if (!dir.empty() && dir != "off") {
-            impl->vk.open_pipeline_cache(impl->cache_fs, dir);
-            const auto ps = impl->vk.pipeline_stats();
+            impl->gb.open_pipeline_cache(impl->cache_fs, dir);
+            const auto ps = impl->gb.pipeline_stats();
             std::fprintf(stderr, "[pgraph] pipeline cache %s: blob %llu bytes, %llu recipes prewarming\n", dir.c_str(),
                          (unsigned long long)ps.cache_loaded_bytes, (unsigned long long)ps.recipes_loaded);
             std::string from = o.prewarm_from;
             if (from.empty())
                 if (const char* f = std::getenv("NGB_PGRAPH_PREWARM_FROM")) from = f;
             if (!from.empty()) {
-                const std::size_t n = impl->vk.add_prewarm_recipes(impl->cache_fs, from);
+                const std::size_t n = impl->gb.add_prewarm_recipes(impl->cache_fs, from);
                 std::fprintf(stderr, "[pgraph] --prewarm-from: %llu recipes added to the prewarm list\n", (unsigned long long)n);
             }
             // rc10 first-launch prewarm phase as the console runs it (local A/B): NGB_PGRAPH_PREWARM_PHASE=<helpers> builds
             // every recipe not yet prewarmed before the first frame, then prints the console's PREWARM line.
             if (const char* ph = std::getenv("NGB_PGRAPH_PREWARM_PHASE")) {
                 const unsigned helpers = static_cast<unsigned>(std::max(0, std::atoi(ph)));
-                if (impl->vk.begin_prewarm_phase(helpers) > 0) {
-                    VkNvRenderer::PrewarmPhase p = impl->vk.prewarm_phase();
-                    while (!(p = impl->vk.prewarm_phase()).finished) std::this_thread::sleep_for(std::chrono::milliseconds(16));
-                    impl->vk.end_prewarm_phase(false);
-                    p = impl->vk.prewarm_phase();
+                if (impl->gb.begin_prewarm_phase(helpers, nullptr) > 0) {
+                    GpuPrewarmPhase p = impl->gb.prewarm_phase();
+                    while (!(p = impl->gb.prewarm_phase()).finished) std::this_thread::sleep_for(std::chrono::milliseconds(16));
+                    impl->gb.end_prewarm_phase(false);
+                    p = impl->gb.prewarm_phase();
                     std::fprintf(stderr,
                                  "[pgraph] PREWARM total=%llu done=%llu ms=%.0f build_ms=%.1f per_build_ms=%.1f recipes=%llu "
                                  "resumed=%llu threads=%u skipped=0\n",
@@ -658,7 +677,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
         impl->chord_frame = o.overlay_chord_frame;
     }
     // Zero-copy presenter at the handheld output size, like the Switch (NGB_PGRAPH_NO_GPU_PRESENT=1: snapshot only).
-    if (!impl->readback_all && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
+    if (!impl->readback_all && vulkan && !std::getenv("NGB_PGRAPH_NO_GPU_PRESENT") && impl->compositor.open(impl->vk.shared())) {
         impl->offscreen = std::make_unique<VkOffscreenBackend>(impl->vk.shared(), VK_FORMAT_R8G8B8A8_UNORM);
         impl->gpu_presenter = std::make_unique<present::Presenter>(*impl->offscreen);
         if (!impl->gpu_presenter->open(present::OutputMode::Handheld)) {
@@ -698,7 +717,7 @@ std::unique_ptr<HostFrames> HostFrames::start(const Options& o, std::string* err
     if (impl->split) impl->split->start();
     impl->tap->start(impl.get());
     dev::set_method_tap(impl->tap.get());
-    std::fprintf(stderr, "[pgraph] renderer on %s, frames every %u to the frame directory\n", impl->vk.device_name().c_str(), o.every);
+    std::fprintf(stderr, "[pgraph] renderer on %s, frames every %u to the frame directory\n", impl->gb.device_name().c_str(), o.every);
     return std::unique_ptr<HostFrames>(new HostFrames(std::move(impl)));
 }
 
@@ -717,8 +736,8 @@ void HostFrames::finish() {
     impl_->finished = true;
     if (impl_->tap) impl_->tap->stop();
     if (impl_->split) impl_->split->stop();   // the queued draws and flips first
-    impl_->vk.wait_pipelines();
-    impl_->vk.save_pipeline_cache();
+    impl_->gb.wait_pipelines();
+    impl_->gb.save_pipeline_cache();
 }
 
 std::string HostFrames::under30_lines(const char* prefix, bool fight_route) const {
@@ -847,7 +866,7 @@ std::string HostFrames::summary() const {
                       (unsigned long long)vp.const_writes, (unsigned long long)vp.no_final,
                       (unsigned long long)vp.rel_oob,
                       (unsigned long long)k.draws_vp_gpu, (unsigned long long)k.vp_gpu_vertices,
-                      impl_->vk.gpu_vp() ? 1 : 0);
+                      impl_->gb.gpu_vp() ? 1 : 0);
         out += t;
     }
     if (impl_->s30_on) out += "\npgraph: STABLE30 on " + impl_->s30.diag_fields();
@@ -856,7 +875,7 @@ std::string HostFrames::summary() const {
                   (unsigned long long)impl_->vk.rt_samples());
     out += t;
     {
-        const auto& w = impl_->vk.work();
+        const auto& w = impl_->gb.work();
         std::snprintf(t, sizeof t,
                       "\npgraph: gpu_work passes=%llu barriers=%llu draws=%llu vertex_mb=%.1f ring_flushes=%llu "
                       "pipeline_ms=%.1f pipeline_max_ms=%.1f fence_wait_max_ms=%.1f gpu_ms=%.1f%s ff_draws=%llu "
@@ -897,16 +916,16 @@ std::string HostFrames::summary() const {
             out += t;
         }
         std::snprintf(t, sizeof t, "\npgraph: memory rings_mb=%.1f ring_grows=%llu targets_mb=%.1f target_peak_mb=%.1f evicted=%llu",
-                      impl_->vk.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
-                      impl_->vk.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,
+                      impl_->gb.ring_bytes() / 1048576.0, (unsigned long long)w.ring_grows,
+                      impl_->gb.target_bytes() / 1048576.0, w.target_peak_bytes / 1048576.0,
                       (unsigned long long)w.targets_evicted);
         out += t;
         // MEM-7: texture cache bytes against its cap, evictions, BC uploads; the renderer's device memory.
         std::snprintf(t, sizeof t,
                       " tex_mb=%.1f tex_peak_mb=%.1f tex_budget_mb=%.1f tex_count=%llu tex_evicted=%llu tex_evicted_dead=%llu "
                       "tex_uploads=%llu tex_reuploads=%llu tex_bc=%llu tex_retired_mb=%.1f device_mb=%.1f device_peak_mb=%.1f staging_shrinks=%llu",
-                      impl_->vk.texture_bytes() / 1048576.0, w.tex_peak_bytes / 1048576.0,
-                      impl_->vk.texture_budget() / 1048576.0, (unsigned long long)impl_->vk.textures(),
+                      impl_->gb.texture_bytes() / 1048576.0, w.tex_peak_bytes / 1048576.0,
+                      impl_->gb.texture_budget() / 1048576.0, (unsigned long long)impl_->vk.textures(),
                       (unsigned long long)w.textures_evicted, (unsigned long long)w.tex_evicted_dead,
                       (unsigned long long)w.tex_uploads, (unsigned long long)w.tex_reuploads, (unsigned long long)w.tex_bc, impl_->vk.texture_retired_bytes() / 1048576.0,
                       impl_->vk.device_bytes() / 1048576.0, w.device_peak_bytes / 1048576.0,
@@ -930,7 +949,7 @@ std::string HostFrames::summary() const {
         out += t;
     }
     {
-        const auto ps = impl_->vk.pipeline_stats();
+        const auto ps = impl_->gb.pipeline_stats();
         std::snprintf(t, sizeof t,
                       "\npgraph: pipelines spec_requested=%llu spec_built=%llu spec_failed=%llu prewarmed=%llu "
                       "spec_draws=%llu uber_draws=%llu compile_ms=%.1f compile_max_ms=%.1f cache_hits=%llu "
@@ -957,7 +976,7 @@ std::string HostFrames::summary() const {
                       ps.draw_wait_frame_max_ms, (unsigned long long)ps.sync_compiles);
         out += t;
     }
-    if (impl_->vk.gpu_pass_profiling()) {   // NGB_PGRAPH_GPU_PASSES=1: per-pass GPU time (the window, else the whole run)
+    if (impl_->gb.gpu_pass_profiling()) {   // NGB_PGRAPH_GPU_PASSES=1: per-pass GPU time (the window, else the whole run)
         const std::string r = !impl_->pass_report.empty() ? impl_->pass_report
                                                           : impl_->vk.gpu_pass_stats().report(impl_->flips);
         std::size_t at = 0;
@@ -969,7 +988,7 @@ std::string HostFrames::summary() const {
         }
         // rc11 R1: the same table the console writes as GPU_PASSES diag lines (scenes the profiler closed; the whole
         // run as class "all" without --profile)
-        const std::string tb = impl_->vk.gpu_pass_table().table("v=2 " + impl_->vk.gpu_timestamp_status() + " host=1");
+        const std::string tb = impl_->gb.gpu_pass_table().table("v=2 " + impl_->gb.gpu_timestamp_status() + " host=1");
         for (at = 0; at < tb.size();) {
             const std::size_t nl = tb.find('\n', at);
             out += "\npgraph: GPU_PASSES " + tb.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
@@ -978,7 +997,7 @@ std::string HostFrames::summary() const {
         }
     }
     {   // rc11 R3: distinct vertex / fragment stages vs pipelines built
-        const StageModuleCounts sm = impl_->vk.stage_module_counts();
+        const StageModuleCounts sm = impl_->gb.stage_module_counts();
         char t[160];
         std::snprintf(t, sizeof t, "\npgraph: stage_pipelines=%llu stage_vs=%llu stage_fs=%llu",
                       (unsigned long long)sm.pipelines, (unsigned long long)sm.vs, (unsigned long long)sm.fs);
@@ -999,7 +1018,7 @@ std::string HostFrames::summary() const {
         out += b;
     }
     {
-        const VkNvRenderer::PipelineStats ps = impl_->vk.pipeline_stats();
+        const GpuPipelineStats ps = impl_->gb.pipeline_stats();
         char t[256];
         std::snprintf(t, sizeof t,
                       "\npgraph: demand twins=%llu promoted=%llu spec_promoted=%llu demand_ms=%.1f demand_max_ms=%.1f bump_fallback_draws=%llu "

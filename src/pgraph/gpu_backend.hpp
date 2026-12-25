@@ -58,7 +58,12 @@ inline GpuBackendChoice choose_gpu_backend(const char* env, bool deko3d_built) {
 
 // A presented colour surface kept on the GPU, with the backend's handles as integers. Vulkan: image = VkImage,
 // view = VkImageView, format = VkFormat, layout = VkImageLayout. Only the presenter of the same backend reads them.
+// Opaque to everything in between: `kind` says whose handles these are (a GpuBackendKind value; 0 = Vulkan, so a frame that
+// never sets it reads as Vulkan, as before) and `aux` holds up to two more handles a backend needs (deko3d: the DkImage
+// and its memory block or fence; unused, zero, on Vulkan). A consumer of another kind than its own must not touch them.
 struct GpuFrameHandle {
+    std::uint32_t kind = 0;
+    std::uint64_t aux[2] = {0, 0};
     std::uint64_t image = 0, view = 0;
     std::uint32_t format = 0, layout = 0;
     int w = 0, h = 0;
@@ -126,6 +131,7 @@ struct GpuPipelineStats {
 
 struct GpuWorkCounters {
     std::uint64_t passes = 0, barriers = 0, vertex_bytes = 0, ring_flushes = 0, draws = 0;
+    std::uint64_t blended_draws = 0;   // draws with blending on (GPU_SPIKES attribution)
     std::uint64_t full_clears = 0;   // whole-surface colour clears done as vkCmdClearAttachments (rc8)
     // Ping-pong present (rc9): flips presented by swapping the target with a present image instead of copying it;
     // targets whose owed pixels were copied back (fills) or overwritten whole first (fills skipped).

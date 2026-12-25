@@ -120,6 +120,29 @@ pixels". The uber combiner is a long interpreter (86 KB of Maxwell code from a 2
 and its speed on the console are **untested**. The Vulkan path compiles the same GLSL with Mesa 26's NIR back end
 inside NXVK, so the two can differ in both.
 
+**DKSH gate (CI, every PR):** `scripts/dksh_gate.py` compiles every `.vert`/`.frag` in `src/pgraph/shaders` and
+`src/gfx/shaders`, the generated `pgraph.frag` / `pgraph_spec.frag` / `pgraph_bump.frag`, the 56 specialised FF
+variants plus the unspecialised one, and 120 synthetic combiner constant sets (every stage count, every value of
+every field at every constant slot: built from the combiner's encoding, no game data), through the same rewrite and
+uam as the build. It fails on any reject or malformed DKSH, and reports GPRs and per-warp scratch per shader
+(`dksh-gate-report` artefact of the `switch-nro` job). Local runs add real lists: `--recipes <shipped list>
+--recipes <console cache>` (their constant sets and FF vertex keys). `--max-gprs` / `--max-scratch` turn the report
+into a budget. `--write-synthetic-recipes` writes the synthetic list that CI feeds to `gen-combiner-dksh-pack.py`.
+First run (uam 1.1.0, 193 programs, about 6 s): all compile; max 79 GPRs (`pgraph_ff.vert`). **Per-warp scratch:**
+`pgraph.frag` needs 904,704 bytes and `pgraph_bump.frag` 906,240 (`pgraph_vp.vert` 22,528; the specialised combiners
+and every other shader 0). deko3d's queue default is 2,048 (`dkQueueMakerDefaults`, 4 x
+`DK_PER_WARP_SCRATCH_MEM_ALIGNMENT`), so the backend must size `perWarpScratchMemorySize` from these numbers before
+the uber or VP programs run on a console (**untested**: not measured on hardware; the uber shader's local arrays are
+the likely source).
+
+Queue scratch (`DkNvRenderer::open()`): deko3d fixes the scratch size when the queue is made and does not check a
+program against it, so the backend reads the built-in DKSH headers first (`src/switch/gfx_dk/dksh_info.hpp`) and makes
+the queue with the most any of them needs; a combiner-pack program that needs more is not loaded (its draws use the
+uber combiner). Since the selector-array rewrite in `glsl_vk_to_dk.py` (#433) the uber combiner needs 7,680 bytes and
+the bump twin 9,216, so the maximum is `pgraph_vp.vert`'s 22,528 (its register files). The queue holds per-warp size x
+warps per SM x SMs; the backend counts deko3d's allocations and logs the measured size (`GFX_DEKO3D ... scratch_per_warp=
+queue_mb= device_mb=`, `DKPROBE open= ... queue_kb= device_kb=`).
+
 ### 2.3 Recipes, seeds and prewarm
 
 - A recipe (`recipes.bin`, the shipped `shader-recipes.bin`) is a pipeline key plus the specialisation constants of
@@ -215,8 +238,14 @@ nothing of the backend executes unless `NGB_GFX_BACKEND=deko3d` is set: one `get
 # in the devkitpro/devkita64 image (uam, libdeko3d, python3 are there)
 sh scripts/gen-pgraph-dksh.sh "$PWD/build-dksh" "$PWD"
 make ngb-dkprobe NGB_DKSH_DIR=build-dksh                 # ngb-dkprobe.nro
+make ngb-dkreplay NGB_DKSH_DIR=build-dksh                # ngb-dkreplay.nro: <root>/captures/*.ngbcap on deko3d
 make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_DKSH_DIR=build-dksh [NGB_VULKAN=1 NGB_SPV_DIR=<spv>]
 ```
+
+`ngb-dkreplay` (Phase 0 P5, compile-only until a console visit) replays every `<root>/captures/*.ngbcap` through
+DkNvRenderer and judges the first flip against `<capture>.ngbcap.ref.pam` (as the harness writes it) or `<capture>.ref.pam` beside it by the rule the Mac's `ngb-dk-replay` uses
+(`src/gfx/capture_check.hpp`); `DKREPLAY` lines go to `<root>/logs/dkreplay.log`. Captures hold game data: they never
+leave the SD card.
 
 On the console: add `NGB_GFX_BACKEND=deko3d` to `<root>/ngb-env.txt`. Remove the line to go back. A build without
 `NGB_DKSH_DIR` ignores the line and logs `GFX_BACKEND ... note="deko3d not built in: using vulkan"`.
@@ -227,8 +256,11 @@ touches the renderer (`nxvk.yml`, "Release configuration").
 
 `tools/ngb install` builds the backend in only when asked: `NGB_DEKO3D=1 tools/ngb install ...` generates the DKSH
 headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
-package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. The combiner pack is
-not built by `ngb install` yet.
+package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. With the backend
+built in and shader recipes shipped, `ngb install` also builds the specialised-combiner pack from those recipes
+(`tools/ngbtool/dkpack.py`: `scripts/gen-combiner-dksh-pack.py` with uam on the host, or in the toolchain's Docker image, inputs staged under `$HOME/.cache/ngb/dkpack` because Docker cannot mount temp folders)
+and places it as `cache/combiner-pack-dk.bin`, where the game loads it; without uam or recipes it logs one line and the
+backend draws every combiner with the uber shader. The pack is game-derived: package only, never committed.
 
 Proving the fallback on a console: with the backend built in, `NGB_GFX_BACKEND=deko3d` plus `NGB_GFX_DEKO3D_FAIL=1`
 fails the deko3d open on purpose (it is never called); the game must start on NXVK and log

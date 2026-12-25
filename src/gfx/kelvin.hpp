@@ -16,8 +16,10 @@
 // test, near-plane clipping (in the renderers). Everything else is counted per method and logged once (unimplemented()).
 #pragma once
 #include "combiner.hpp"
+#include "guard_clip.hpp"
 #include "nv_renderer.hpp"
 #include "nv_vertex_program.hpp"
+#include "transform_ab.hpp"
 
 #include <array>
 #include <cstdint>
@@ -46,7 +48,9 @@ struct KelvinStats {
     std::uint64_t vertex_fetch_failures = 0;    // array data outside its DMA object
     std::uint64_t texture_failures = 0;         // unsupported format or unmapped data
     std::uint64_t window_clip_splits = 0;       // extra per-rectangle draws issued for multi-rectangle or exclusive window clips
+    std::uint64_t guard_clipped = 0;            // NGB_PGRAPH_GUARD_CLIP: triangles clipped (or dropped) to the guard band
     std::uint64_t unsupported_features = 0;     // FF lighting/texgen, texture modes, invalid combiner settings
+    std::uint64_t shadow_stages = 0;            // texture stages bound to a real shadow map (GPU_SPIKES attribution)
     std::uint64_t tex_cpu_dxt = 0;              // DXT textures decoded to RGBA on the CPU (the renderer has no BC): 4-8x the bytes
     // Render-thread time (steady clock): vertex fetch + CPU transform, draw-state build (textures, combiners), and
     // the renderer's draw call. Measures whether moving vertex programs to the GPU pays (slice 2 item 7).
@@ -239,9 +243,15 @@ private:
     Log log_;
     Present present_;
     int trace_draws_ = 0;
+    // NGB_PGRAPH_GUARD_CLIP=<G> (guard_clip.hpp, opt-in diagnostic): every draw is transformed on the CPU and its
+    // in-front triangles beyond |xy/w| > G are clipped before the renderer sees them. 0: off (the default).
+    float guard_clip_ = guard_clip_from_env();
     bool state_only_ = false;
     KelvinStats st_;
     VpStats vps_;
+    // R4 transform A/B (transform_ab.hpp, opt-in): NGB_PGRAPH_CPU_SKIN and NGB_PGRAPH_W_MIN, read once.
+    bool cpu_skin_ = cpu_skin_from_env();
+    float w_min_ = w_min_from_env();
     std::map<std::uint32_t, std::uint64_t> unimpl_;
     // Keyed by the string literal's address: a hot draw path calls feature() per draw, so no std::string is built.
     std::unordered_map<const char*, std::uint64_t> features_;

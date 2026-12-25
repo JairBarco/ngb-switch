@@ -5,9 +5,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <utility>
 
 #include "../../devices/nv2a.hpp"
+#include "../../gfx/gpu_spikes.hpp"
+#include "../../gfx/image.hpp"
 #include "../../gfx/kelvin.hpp"
 #include "../../gfx/nv_renderer.hpp"
 #include "../../gfx/pipeline_cache.hpp"
@@ -104,12 +107,15 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // What the sampler reads from the decoder, captured on the decoding thread at the flip: with the render split the
     // sample runs on the record thread, after Kelvin has moved on to the next frame.
     struct FlipSnap {
+        bool cap_ref = false;   // this flip ends the captured frame (R5: write its reference image and settings)
         bool valid = false;
         gfx::KelvinStats ks;
         std::uint64_t vp_cpu_vertices = 0;
         std::string census;
     };
     std::function<void(const FlipSnap&)> sample_memory;
+    std::function<void(std::uint64_t, const Options::FrameReader&)> on_flip_cb;   // Options::on_flip (self-test); render thread
+    std::uint64_t flip_seq = 0;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_evicted_dead{0}, tex_cpu_dxt{0}, tex_bc_on{0}, shadow_pcf_shed{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
@@ -119,13 +125,16 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     std::chrono::steady_clock::time_point gpu_passes_at{}, started_at = std::chrono::steady_clock::now();
     int gpu_passes_secs = 0;
     pgraph::StageModulesByClass stage_cls;
+    gfx::GpuSpikes spikes;   // GPU_SPIKES: per presented frame GPU time over 33.3 / 50 ms, per scene class (render thread writes)
+    double spikes_gpu_ms = 0;
+    gfx::GpuSpikes::Snapshot spikes_prev{};   // the previous diag block's counts (main thread)
     std::string stage_classes = "none";   // stage_cls.format(), under census_mu
     std::atomic<std::uint64_t> st_pipes{0}, st_vs{0}, st_fs{0};
     // ADR 0041 render-thread phases (cumulative ns and counts), sampled on the render thread at each flip.
     std::atomic<std::uint64_t> ph_transform{0}, ph_state{0}, ph_tex_hash{0}, ph_renderer{0}, ph_draw{0}, ph_tex{0}, ph_pipe{0},
         ph_desc{0}, ph_fence{0}, ph_idle_waits{0}, ph_idle{0}, ph_targets{0}, ph_snap{0}, ph_submits{0}, ph_ring_flushes{0}, ph_draws{0}, ph_vertex_bytes{0}, ph_flips{0},
         ph_vp_gpu_draws{0}, ph_vp_cpu_vertices{0}, ph_gpu_us{0}, ph_upload{0}, ph_upload_bytes{0}, ph_staging_flushes{0},
-        ph_upload_deferred{0}, ph_movie_frames{0};
+        ph_upload_deferred{0}, ph_movie_frames{0}, ph_shadow_stages{0}, ph_blended{0};
     std::atomic<std::uint64_t> pc_recipes{0}, pc_skipped{0}, pc_prewarmed{0}, pc_ondemand{0}, pc_built{0}, pc_spec{0}, pc_uber{0}, pc_fallback{0}, pc_prewarm_us{0}, pc_queue{0}, pc_uber_built{0}, pc_skipdraw{0}, pc_sync{0}, pc_saves{0}, pc_compile_us{0}, pc_compile_max_us{0}, pc_sync_us{0}, pc_sync_max_us{0}, pc_wait{0}, pc_wait_us{0}, pc_wait_max_us{0}, pc_wait_timeouts{0}, pc_urgent{0}, pc_urgent_us{0}, pc_prewarm_left{0}, pc_prewarm_other{0}, pc_cache_loaded{0}, pc_cache_hits{0}, pc_cache_misses{0};
     std::atomic<const char*> pc_recipes_status{"none"};
     std::uint64_t shipped_recipes = 0;   // recipes merged from the shipped lists at start
@@ -165,6 +174,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
             scene_seen = sc;
             const int cls = static_cast<int>(sc & 15u);
             if (passes) vk.gpu_pass_table().close_scene(cls);
+            spikes.close_scene(cls);
             stage_cls.close_scene(cls, vk.stage_module_counts());
             std::string f = stage_cls.format();
             std::lock_guard<std::mutex> g(census_mu);
@@ -194,6 +204,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     // Decoding thread, from Kelvin's flip: present now, or (render split) queue the present behind the frame's draws.
     void on_flip(const gfx::NvSurface& s) {
         FlipSnap fs;
+        fs.cap_ref = capture.recording();
         if (sample_memory && kelvin) {
             fs.valid = true;
             fs.ks = kelvin->stats();
@@ -205,6 +216,17 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     }
     // Render thread (record thread with the split): the frame's snapshot or readback, on the real renderer.
     void present(const gfx::NvSurface& s, const FlipSnap& counters) {
+        if (on_flip_cb) {   // self-test only: the frame reader is built here, nothing reads until a checkpoint asks
+            const Options::FrameReader rd = [this, &s](std::vector<std::uint8_t>* rgba, int* w, int* h) {
+                gfx::Image img;
+                if (!renderer->read(s, &img) || img.w <= 0 || img.h <= 0) return false;
+                *rgba = std::move(img.rgba);
+                *w = img.w;
+                *h = img.h;
+                return true;
+            };
+            on_flip_cb(++flip_seq, rd);
+        }
         struct AtEnd {
             Impl* i;
             const FlipSnap& counters;
@@ -213,6 +235,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
                 if (i->sample_memory) i->sample_memory(counters);
             }
         } at_end{this, counters};
+        if (counters.cap_ref) write_capture_ref(s, counters);
         if (gpu_on.load(std::memory_order_acquire) && snap && kind_now.load(std::memory_order_relaxed) == Kind::Vulkan) {
             std::uint64_t avoid;
             {
@@ -251,9 +274,56 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         ++flips;
     }
 
+    // R5: the captured frame's surface (<path>.ref.png) and a settings/clock record (<path>.settings.txt), next to the
+    // capture. Render thread, once per armed capture (the capture's own write already hitches this frame).
+    std::mutex cap_mu;   // cap_path, cap_meta, cap_context
+    std::string cap_path, cap_meta;
+    std::function<std::string()> cap_context;
+    void write_capture_ref(const gfx::NvSurface& s, const FlipSnap& fs) {
+        std::string path, meta;
+        std::function<std::string()> ctx;
+        {
+            std::lock_guard<std::mutex> g(cap_mu);
+            path = cap_path;
+            meta = cap_meta;
+            ctx = cap_context;
+        }
+        if (path.empty()) return;
+        gfx::Image img;
+        const bool got = renderer->read(s, &img) && img.w > 0 && img.h > 0;
+        if (got) gfx::write_file_bytes(path + ".ref.png", gfx::encode_png(img));
+        gfx::NvQuality q;
+        {
+            std::lock_guard<std::mutex> g(slot_mu);
+            q = quality_pending;
+        }
+        char wall[32] = "?";
+        const std::time_t t = std::time(nullptr);
+        std::tm tmv{};
+        if (localtime_r(&t, &tmv)) std::strftime(wall, sizeof wall, "%Y-%m-%d %H:%M:%S", &tmv);
+        char b[512];
+        std::snprintf(b, sizeof b,
+                      "capture=%s\nmeta=%s\nwall=%s\nsteady_ms=%.1f\nrenderer=%s present=%s\n"
+                      "quality scale=%.3f msaa=%d anisotropy=%d lod_bias=%.2f shadow_maps=%d shadow_pcf=%d\n"
+                      "surface offset=0x%x guest=%dx%d ref=%s %dx%d\nflips=%llu\n",
+                      path.c_str(), meta.c_str(), wall, clock_ns ? static_cast<double>(clock_ns()) / 1e6 : 0.0,
+                      GameFrames::kind_name(kind_now.load(std::memory_order_relaxed)), gpu_on.load(std::memory_order_relaxed) ? "gpu" : "readback",
+                      q.scale, q.msaa, q.anisotropy, q.lod_bias, q.shadow_maps ? 1 : 0, q.shadow_pcf ? 1 : 0, s.color_offset, s.w,
+                      s.h, got ? "png" : "none", img.w, img.h, static_cast<unsigned long long>(flips));
+        std::string rec = b;
+        if (fs.valid) {
+            std::snprintf(b, sizeof b, "kelvin flips=%llu draws=%llu vertices=%llu\n", static_cast<unsigned long long>(fs.ks.flips),
+                          static_cast<unsigned long long>(fs.ks.draws), static_cast<unsigned long long>(fs.ks.vertices));
+            rec += b;
+        }
+        if (ctx) rec += ctx();
+        gfx::write_file_bytes(path + ".settings.txt", std::vector<std::uint8_t>(rec.begin(), rec.end()));
+    }
+
     void start(const Options& o) {
         kind_now.store(kind, std::memory_order_release);
         on_render_thread = o.on_render_thread;
+        on_flip_cb = o.on_flip;
         tap = std::make_unique<pgraph::PgraphTap>(pgraph::PgraphTap::Options{o.ring_log2, o.flip_wait_ms});
         split_off = o.split_off ? o.split_off : "env";
         if (o.split) {
@@ -333,6 +403,7 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
                     st(im->ph_vp_gpu_draws, ks.draws_vp_gpu);
                     st(im->ph_movie_frames, ks.movie_frames);
                     st(im->ph_vp_cpu_vertices, fs.vp_cpu_vertices);
+                    st(im->ph_shadow_stages, ks.shadow_stages);
                 }
                 st(im->ph_draw, w.ns_draw);
                 st(im->ph_tex, w.ns_tex);
@@ -350,6 +421,7 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
                 st(im->ph_staging_flushes, w.staging_flushes);
                 st(im->ph_upload_deferred, w.uploads_deferred);
                 st(im->ph_draws, w.draws);
+                st(im->ph_blended, w.blended_draws);
                 st(im->ph_vertex_bytes, w.vertex_bytes);
                 st(im->ph_gpu_us, static_cast<std::uint64_t>(w.gpu_ms * 1000.0));
             }
@@ -362,6 +434,10 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
                 std::string c = fs.census;
                 std::lock_guard<std::mutex> g(im->census_mu);
                 im->census.swap(c);
+            }
+            if (w.gpu_timed) {   // GPU_SPIKES: this frame's GPU time = what the completed submits added since the last flip
+                im->spikes.flip(w.gpu_ms - im->spikes_gpu_ms, ngb::prof::g_prof_active.load(std::memory_order_relaxed));
+                im->spikes_gpu_ms = w.gpu_ms;
             }
             im->scene_flip(*raw);
             const auto ps = raw->pipeline_stats_published();
@@ -412,6 +488,9 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
         set_snapshot_fn([raw](const gfx::NvSurface& s, std::uint64_t avoid, GpuFrameRef* out) {
             pgraph::GpuFrameHandle f;
             if (!raw->snapshot_frame(s, &f, avoid)) return false;
+            out->kind = f.kind;
+            out->aux[0] = f.aux[0];
+            out->aux[1] = f.aux[1];
             out->image = f.image;
             out->view = f.view;
             out->format = f.format;
@@ -553,6 +632,11 @@ void GameFrames::set_quality(const gfx::NvQuality& q) {
     std::lock_guard<std::mutex> g(impl_->slot_mu);
     impl_->quality_pending = q;
     impl_->quality_dirty = true;
+}
+
+GameFrames::QualityNow GameFrames::quality_requested() const {
+    std::lock_guard<std::mutex> g(impl_->slot_mu);
+    return {impl_->quality_pending.scale, impl_->quality_pending.msaa};
 }
 
 GameFrames::Kind GameFrames::kind() const { return impl_->kind_now.load(std::memory_order_acquire); }
@@ -698,6 +782,11 @@ std::string GameFrames::texture_bc_status() const {
     return "bc=0 reason=no-vulkan-renderer";
 }
 
+std::string GameFrames::gpu_spikes_lines(const char* prefix) {
+    // Without the profiler only the all class has frames (flip() feeds it alone); classes without frames print nothing.
+    return impl_->spikes.lines(prefix, impl_->spikes_prev);
+}
+
 std::string GameFrames::gpu_passes_report() const {
     std::lock_guard<std::mutex> g(impl_->census_mu);
     return impl_->gpu_passes;
@@ -765,6 +854,8 @@ GameFrames::RenderPhases GameFrames::render_phases() const {
     p.vp_gpu_draws = ld(impl_->ph_vp_gpu_draws);
     p.vp_cpu_vertices = ld(impl_->ph_vp_cpu_vertices);
     p.gpu_us = ld(impl_->ph_gpu_us);
+    p.shadow_stages = ld(impl_->ph_shadow_stages);
+    p.blended_draws = ld(impl_->ph_blended);
     p.movie_frames = ld(impl_->ph_movie_frames);
     p.upload_ns = ld(impl_->ph_upload);
     p.upload_bytes = ld(impl_->ph_upload_bytes);
@@ -844,7 +935,16 @@ pgraph::PgraphTap* GameFrames::tap() { return impl_->tap.get(); }
 
 namespace ngb::boot {
 bool GameFrames::arm_capture(const std::string& path, const std::string& meta) {
-    return impl_ && impl_->kelvin && impl_->capture.arm(path, meta);
+    if (!impl_ || !impl_->kelvin || !impl_->capture.arm(path, meta)) return false;
+    std::lock_guard<std::mutex> g(impl_->cap_mu);
+    impl_->cap_path = path;
+    impl_->cap_meta = meta;
+    return true;
+}
+void GameFrames::set_capture_context(std::function<std::string()> f) {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> g(impl_->cap_mu);
+    impl_->cap_context = std::move(f);
 }
 std::string GameFrames::capture_result() const { return impl_ ? impl_->capture.result() : std::string(); }
 std::uint64_t GameFrames::captures_finished() const { return impl_ ? impl_->capture.finished() : 0; }

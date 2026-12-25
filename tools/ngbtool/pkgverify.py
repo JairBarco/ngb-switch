@@ -26,7 +26,7 @@ import subprocess
 import zlib
 from typing import Callable, Dict, List, Optional
 
-from . import forwarder, package, paths, zpack
+from . import dkpack, forwarder, package, paths, zpack
 from . import recipes as recipes_mod
 
 APP = "/".join(("switch-sd",) + package.APP_DIR)        # switch-sd/switch/ngb-switch
@@ -76,7 +76,8 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
         dd = os.path.join(app, d)
         # rc10: cache/ may hold the shipped shader recipe list (checked against the manifest like every file)
         # rc10.1: and a pipeline-cache seed
-        shipped_names = (recipes_mod.SHIPPED_NAME, recipes_mod.SEED_NAME)
+        # and the deko3d combiner pack (dkpack.py)
+        shipped_names = (recipes_mod.SHIPPED_NAME, recipes_mod.SEED_NAME, dkpack.PACK_NAME)
         extra = [n for n in os.listdir(dd) if not (d == "cache" and n in shipped_names)] if os.path.isdir(dd) else []
         if extra:
             problems.append("%s/%s is not empty (%d entr%s): a package ships with empty saves/, cache/ and logs/; a "
@@ -94,6 +95,9 @@ def verify(package_dir: str, deep: bool = False, say: Callable[[str], None] = la
             recipes_mod.check_seed(seed)
         except (OSError, recipes_mod.RecipeError) as e:
             problems.append("bad pipeline cache seed %s/cache/%s: %s" % (APP, recipes_mod.SEED_NAME, e))
+    pack = os.path.join(app, "cache", dkpack.PACK_NAME)
+    if os.path.isfile(pack) and dkpack.pack_programs(pack) <= 0:
+        problems.append("bad deko3d combiner pack %s/cache/%s (no NGBD header or no programs)" % (APP, dkpack.PACK_NAME))
     for name in package.LEGAL_FILES:   # licences and third-party notices travel with the program (GPL, BSD notices)
         if not os.path.isfile(os.path.join(app, package.LEGAL_DIR, name)):
             problems.append("missing licence file %s/%s/%s" % (APP, package.LEGAL_DIR, name))
@@ -296,19 +300,20 @@ def verify_forwarder(root: str, m: dict) -> List[str]:
     if names and max(o + s for _, o, s in ents) != len(data):
         problems.append("ngb-switch.nsp: entry sizes do not add up to the file size")
     inp = fw.get("inputs_dir")
-    if inp and os.path.isdir(inp):
+    if inp and os.path.isdir(inp):  # NOSONAR inputs_dir is validated by checked_path just below
         try:
-            with open(os.path.join(inp, "romfs", "nextNroPath"), "rb") as fh:
+            inp = forwarder.checked_path(inp, "dir")
+            with open(os.path.join(inp, "romfs", "nextNroPath"), "rb") as fh:  # NOSONAR validated by checked_path
                 if fh.read() != forwarder.NRO_PATH.encode():
                     problems.append("forwarder input romfs/nextNroPath is not exactly %s" % forwarder.NRO_PATH)
-            with open(os.path.join(inp, "romfs", "nextArgv"), "rb") as fh:
+            with open(os.path.join(inp, "romfs", "nextArgv"), "rb") as fh:  # NOSONAR validated by checked_path
                 if fh.read() != forwarder.NRO_PATH.encode():
                     problems.append("forwarder input romfs/nextArgv is not exactly %s" % forwarder.NRO_PATH)
-            with open(os.path.join(inp, "control", "control.nacp"), "rb") as fh:
+            with open(os.path.join(inp, "control", "control.nacp"), "rb") as fh:  # NOSONAR validated by checked_path
                 nacp = forwarder.read_nacp(fh.read())
             if nacp != {"name": forwarder.TITLE_NAME, "author": forwarder.AUTHOR, "version": fw.get("display_version")}:
                 problems.append("forwarder input control.nacp fields differ from the expected title/author/version")
-        except OSError as e:
+        except (OSError, forwarder.ForwarderError) as e:
             problems.append("forwarder inputs unreadable: %s" % e)
     return problems
 

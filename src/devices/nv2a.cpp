@@ -44,6 +44,18 @@ PusherMode parse_pusher_mode(const char* s) {
     return s && std::strcmp(s, "async") == 0 ? PusherMode::Async : PusherMode::Sync;
 }
 
+bool parse_pusher_fast(const char* s) {
+    constexpr bool kPusherFastDefault = true;  // one-line revert: set to false (NGB_PUSHER_FAST=0 also turns it off)
+    return s && s[0] ? (s[0] == '1' && s[1] == '\0') : kPusherFastDefault;
+}
+
+const char* pusher_fast_diag(const char* s, char* buf, std::size_t cap) {
+    if (!s || !s[0]) return "PUSHER_FAST on (default)";
+    if (parse_pusher_fast(s)) return "PUSHER_FAST on (env)";
+    std::snprintf(buf, cap, "PUSHER_FAST off (env NGB_PUSHER_FAST=%s)", s);
+    return buf;
+}
+
 void set_method_tap(MethodTap* t) { g_tap.store(t, std::memory_order_release); }
 MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
 
@@ -377,8 +389,29 @@ Nv2a::RunEnd Nv2a::run_pusher_l(uint64_t budget, bool chunked, uint64_t* words) 
             end = RunEnd::Blocked;
             break;
         }
-        const uint32_t word = *wp;
         const uint32_t count = (state >> 18) & 0x7FF;
+        // NGB_PUSHER_FAST: a run of plain data words from the mapped page. The run stops where the per-word loop could
+        // stop or branch: the page end, PUT, the budget, and (async) the next 32-word lock-waiter poll, so every check
+        // below happens at the same word counts as before.
+        if (count >= 2 && fast_pull_ && get - seg_lo < seg_hi - seg_lo) {   // get in the mapped page: wp = seg + ...
+            uint64_t lim = std::min<uint64_t>({count, (seg_hi - get) >> 2, budget - n});
+            if (chunked) lim = std::min<uint64_t>(lim, 32 - (n & 31));
+            const uint32_t to_put = put_() - get;   // != 0 (checked above); bytes when PUT lies ahead in this page
+            if (to_put < (seg_hi - get)) lim = std::min<uint64_t>(lim, to_put >> 2);
+            if (lim >= 2) {
+                if (const uint32_t k = pull_run_l(wp, static_cast<uint32_t>(lim), state)) {
+                    get += 4 * k;
+                    fifo(PFIFO_CACHE1_DMA_GET) = get;
+                    n += k;
+                    if (chunked && (n & 31) == 0 && n < budget && mu_.has_waiter()) {
+                        lock_yields_.fetch_add(1, std::memory_order_relaxed);
+                        break;
+                    }
+                    continue;   // plain methods never set flip_hit_
+                }
+            }
+        }
+        const uint32_t word = *wp;
         if (count) {
             // Data word of the current method: one call of the puller.
             fifo(PFIFO_CACHE1_DMA_DATA_SHADOW) = word;
@@ -452,6 +485,8 @@ Nv2a::RunEnd Nv2a::run_pusher_l(uint64_t budget, bool chunked, uint64_t* words) 
     words_.fetch_add(n, std::memory_order_relaxed);
     methods_.fetch_add(methods_run_, std::memory_order_relaxed);
     methods_run_ = 0;
+    if (fast_run_) fast_words_.fetch_add(fast_run_, std::memory_order_relaxed);
+    fast_run_ = 0;
     running_ = false;
     if (words) *words = n;
     if (end == RunEnd::Budget && get_() == put_()) end = RunEnd::Done;
@@ -578,6 +613,60 @@ bool Nv2a::pull(uint32_t subch, uint32_t method, uint32_t param, bool non_inc) {
     if (MethodTap* t = method_tap()) t->method(m);
     fifo(PFIFO_CACHE1_STATUS) |= CACHE1_STATUS_LOW_MARK;
     return true;
+}
+
+// ---- NGB_PUSHER_FAST: runs of plain methods (RC13 C1) ----
+
+namespace {
+// True when pull() + pgraph_method() do nothing for (class, method) beyond the subchannel context copy, the record and
+// the counters: an engine method at 0x200 or above (no puller built-in, no SET_OBJECT, no object handle) that the stub
+// PGRAPH's switch does not act on. Keep in step with pgraph_method (tests/devices sweep every method both ways).
+bool plain_method(uint32_t cls, uint32_t method) {
+    if (method < 0x200) return false;
+    if (cls == kPattern) return method != PAT_SET_COLOR0;
+    if (cls != kKelvin) return true;
+    return method != K_SET_SEMAPHORE_OFFSET && method != K_BACK_END_WRITE_SEMAPHORE_RELEASE &&
+           method != K_SET_ZSTENCIL_CLEAR_VALUE && method != K_SET_COLOR_CLEAR_VALUE;
+}
+constexpr uint32_t kRunMax = 64;  // methods per run (one stack buffer)
+}  // namespace
+
+uint32_t Nv2a::pull_run_l(const uint32_t* wp, uint32_t max_words, uint32_t& state) {
+    // The checks pull() makes on every word, made once: no plain method changes any of them.
+    if (waiting_flip_) {
+        const uint32_t s = gr(PGRAPH_SURFACE);
+        if (((s >> 24) & 7) != ((s >> 20) & 7)) waiting_flip_ = false;
+    }
+    if (puller_stalled()) return 0;
+    const uint32_t subch = (state >> 13) & 7, count = (state >> 18) & 0x7FF;
+    const bool non_inc = state & DMA_STATE_NON_INC;
+    // The class pgraph_method would see after its context copy (CTX_SWITCH1 = the subchannel's CTX_CACHE1 word 0). The
+    // copy itself is made only once the run is known to hold a method: a word left to the per-word path (a puller
+    // built-in, for one) must find CTX_SWITCH1..5 as it would have without this attempt.
+    const uint32_t grclass = gr(PGRAPH_CTX_CACHE1 + 4 * subch) & 0xFF;
+    const uint32_t cls = ctx_switch_subch_ == subch ? gr(PGRAPH_CTX_SWITCH1) & 0xFF : grclass;
+    Nv2aMethod run[kRunMax];
+    uint32_t method = state & 0x1FFC, k = 0;
+    const uint32_t lim = std::min(max_words, kRunMax);
+    while (k < lim && plain_method(cls, method)) {
+        run[k] = Nv2aMethod{subch, grclass, method, wp[k], non_inc};
+        ++k;
+        if (!non_inc) method = (method + 4) & 0x1FFC;
+    }
+    if (!k) return 0;
+    if (ctx_switch_subch_ != subch) {   // pgraph_method's context copy, once for the run (one subchannel throughout)
+        for (uint32_t i = 0; i < 5; ++i) gr(PGRAPH_CTX_SWITCH1 + 4 * i) = gr(PGRAPH_CTX_CACHE1 + 0x20 * i + 4 * subch);
+        ctx_switch_subch_ = subch;
+    }
+    fifo(PFIFO_CACHE1_DMA_DATA_SHADOW) = wp[k - 1];
+    state = (state & ~(0x1FFCu | (0x7FFu << 18))) | method | ((count - k) << 18);
+    fifo(PFIFO_CACHE1_DMA_DCOUNT) += k;
+    methods_run_ += k;
+    fast_run_ += k;
+    if (ms_) ms_->methods(run, k);
+    if (MethodTap* t = method_tap()) t->methods(run, k);
+    fifo(PFIFO_CACHE1_STATUS) |= CACHE1_STATUS_LOW_MARK;
+    return k;
 }
 
 // ---- Stub PGRAPH: object binding and the synchronisation methods (xemu pgraph.c, (1)). ----
@@ -837,6 +926,7 @@ Nv2aStats Nv2a::stats() const {  // atomics only: no lock
     s.unmodelled = unknown_.total();
     s.words = r(words_);
     s.methods = r(methods_);
+    s.fast_words = r(fast_words_);
     s.jumps = r(jumps_);
     s.calls = r(calls_);
     s.returns = r(returns_);
@@ -1134,7 +1224,11 @@ void Nv2a::pusher_main() {
             prog_cv_.notify_all();
         }
         if (flip) {
-            if (MethodTap* tap = method_tap()) tap->after_flip(stop_);
+            if (MethodTap* tap = method_tap()) {
+                in_flip_wait_.store(true, std::memory_order_relaxed);
+                tap->after_flip(stop_);
+                in_flip_wait_.store(false, std::memory_order_relaxed);
+            }
         }
     }
     flush_idle();
