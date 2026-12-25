@@ -1457,8 +1457,7 @@ int main(int argc, char** argv) {
     {   // Settings > Experiments (Lab tab): the A/B switches of ngb-env.txt and Export logs (src/platform/env_edit.hpp, log_bundle.hpp).
         std::vector<std::string> launch;
         for (const overlay::Experiment& e : overlay::experiments()) {
-            const char* v = std::getenv(e.key);
-            launch.emplace_back(v ? v : "");
+            launch.emplace_back(overlay::experiment_launch_value(e, [](const char* k) { return std::getenv(k); }));
         }
         session.menu().set_experiment_values(launch);
         const std::string env_path = root + "/ngb-env.txt";
