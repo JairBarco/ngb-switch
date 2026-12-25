@@ -27,6 +27,9 @@
 #include "vblank.hpp"  // ADR 0040: --realtime
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
+#ifdef NGB_HOST_DKSHIM
+#include "dk_shim_backend.hpp"  // --renderer dk-shim (docs/research/DEKO3D-SHIM.md)
+#endif
 #include "pgraph_tap.hpp"   // --load render/gpu, --flip-log
 #include <atomic>
 #include <algorithm>
@@ -625,6 +628,7 @@ int main(int argc, char** argv) {
     // reads guest RAM from the audio thread whenever that runs) and a flip waits for the render thread without the
     // 50 ms bound (it otherwise lets the guest overwrite texture memory the render thread has not read yet).
     bool det_capture = false;
+    std::string renderer = "vulkan";   // --renderer vulkan|dk-shim (dk-shim: harness builds with NGB_HOST_DKSHIM)
     // --frame-log <csv> (ADR 0038, local): one row per vblank from --frame-log-from-ms: guest ms, CPU ns of the guest
     // thread since the previous row, CPU ns of the whole process since the previous row (the difference is the render,
     // audio and pusher threads). The stability suite turns these into estimated frame times; no game data in the file.
@@ -689,6 +693,7 @@ int main(int argc, char** argv) {
         else if (a == "--overlay-chord-frame" && v) overlay_chord_frame = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--boot-times") boot_times = true;
         else if (a == "--deterministic-capture") det_capture = true;
+        else if (a == "--renderer" && v) renderer = argv[++i];
         else if (a == "--frame-log" && v) frame_log_path = argv[++i];
         else if (a == "--frame-log-from-ms" && v) frame_log_from_ms = std::atoll(argv[++i]);
         else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
@@ -775,7 +780,7 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s --xbe <default.xbe> --root <dir with game/> [--time-limit-ms N] "
                                  "[--log <file>] [--no-fault-handler] [--console-memory] [--crash-handler] [--dump va,...] "
-                                 "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K]] [--sample-ms N] "
+                                 "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K] [--renderer vulkan|dk-shim]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
                                  "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
@@ -868,6 +873,17 @@ int main(int argc, char** argv) {
         fo.flip_wait_ms = det_capture ? 600000 : 50;
         fo.overlay_chord_frame = overlay_chord_frame;
         fo.prewarm_from = prewarm_from;
+        if (renderer == "dk-shim") {
+#ifdef NGB_HOST_DKSHIM
+            fo.open_native = ngb::hostboot::open_dk_shim;
+#else
+            std::fprintf(stderr, "--renderer dk-shim: this harness was built without the deko3d stand-in (NGB_HOST_DKSHIM=0)\n");
+            return 2;
+#endif
+        } else if (renderer != "vulkan") {
+            std::fprintf(stderr, "--renderer: vulkan or dk-shim\n");
+            return 2;
+        }
         frames = ngb::pgraph::HostFrames::start(fo, &err);
         if (!frames) {
             std::fprintf(stderr, "--frames: %s\n", err.c_str());
@@ -1080,6 +1096,9 @@ int main(int argc, char** argv) {
     if (frames_ready && frames) {
         frames->finish();   // _Exit below skips destructors: stop the render thread and save the pipeline cache
         std::printf("%s\n", frames->summary().c_str());
+#ifdef NGB_HOST_DKSHIM
+        if (renderer == "dk-shim") std::printf("%s\n", ngb::hostboot::dk_shim_summary().c_str());
+#endif
         // UNDER30 per scene class (docs/perf/UNDER30.md): the console diag's lines, from the same tap counters.
         // A fight input route (its file name contains "fight") reports its gameplay frames as cls=fight: the console has
         // no fight signal, the harness knows its route.

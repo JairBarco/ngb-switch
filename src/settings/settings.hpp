@@ -10,7 +10,7 @@
 
 namespace ngb::settings {
 
-constexpr int kConfigVersion = 18;
+constexpr int kConfigVersion = 19;
 
 enum class OperationMode { Handheld, Docked };
 enum class ProfileSelect { Auto, Handheld, Docked };  // Auto follows the console's operation mode
@@ -181,8 +181,16 @@ struct Overclock {
     OverclockProfile profile = OverclockProfile::Off;
 };
 
+// v19 (RC13 Cheats tab): only the player's preferences. The master switch is never stored: it is off at every launch. The
+// patch table itself lives in a user-local cheats.toml (settings/cheats.hpp), never in this file or in the repository.
+struct Cheats {
+    bool block_saves = true;   // while a cheat has been active this session, the game's save writes are refused
+    std::string rows;          // ids of the rows the player switched on, comma-separated (applied when the master switch goes on)
+};
+
 struct Settings {
     General general;
+    Cheats cheats;
     Overclock overclock;
     Input input;
     Audio audio;

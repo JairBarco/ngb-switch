@@ -1170,7 +1170,8 @@ int main(int argc, char** argv) {
             milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs) +
                                       " scratch_per_warp=" + std::to_string(dk->scratch_per_warp()) +
                                       " queue_mb=" + std::to_string((dk->queue_bytes() + (1u << 19)) >> 20) +
-                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20));
+                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20) +
+                                      " cmd_mb=" + std::to_string(sw::DkNvRenderer::kCmdBytes >> 20));
             return dk;
 #else
             *err = "not built in";
@@ -1347,6 +1348,11 @@ int main(int argc, char** argv) {
     sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
     sc.renderer_fell_back = renderer_fell_back;
+    bool restart_wanted = false;   // the Renderer row's "Save and restart": chain-load this NRO after the normal exit
+    sc.restart = [&restart_wanted] {
+        restart_wanted = true;
+        return static_cast<bool>(envHasNextLoad());
+    };
     sc.caps.renderer_choice = dk_built;   // the Renderer row only where deko3d is built in
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
@@ -2820,6 +2826,9 @@ int main(int argc, char** argv) {
         if (gpu_path) {
             presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                 pgraph::GpuFrameHandle f;
+                f.kind = gpu_frame.kind;
+                f.aux[0] = gpu_frame.aux[0];
+                f.aux[1] = gpu_frame.aux[1];
                 f.image = gpu_frame.image;
                 f.view = gpu_frame.view;
                 f.format = gpu_frame.format;
@@ -3107,5 +3116,8 @@ int main(int argc, char** argv) {
     diag_log.close();
     ml.close();
     boot_progress_stop();
+    if (restart_wanted && rc == 0) {   // after every shutdown step: the loader starts this NRO again (count 0: a fresh launch)
+        std::fprintf(stderr, "RESTART requested from the menu: next_load=%d\n", set_next_load_self(argv0, 0) ? 1 : 0);
+    }
     return rc;   // the boot thread (if still running) dies with the process
 }

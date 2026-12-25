@@ -423,6 +423,9 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
         set_snapshot_fn([raw](const gfx::NvSurface& s, std::uint64_t avoid, GpuFrameRef* out) {
             pgraph::GpuFrameHandle f;
             if (!raw->snapshot_frame(s, &f, avoid)) return false;
+            out->kind = f.kind;
+            out->aux[0] = f.aux[0];
+            out->aux[1] = f.aux[1];
             out->image = f.image;
             out->view = f.view;
             out->format = f.format;
