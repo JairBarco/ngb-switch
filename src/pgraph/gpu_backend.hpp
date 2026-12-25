@@ -58,7 +58,12 @@ inline GpuBackendChoice choose_gpu_backend(const char* env, bool deko3d_built) {
 
 // A presented colour surface kept on the GPU, with the backend's handles as integers. Vulkan: image = VkImage,
 // view = VkImageView, format = VkFormat, layout = VkImageLayout. Only the presenter of the same backend reads them.
+// Opaque to everything in between: `kind` says whose handles these are (a GpuBackendKind value; 0 = Vulkan, so a frame that
+// never sets it reads as Vulkan, as before) and `aux` holds up to two more handles a backend needs (deko3d: the DkImage
+// and its memory block or fence; unused, zero, on Vulkan). A consumer of another kind than its own must not touch them.
 struct GpuFrameHandle {
+    std::uint32_t kind = 0;
+    std::uint64_t aux[2] = {0, 0};
     std::uint64_t image = 0, view = 0;
     std::uint32_t format = 0, layout = 0;
     int w = 0, h = 0;
@@ -171,6 +176,14 @@ struct GpuWorkCounters {
     std::uint64_t targets_parked = 0, targets_reused = 0;   // rc11: size changes parked / taken back without a drain
 };
 
+// Device memory a backend holds in blocks of its own besides the rings, targets and textures it already reports (deko3d:
+// command memory and the data blocks the draws read). `valid` false: the backend has nothing to add (Vulkan), the owner leaves its
+// ledger rows alone. Read on the render thread after each flip (cheap, no locks needed beyond the backend's own).
+struct GpuMemoryBlocks {
+    std::uint64_t cmd = 0, data = 0;
+    bool valid = false;
+};
+
 class GpuBackend : public gfx::NvRenderer {
 public:
     virtual GpuBackendKind kind() const = 0;
@@ -205,6 +218,9 @@ public:
     virtual std::uint64_t texture_bytes() const = 0;
     virtual std::uint64_t ring_bytes() const = 0;
     virtual std::uint64_t target_bytes() const = 0;
+    // The hook for a backend with extra device memory blocks (deko3d fills cmd and data; textures and targets stay in
+    // texture_bytes() and target_bytes()). Default: nothing to report. Feeds the memory ledger rows gpu_cmd and gpu_data.
+    virtual GpuMemoryBlocks memory_blocks() const { return {}; }
 
     // Counters (render thread) and the optional per-pass GPU timing.
     virtual const GpuWorkCounters& work() const = 0;

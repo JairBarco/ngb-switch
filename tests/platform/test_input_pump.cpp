@@ -63,6 +63,15 @@ TEST(filter_blocks_strips_the_chord_and_swallows) {
     CHECK(InputPump::game_buttons(f, SW_A | SW_B) == (SW_A | SW_B));
     CHECK(InputPump::game_buttons(f, SW_MINUS | SW_R | SW_A) == SW_A);   // whole chord held: stripped
     CHECK(InputPump::game_buttons(f, SW_R | SW_A) == (SW_R | SW_A));     // partial chord passes
+    // RC13 cheats kill chord: unarmed it is ordinary input; armed and fully held the three buttons vanish (Back cannot skip a scene),
+    // a partial hold passes, and a custom overlay chord that is a subset of it cannot be seen by the game either.
+    CHECK(InputPump::game_buttons(f, kCheatKillChord | SW_A) == (kCheatKillChord | SW_A));
+    f.kill_chord = kCheatKillChord;
+    CHECK(InputPump::game_buttons(f, kCheatKillChord | SW_A) == SW_A);
+    CHECK(InputPump::game_buttons(f, SW_ZL | SW_ZR | SW_A) == (SW_ZL | SW_ZR | SW_A));
+    f.chord = SW_MINUS | SW_ZL;
+    CHECK(InputPump::game_buttons(f, kCheatKillChord) == 0);
+    f.kill_chord = 0;
     f.swallow = SW_B;
     CHECK(InputPump::game_buttons(f, SW_A | SW_B) == SW_A);
     f.block = true;

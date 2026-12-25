@@ -59,6 +59,12 @@ struct Config {
     bool (*device_busy)(void* device_user) = nullptr;
     void (*device_wait)(void* device_user, int64_t max_wall_ns) = nullptr;
     uint64_t (*device_progress)(void* device_user) = nullptr;  // optional: a counter that changes on device progress
+    // Optional, counters only (RC13 C2): what the device is doing when a device wait starts, 0..kDeviceWaitKinds-1
+    // (the meaning is the device's: rt_boot names them). Each wait's wall time is added to
+    // Stats::device_wait_kind_ns[kind]; out-of-range kinds count as 0. Null = no split (Stats unchanged). Same
+    // threading rule as the hooks above; it must not block.
+    static constexpr int kDeviceWaitKinds = 4;
+    int (*device_wait_kind)(void* device_user) = nullptr;
     void* device_user = nullptr;
     // < 0: never give up while the device is busy (progress only). Deterministic captures use it: a wall-clock give-up
     // fires when the host is loaded (the pusher thread starved for 2 s) and moves guest time, so the capture would
@@ -99,6 +105,7 @@ struct Stats {
     uint64_t device_waits = 0;          // device_wait() calls (ADR 0033)
     uint64_t device_wait_timeouts = 0;  // times the device was given up for lack of progress
     uint64_t device_hold_releases = 0;  // times the hold cap (device_hold_ns) let the clock move on past a busy device
+    int64_t device_wait_kind_ns[Config::kDeviceWaitKinds] = {};  // wall time of device waits by Config::device_wait_kind
     int64_t idle_ns = 0;
     int64_t max_ready_latency_ns = 0;     // readied -> running, any reason
     int64_t max_async_latency_ns = 0;     // readied by timer/DPC/ISR above the running thread -> running
