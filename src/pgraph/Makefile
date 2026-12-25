@@ -196,7 +196,8 @@ tsan:
 # against the Vulkan renderer (docs/research/DEKO3D-SHIM.md). Captures hold game data: local only.
 $(BUILD)/ngb-dk-replay: $(T)/dk_replay.cpp ../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) $(DKSHIM_HDR) $(DKSHIM_GEN) vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) \
 		$(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
-		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
+		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h \
+		$(BUILD)/gen/overlay_vert_spv.h $(BUILD)/gen/overlay_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers -Idkshim -I$(BUILD)/gen/dkshim $(INC) $(T)/dk_replay.cpp \
 		../switch/gfx_dk/dk_renderer.cpp $(DKSHIM_SRC) vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 dk-replay: $(BUILD)/ngb-dk-replay
