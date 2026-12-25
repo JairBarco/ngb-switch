@@ -3,12 +3,15 @@
 // Opt-in diagnostic for the Ryu broken-look console A/B: NGB_PGRAPH_GUARD_CLIP=<G> (G >= 1, in NDC units; unset or
 // invalid: off). Triangles entirely in front of the eye (every w > 0) with a vertex beyond |x/w| > G or |y/w| > G are
 // clipped against |x|, |y| <= G w before any renderer sees them, so no GPU has to clip coordinates far outside its
-// guard band (the scene draws of fight-12720 reach |xy/w| ~ 1600, about 570,000 pixels off-screen). A triangle that
-// crosses the eye plane with such a vertex is clipped too, first against the CPU reference's own near plane
-// (w >= kNvNearW): its visible part lies there anyway. Every attribute is interpolated linearly in clip space
-// (perspective-correct, as a GPU's own clipper does), the winding is kept, and a triangle wholly outside |xy| <= G w
-// (wholly off-screen, since G >= 1) is dropped. Triangles with no vertex beyond the band (on screen, wholly behind the
-// eye, or crossing it on screen) are left as they are. Backend-independent: Kelvin applies it, for every renderer.
+// guard band (the scene draws of fight-12720 reach |xy/w| ~ 1600, about 570,000 pixels off-screen). Every triangle
+// that crosses the eye plane is clipped too, first against the CPU reference's own near plane (w >= kNvNearW, its
+// visible part lies there anyway), then against the band: a renderer's own near clip would otherwise make a vertex at
+// w ~ near out of a behind-the-eye vertex with a huge |x| or |y|, i.e. the same flung vertex (Lex/UI review, #503).
+// Every attribute is interpolated linearly in clip space (perspective-correct, as a GPU's own clipper does), the
+// winding is kept, and a triangle wholly outside |xy| <= G w (wholly off-screen, since G >= 1) is dropped. Triangles
+// wholly in front of the eye and inside the band, and triangles wholly behind it, are left as they are. So no vertex
+// the clip emits, and no vertex a renderer's near clip can make, lies beyond the band. Backend-independent: Kelvin
+// applies it, for every renderer.
 #pragma once
 #include <cmath>
 #include <cstdint>
@@ -40,11 +43,13 @@ inline std::size_t guard_clip(std::vector<NvVertex>& v, std::vector<std::uint32_
     auto finite = [](const NvVertex& p) {
         return std::isfinite(p.pos[0]) && std::isfinite(p.pos[1]) && std::isfinite(p.pos[2]) && std::isfinite(p.pos[3]);
     };
-    // Needs the clip: every position finite and a vertex in front of the eye beyond the band.
+    // Needs the clip: every position finite, and a vertex in front of the eye beyond the band, or the triangle crossing
+    // the near plane (some vertices in front of it, some not).
     auto needs = [&](const NvVertex& a, const NvVertex& b, const NvVertex& c) {
         if (!finite(a) || !finite(b) || !finite(c)) return false;
         auto far = [&](const NvVertex& p) { return p.pos[3] > 0.0f && beyond(p); };
-        return far(a) || far(b) || far(c);
+        const int front = (a.pos[3] >= kNvNearW) + (b.pos[3] >= kNvNearW) + (c.pos[3] >= kNvNearW);
+        return far(a) || far(b) || far(c) || (front > 0 && front < 3);
     };
     std::size_t first = idx.size();   // the first triangle that needs a clip: nothing is copied before it
     for (std::size_t t = 0; t + 2 < idx.size(); t += 3) {

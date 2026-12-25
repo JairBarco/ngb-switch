@@ -133,19 +133,15 @@ void capture_check(const char* path) {
         guard_clip(cv, ci, 8.0f);
         tris_in += d.idx.size() / 3;
         tris_out += ci.size() / 3;
+        // Every emitted triangle not wholly behind the eye: in front of the near plane and inside the band.
         bool ok = true;
-        for (std::uint32_t i : ci) {
-            const NvVertex& p = cv[i];
-            if (p.pos[3] <= 0) continue;   // an untouched triangle behind or crossing the eye plane on screen
-            ok = ok && std::fabs(p.pos[0]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f && std::fabs(p.pos[1]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f;
+        for (std::size_t t = 0; t + 2 < ci.size(); t += 3) {
+            const NvVertex* tri[3] = {&cv[ci[t]], &cv[ci[t + 1]], &cv[ci[t + 2]]};
+            if (tri[0]->pos[3] < kNvNearW && tri[1]->pos[3] < kNvNearW && tri[2]->pos[3] < kNvNearW) continue;
+            for (const NvVertex* p : tri)
+                ok = ok && p->pos[3] >= kNvNearW * 0.999f && std::fabs(p->pos[0]) <= 8.0f * p->pos[3] * 1.0001f + 1e-6f &&
+                     std::fabs(p->pos[1]) <= 8.0f * p->pos[3] * 1.0001f + 1e-6f;
         }
-        // Vertices of untouched triangles may still be far (no vertex in front beyond the band): only clipped output is checked.
-        for (std::size_t t = 0; t + 2 < ci.size(); t += 3)
-            if (ci[t] >= d.v.size())   // a triangle the clip made
-                for (int k = 0; k < 3; ++k) {
-                    const NvVertex& p = cv[ci[t + k]];
-                    ok = ok && p.pos[3] >= kNvNearW * 0.999f;
-                }
         bounds_ok += ok ? 1 : 0;
         const CompareResult r = compare_images(render_state(d.s, d.st, cv, ci), render_state(d.s, d.st, d.v, d.idx), nullptr, 1);
         same += !r.size_mismatch && r.over_tolerance == 0 ? 1 : 0;
@@ -196,8 +192,28 @@ int main() {
         std::vector<NvVertex> vs = {v(9, 0, 1), v(12, 1, 1), v(10, -1, 1), v(0, 0, -1), v(0.5f, 0, 1), v(0, 0.5f, 1),
                                     v(0, 0, -1), v(1, 0, -2), v(0, 1, -1)};
         std::vector<std::uint32_t> idx = {0, 1, 2, 3, 4, 5, 6, 7, 8};
-        check(guard_clip(vs, idx, 8.0f) == 1 && idx == std::vector<std::uint32_t>({3, 4, 5, 6, 7, 8}),
-              "off-screen dropped; on-screen eye-plane crossing and behind-the-eye kept");
+        // The crossing one (3, 4, 5) is near-clipped now; the behind-the-eye one (6, 7, 8) stays as it was, last.
+        check(guard_clip(vs, idx, 8.0f) == 2 && idx.size() >= 6 && idx[idx.size() - 3] == 6 && idx[idx.size() - 2] == 7 &&
+                  idx.back() == 8,
+              "off-screen dropped; eye-plane crossing near-clipped; behind-the-eye kept");
+    }
+    {   // Lex/UI review: front vertices inside the band, a behind-the-eye vertex with a huge |x|. The renderer's near clip
+        // would make a vertex at w ~ near with |x/w| huge; the clip near-clips first, so nothing emitted is beyond the band.
+        std::vector<NvVertex> vs = {v(-0.3f, -0.4f, 1, 1), v(0.5f, -0.2f, 1, 0), v(5000, 0.3f, -0.01f, 0.5f)};
+        std::vector<std::uint32_t> idx = {0, 1, 2};
+        const Image want = render(vs, idx);
+        std::vector<NvVertex> cv = vs;
+        std::vector<std::uint32_t> ci = idx;
+        check(guard_clip(cv, ci, 8.0f) == 1 && !ci.empty(), "behind-the-eye flung vertex: crossing triangle clipped");
+        bool ok = true;
+        for (std::uint32_t i : ci) {
+            const NvVertex& p = cv[i];
+            ok = ok && p.pos[3] >= kNvNearW * 0.999f && std::fabs(p.pos[0]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f &&
+                 std::fabs(p.pos[1]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f;
+        }
+        check(ok, "no emitted vertex beyond the band or behind the near plane");
+        const CompareResult c = compare_images(render(cv, ci), want, nullptr, 1);
+        check(!c.size_mismatch && c.over_tolerance == 0, "behind-the-eye flung vertex: same on-screen pixels (CPU reference)");
     }
     {   // Crossing the eye plane with a flung front vertex: clipped to w >= kNvNearW and the band, same on-screen pixels.
         std::vector<NvVertex> vs = {v(-0.3f, -0.4f, -1, 1), v(0.6f, -0.5f, 1, 0), v(20, 0.9f, 0.01f, 0.5f)};
