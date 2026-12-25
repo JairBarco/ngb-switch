@@ -69,6 +69,7 @@ TEST(chain_of_three_launches) {
         Session s(c, default_modes(), b, sd, kDir);
         CHECK(s.begin(0) && s.mode_id() == "M0");
         CHECK(sd.env["NGB_GFX_BACKEND"] == "deko3d" && sd.env["NGB_GFX_DEKO3D_FAIL"] == "1");
+        CHECK(sd.env["NGB_GAME_SPEED"] == "measure" && sd.env["NGB_PUSHER"] == "sync");   // fixed speed, deterministic
         CHECK(s.pad(0, 1100).buttons != 0 && s.pad(0, 2000).buttons == 0 && s.has_route());
         s.on_backend("requested=deko3d open=fail error=\"forced by NGB_GFX_DEKO3D_FAIL\" fallback=vulkan active=vulkan");
         for (std::uint64_t f = 1; f <= 4; ++f) s.on_flip(f, 100 * std::int64_t(f), frame);
