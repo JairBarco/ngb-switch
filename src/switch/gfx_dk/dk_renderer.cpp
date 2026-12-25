@@ -228,8 +228,13 @@ bool DkNvRenderer::open() {
     code_mem_ = block(kCodeBytes, cpu_gpu | DkMemBlockFlags_Code);
     cmd_mem_ = block(kCmdBytes, cpu_gpu);
     data_mem_ = block(kDataBytes, cpu_gpu);
-    // The descriptor sets, then two timestamp reports (start and end of the command list in flight).
-    desc_mem_ = block(kTsOffset + kMaxCtx * 2 * dkts::kReportBytes, cpu_gpu);
+    // The descriptor sets, then per context two timestamp reports (start and end of its command list) and, with
+    // NGB_PGRAPH_GPU_PASSES=1, one report per segment start (gpu_pass_prof.hpp).
+    {
+        const char* pe = std::getenv("NGB_PGRAPH_GPU_PASSES");
+        pass_marks_ = pe && pe[0] == '1' ? kPassMarks : 0;
+    }
+    desc_mem_ = block(kTsOffset + kMaxCtx * (2 + pass_marks_) * dkts::kReportBytes, cpu_gpu);
     if (!code_mem_ || !cmd_mem_ || !data_mem_ || !desc_mem_ || !ok_) return close(), fail("dkMemBlockCreate");
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev_);
@@ -521,6 +526,7 @@ DkNvRenderer::Img* DkNvRenderer::draw_target(const NvSurface& s) {
         target_bytes_ += im.bytes;
         it = mstargets_.emplace(k, im).first;
         // Starts black, as on Vulkan (a partial first draw must not show garbage).
+        gpu_mark(pgraph::GpuSeg::ClearImage, &it->second);
         DkImageView v;
         dkImageViewDefaults(&v, &it->second.image);
         dkCmdBufBindRenderTarget(cmd_, &v, nullptr);
@@ -541,6 +547,7 @@ void DkNvRenderer::resolve(std::uint32_t color_offset, int w, int h) {
     DkImageView src, dst;
     dkImageViewDefaults(&src, &ms->second.image);
     dkImageViewDefaults(&dst, &one->second.image);
+    gpu_mark(pgraph::GpuSeg::Resolve, &ms->second);
     dkCmdBufBarrier(cmd_, DkBarrier_Fragments, 0);
     dkCmdBufResolveImage(cmd_, &src, &dst);
     dkCmdBufBarrier(cmd_, DkBarrier_Full, DkInvalidateFlags_Image);
@@ -766,6 +773,7 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
         v.mipLevelCount = 1;
         const DkCopyBuf src{a, 0, 0};
         const DkImageRect r{0, 0, 0, lw, lh, 1};   // texels; deko3d converts to blocks for BC formats
+        upload_mark();
         dkCmdBufCopyBufferToImage(cmd_, &src, &v, &r, 0);
         recorded_ = true;
         work_.upload_bytes += lbytes;
@@ -841,11 +849,60 @@ void DkNvRenderer::add_mem_cb(void* user, DkCmdBuf cmdbuf, std::size_t min_bytes
         dkCmdBufAddMemory(cmdbuf, self->cmd_mem_, off, kCmdSlice);
 }
 
-// The start report of the next command list (it is not a recorded draw: an empty list is still never submitted).
-void DkNvRenderer::stamp_start() { dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, ts_addr(cur_, 0)); }
+// The start report of the next command list (it is not a recorded draw: an empty list is still never submitted), and
+// with per-pass profiling its first segment (marks of a list that was never submitted are dropped here).
+void DkNvRenderer::stamp_start() {
+    dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, ts_addr(cur_, 0));
+    segs_[cur_].clear();
+    seg_color_ = seg_z_ = nullptr;
+    if (pass_marks_) gpu_mark(pgraph::GpuSeg::Other);
+}
 
-DkGpuAddr DkNvRenderer::ts_addr(int ctx, int which) const {
-    return dkMemBlockGetGpuAddr(desc_mem_) + kTsOffset + static_cast<std::uint32_t>(2 * ctx + which) * dkts::kReportBytes;
+// Report `which` of context `ctx`: 0 start, 1 end, 2.. segment starts.
+DkGpuAddr DkNvRenderer::ts_addr(int ctx, std::uint32_t which) const {
+    return dkMemBlockGetGpuAddr(desc_mem_) + kTsOffset +
+           (static_cast<std::uint32_t>(ctx) * (2 + pass_marks_) + which) * dkts::kReportBytes;
+}
+
+// Per-pass GPU time (NGB_PGRAPH_GPU_PASSES=1): a timestamp report at every boundary between GPU work items (a target
+// bound, a texture or movie upload, an MSAA resolve, a clear on creation, a copy, a readback, movie FSR). deko3d has no
+// render passes, so a report may sit between two draws of one target (an upload in between): the target's work is
+// then two segments of the same class. Off: nothing is written.
+void DkNvRenderer::gpu_mark(pgraph::GpuSeg kind, const Img* im, const Img* z) {
+    if (!pass_marks_) return;
+    std::vector<pgraph::GpuSegMeta>& segs = segs_[cur_];
+    if (segs.size() >= pass_marks_) {
+        pass_stats_.note_overflow();
+        return;
+    }
+    dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, ts_addr(cur_, 2 + static_cast<std::uint32_t>(segs.size())));
+    pgraph::GpuSegMeta m;
+    m.kind = kind;
+    if (im) {
+        m.w = im->w;
+        m.h = im->h;
+        m.samples = static_cast<std::uint8_t>(im->samples);
+    }
+    m.depth = z != nullptr;
+    segs.push_back(m);
+    seg_color_ = kind == pgraph::GpuSeg::Pass ? im : nullptr;
+    seg_z_ = kind == pgraph::GpuSeg::Pass ? z : nullptr;
+}
+
+// Context i's segments once its fence signalled: each runs from its report to the next one's (the last to the list's
+// end report). A report not written or running backwards counts as zero (dkts::elapsed_ms).
+void DkNvRenderer::collect_passes(int i, const std::uint8_t* ts) {
+    std::vector<pgraph::GpuSegMeta>& segs = segs_[i];
+    const std::uint8_t* marks = ts + 2 * dkts::kReportBytes;
+    const std::uint64_t end = dkts::stamp(ts + dkts::kReportBytes);
+    for (std::size_t k = 0; k < segs.size(); ++k) {
+        const std::uint64_t a = dkts::stamp(marks + k * dkts::kReportBytes);
+        const std::uint64_t b = k + 1 < segs.size() ? dkts::stamp(marks + (k + 1) * dkts::kReportBytes) : end;
+        const double ms = dkts::elapsed_ms(a, std::min(b, end));
+        pass_stats_.add(segs[k], ms);
+        pass_table_.add(segs[k], ms);
+    }
+    segs.clear();
 }
 
 bool DkNvRenderer::wait_ctx(int i) {
@@ -859,8 +916,10 @@ bool DkNvRenderer::wait_ctx(int i) {
     completed_ = std::max(completed_, c.serial);
     reap();   // retired targets whose last submit is done
     // The list's GPU time: both its reports are written once its fence signalled.
-    const auto* ts = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(desc_mem_)) + kTsOffset + 2 * i * dkts::kReportBytes;
+    const auto* ts = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(desc_mem_)) + kTsOffset +
+                     static_cast<std::size_t>(i) * (2 + pass_marks_) * dkts::kReportBytes;
     work_.gpu_ms += dkts::elapsed_ms(dkts::stamp(ts), dkts::stamp(ts + dkts::kReportBytes));
+    if (pass_marks_) collect_passes(i, ts);
     ++work_.gpu_submits;
     work_.gpu_timed = true;
     return ok_;
@@ -910,6 +969,8 @@ bool DkNvRenderer::flush() {
 }
 
 void DkNvRenderer::bind_targets(Img* color, Img* z) {
+    // A new segment when the target changes or other work (an upload) came in between.
+    if (pass_marks_ && (seg_color_ != color || seg_z_ != z)) gpu_mark(pgraph::GpuSeg::Pass, color, z);
     if (bound_color_ == color && bound_z_ == z) return;
     DkImageView cv, zv;
     dkImageViewDefaults(&cv, &color->image);
@@ -951,6 +1012,7 @@ void DkNvRenderer::clear(const NvSurface& s, const IRect& rect, const gfx::Vec4&
     if (!set_target_scissor(s, IRect{x0, y0, x1, y1}, *tgt)) return;
     if (tgt != one) tgt->ms_dirty = true;
     // channel_mask bit 0 R, 1 G, 2 B, 3 A: DkColorMask's order.
+    if (pgraph::GpuSegMeta* g = gpu_seg()) ++g->att_clears;
     dkCmdBufClearColorFloat(cmd_, 0, channel_mask & 0xF, static_cast<float>(c.r), static_cast<float>(c.g), static_cast<float>(c.b),
                             static_cast<float>(c.a));
     tgt->drawn = submits_ + 1;
@@ -967,6 +1029,7 @@ void DkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     if (x1 <= x0 || y1 <= y0) return;
     bind_targets(tgt, z);
     if (!set_target_scissor(s, IRect{x0, y0, x1, y1}, *tgt)) return;
+    if (pgraph::GpuSegMeta* g = gpu_seg()) ++g->att_clears;
     dkCmdBufClearDepthStencil(cmd_, depth, std::clamp(d, 0.0f, 1.0f), stencil && s.has_stencil() ? 0xFF : 0x00, st);
     recorded_ = true;
 }
@@ -1296,6 +1359,11 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     recorded_ = true;
     ++work_.draws;
     if (st.blend.enable) ++work_.blended_draws;   // GPU_SPIKES attribution, as on Vulkan
+    if (pgraph::GpuSegMeta* g = gpu_seg()) {
+        ++g->draws;
+        if (st.blend.enable) ++g->blended;
+        if (fs == &fs_ || fs == &bump_fs_) ++g->uber;
+    }
     if (ff) ++work_.ff_draws;
     if (vp) ++work_.vp_draws;
 }
@@ -1357,6 +1425,7 @@ DkNvRenderer::Img* DkNvRenderer::movie_texture(const gfx::NvTexture& t) {
     dkImageViewDefaults(&v, &sl->im.image);
     const DkCopyBuf src{a, 0, 0};
     const DkImageRect r{0, 0, 0, static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h), 1};
+    upload_mark();
     dkCmdBufCopyBufferToImage(cmd_, &src, &v, &r, 0);
     recorded_ = true;
     work_.upload_bytes += bytes;
@@ -1462,6 +1531,7 @@ DkNvRenderer::Img* DkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
     if (!fsr_mid_live_ && !(fsr_mid_live_ = movie_image(ow, oh, &fsr_mid_))) return nullptr;
     if (!sl.up_live && !(sl.up_live = movie_image(ow, oh, &sl.up))) return nullptr;
     const mv::FsrParams p = mv::fsr_params(t.w, t.h, ow, oh);
+    gpu_mark(pgraph::GpuSeg::MovieFsr, &sl.up);
     fsr_pass(&fsr_mid_, &easu_fs_, &sl.im, p);
     fsr_pass(&sl.up, &rcas_fs_, &fsr_mid_, p);
     sl.up_hash = sl.hash;
@@ -1518,6 +1588,7 @@ bool DkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     dkImageViewDefaults(&v, &im.image);
     const DkImageRect r{0, 0, 0, static_cast<std::uint32_t>(im.w), static_cast<std::uint32_t>(im.h), 1};
     const DkCopyBuf dst{a, 0, 0};
+    gpu_mark(pgraph::GpuSeg::Readback, &im);
     dkCmdBufCopyImageToBuffer(cmd_, &v, &r, &dst, 0);
     recorded_ = true;
     const std::uint32_t at = static_cast<std::uint32_t>(a - dkMemBlockGetGpuAddr(data_mem_));
@@ -1576,6 +1647,7 @@ bool DkNvRenderer::snapshot_frame(const NvSurface& s, pgraph::GpuFrameHandle* ou
     dkImageViewDefaults(&sv, &src.image);
     dkImageViewDefaults(&dv, &p.im.image);
     const DkImageRect r{0, 0, 0, static_cast<std::uint32_t>(src.w), static_cast<std::uint32_t>(src.h), 1};
+    gpu_mark(pgraph::GpuSeg::Copy, &src);
     dkCmdBufCopyImage(cmd_, &sv, &r, &dv, &r, 0);
     recorded_ = true;
     if (!flush()) {
@@ -1623,6 +1695,7 @@ bool DkNvRenderer::present_surface(const NvSurface& s) {
     dkImageViewDefaults(&dst, &swap_img_[static_cast<std::size_t>(slot)].image);
     const DkImageRect sr{0, 0, 0, static_cast<std::uint32_t>(it->second.w), static_cast<std::uint32_t>(it->second.h), 1};
     const DkImageRect dr{0, 0, 0, static_cast<std::uint32_t>(swap_w_), static_cast<std::uint32_t>(swap_h_), 1};
+    gpu_mark(pgraph::GpuSeg::Copy, &it->second);
     dkCmdBufBlitImage(cmd_, &src, &sr, &dst, &dr, DkBlitFlag_FilterLinear, 0);
     recorded_ = true;
     if (!flush()) return false;

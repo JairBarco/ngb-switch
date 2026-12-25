@@ -31,6 +31,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace ngb::gfx;
@@ -471,6 +472,40 @@ int main() {
                 static_cast<unsigned long long>(st.pipelines), static_cast<unsigned long long>(st.images),
                 static_cast<unsigned long long>(st.cmd_bytes_peak), static_cast<unsigned long long>(st.uninit_descriptors), gaps);
     dk.close();
+    {   // Per-pass GPU time (NGB_PGRAPH_GPU_PASSES=1, read at open): every draw lands in a segment, passes are sized by
+        // their target, and the console table has the run as class "all". The stand-in's timestamps are host time.
+        setenv("NGB_PGRAPH_GPU_PASSES", "1", 1);
+        ngb::sw::DkNvRenderer dp;
+        const bool opened = dp.open();
+        unsetenv("NGB_PGRAPH_GPU_PASSES");
+        bool ok = opened && dp.gpu_pass_profiling();
+        std::uint64_t flips = 0;
+        for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+            if (!ok || kGaps.count(s.name)) continue;
+            Image img;
+            ok = ngbt_nv::run(s, dp, &img);
+            ++flips;
+            dp.gpu_pass_table().end_flip();
+        }
+        dp.gpu_pass_table().close_scene(ngb::pgraph::GpuPassTable::kAll);
+        std::uint64_t seg_draws = 0, passes = 0, readbacks = 0;
+        for (const auto& kv : dp.gpu_pass_stats().rows()) {
+            seg_draws += kv.second.draws;
+            const auto kind = static_cast<ngb::pgraph::GpuSeg>(std::get<0>(kv.first));
+            if (kind == ngb::pgraph::GpuSeg::Pass) passes += kv.second.n * (std::get<1>(kv.first) > 0 ? 1 : 0);
+            if (kind == ngb::pgraph::GpuSeg::Readback) readbacks += kv.second.n;
+        }
+        const std::string tb = dp.gpu_pass_table().table("v=2");
+        ok = ok && seg_draws == dp.work().draws && passes > 0 && readbacks == flips && dp.gpu_pass_table().flips(4) == flips &&
+             tb.find("cls=all") != std::string::npos && tb.find("pass=pass:") != std::string::npos;
+        check(ok, "per-pass GPU time: every draw in a segment, passes sized, one readback per frame, GPU_PASSES table",
+              "draws " + std::to_string(seg_draws) + "/" + std::to_string(dp.work().draws) + " passes " + std::to_string(passes) +
+                  " readbacks " + std::to_string(readbacks) + "/" + std::to_string(flips));
+        ngb::sw::DkNvRenderer off;
+        check(off.open() && !off.gpu_pass_profiling(), "per-pass GPU time off by default");
+        dp.close();
+        off.close();
+    }
     detector_tests();
     std::printf("dk_shim: %s\n", g_failed ? "FAIL" : "ok");
     return g_failed ? 1 : 0;
