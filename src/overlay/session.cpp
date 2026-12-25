@@ -278,7 +278,18 @@ void Session::sync_pause(bool want) {
 
 OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
     if (!boot_done_ && (in.buttons & kSkipChord) == kSkipChord) boot_skip_ = true;   // held at boot: skip once
-    OverlayOutput out = ctl_->update(dt_ms, in);
+    PadFrame frame = in;
+    if (cheat_kill_armed_ && (in.buttons & ngb::platform::kCheatKillChord) == ngb::platform::kCheatKillChord) {
+        frame.buttons &= ~ngb::platform::kCheatKillChord;   // neither the game nor the menu chord sees it (a subset chord cannot open the menu)
+        cheat_kill_ms_ += dt_ms < 0 ? 0 : dt_ms;
+        if (cheat_kill_ms_ >= ngb::platform::kCheatKillHoldMs) {
+            cheat_kill_pending_ = true;
+            cheat_kill_ms_ = 0;
+        }
+    } else {
+        cheat_kill_ms_ = 0;
+    }
+    OverlayOutput out = ctl_->update(dt_ms, frame);
     if (allow_exit_) quit_.update(in.buttons, dt_ms, boot_ctx_);
     // The controller can drop to Off by itself (a dock-change re-apply the console refused): the menu follows.
     if (oc_ && oc_->active() != ngb::settings::OverclockProfile::Off) {

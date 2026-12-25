@@ -10,6 +10,7 @@ InputPump::InputPump(XboxPadBridge& bridge, PollFn poll, NowFn now, int port)
 
 std::uint64_t InputPump::game_buttons(const Filter& f, std::uint64_t raw) {
     if (f.block) return 0;
+    if (f.kill_chord && (raw & f.kill_chord) == f.kill_chord) raw &= ~f.kill_chord;   // Back must not skip a scene while cheats are killed
     return strip_overlay_chord(raw, f.chord) & ~f.swallow;
 }
 

@@ -65,6 +65,17 @@ public:
     void set_boot_context(const ngb::platform::BootContext& c) { boot_ctx_ = c; }
     // RC13 Cheats: the "CHEAT ON" badge in the top-right corner while a cheat is applied in the running game.
     void set_cheat_badge(bool on) { cheat_badge_ = on; }
+    // The kill chord (input_map.hpp kCheatKillChord, held kCheatKillHoldMs): armed while the master switch is on. Armed and held, the
+    // chord is hidden from the game and the menu; take_cheat_kill() is true once when the hold completes.
+    void set_cheat_kill_armed(bool on) {
+        cheat_kill_armed_ = on;
+        if (!on) cheat_kill_ms_ = 0;
+    }
+    bool take_cheat_kill() {
+        const bool k = cheat_kill_pending_;
+        cheat_kill_pending_ = false;
+        return k;
+    }
     bool cheat_badge() const { return cheat_badge_; }
     ngb::platform::QuitReason quit_reason() const { return quit_.reason(); }
     // Leaves through the same path as the menu's Exit entry (the front end's quit machine, saves flushed). For the self-test chain.
@@ -139,6 +150,8 @@ private:
     bool boot_marker_on_ = false;
     bool safe_boot_ = false;
     bool cheat_badge_ = false;
+    bool cheat_kill_armed_ = false, cheat_kill_pending_ = false;
+    int cheat_kill_ms_ = 0;
     int oc_crashes_ = 0;          // sessions that crashed with a profile active, counted across launches (OC-3 crash-loop safe mode)
     bool oc_marker_crash_ = false;
     std::string crash_path_;

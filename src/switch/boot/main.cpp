@@ -1416,7 +1416,6 @@ int main(int argc, char** argv) {
     static cheats::FnPatcher cheat_patcher([](std::uint32_t va, std::uint32_t len) { return ngb_boot_guest_ptr(va, len); });
     std::unique_ptr<cheats::Engine> cheat_engine;
     bool cheat_gate_on = false;
-    int cheat_chord_ms = 0;
     auto cheat_sync = [&] {   // the save gate and the badge follow the engine (any change of master, rows or the preference)
         const bool block = cheat_engine && cheat_engine->save_blocked(session.applied().cheats.block_saves);
         if (block != cheat_gate_on) {
@@ -2602,19 +2601,13 @@ int main(int argc, char** argv) {
             }
         }
         const overlay::OverlayOutput out = session.update(dt, pf);
-        if (cheat_engine && cheat_engine->master()) {   // the kill chord: hold ZL+ZR+Minus for a second, menu open or not
-            const std::uint64_t kChord = static_cast<std::uint64_t>(platform::SW_ZL) | platform::SW_ZR | platform::SW_MINUS;
-            cheat_chord_ms = (ps.buttons & kChord) == kChord ? cheat_chord_ms + dt : 0;
-            if (cheat_chord_ms >= 1000) {
-                cheat_chord_ms = 0;
-                cheat_engine->kill();
-                session.menu().cheats_killed();
-                milestone("CHEATS", "killed by chord: every patch reverted, master off");
-                cheat_sync();
-            }
-        } else {
-            cheat_chord_ms = 0;
+        if (session.take_cheat_kill() && cheat_engine) {   // ZL+ZR+Minus held for a second, menu open or not
+            cheat_engine->kill();
+            session.menu().cheats_killed();
+            milestone("CHEATS", "killed by chord: every patch reverted, master off");
+            cheat_sync();
         }
+        session.set_cheat_kill_armed(cheat_engine && cheat_engine->master());   // takes effect from the next frame
         if (session.menu().is_open() != was_open) {
             was_open = session.menu().is_open();
             if (was_open) refresh_effective(now_ms());
@@ -2630,6 +2623,7 @@ int main(int argc, char** argv) {
             f.block = out.block_game_input;
             f.chord = out.chord;
             f.swallow = out.swallow;
+            f.kill_chord = cheat_engine && cheat_engine->master() ? platform::kCheatKillChord : 0;   // RC13: hidden from the game while held
             f.cfg = platform::input_config_from(session.applied().input);
             pump.set_filter(f);
             platform::RumbleValue rv;
