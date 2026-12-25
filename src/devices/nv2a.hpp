@@ -362,6 +362,9 @@ public:
     // can change (software-method or context-switch interrupt, FLIP_STALL, an unsatisfied SEMAPHORE_ACQUIRE, FIFO
     // access off, suspended, parked after a runaway). Always true in sync mode.
     bool quiescent() const;
+    // True while the async pusher waits for the renderer to take a flip (MethodTap::after_flip, outside the device
+    // lock), runnable_ still set. Counters only (RC13 C2: what a device wait is waiting on); always false in sync mode.
+    bool in_flip_wait() const { return in_flip_wait_.load(std::memory_order_relaxed); }
     // Waits up to max_wall_ns of wall time for quiescent(); acquire ordering on success (every sink call and RAM store
     // of the work done happens-before the return). max_wall_ns <= 0 only probes.
     bool wait_quiescent(int64_t max_wall_ns);
@@ -496,6 +499,7 @@ private:
     void await_gpu_gate();
     std::atomic<bool> gpu_gate_passed_{false};
     std::atomic<MethodTap*> attached_tap_{nullptr};   // the tap attach() was last called on
+    std::atomic<bool> in_flip_wait_{false};  // see in_flip_wait()
     std::atomic<bool> async_{false};     // the pusher thread owns the parse (set by set_pusher, cleared by stop_pusher)
     std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
     std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_

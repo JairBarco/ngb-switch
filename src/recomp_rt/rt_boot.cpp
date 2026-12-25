@@ -30,6 +30,7 @@
 #include "ngb_perf.h"
 #include "ngb_rt.h"
 #include "posix_fault_host.hpp"
+#include "../platform/prof_hooks.hpp"
 #include "apu_ab.hpp"
 #include "apu_reverb.hpp"
 #include "archive_vfs.hpp"
@@ -280,6 +281,12 @@ std::string end_name(sched::RunResult r) {
     return "?";
 }
 
+
+// sched::Config::device_wait_kind for the async NV2A pusher (RC13 C2, counters only).
+int device_wait_kind(const dev::Nv2a& n) {
+    return device_wait_kind_of(n.in_flip_wait(), prof::g_render.load(std::memory_order_relaxed),
+                               prof::g_record.load(std::memory_order_relaxed));
+}
 }  // namespace
 
 // Any thread (racy reads, diagnostics): empty unless NGB_ENTRY_GAPS=1.
@@ -634,6 +641,7 @@ int run(const BootOptions& opt, BootReport& rep) {
         sc.device_busy = [](void* u) { return !static_cast<dev::Nv2a*>(u)->quiescent(); };
         sc.device_wait = [](void* u, int64_t ns) { static_cast<dev::Nv2a*>(u)->wait_quiescent(ns); };
         sc.device_progress = [](void* u) { return static_cast<dev::Nv2a*>(u)->progress(); };
+        sc.device_wait_kind = [](void* u) { return device_wait_kind(*static_cast<dev::Nv2a*>(u)); };
         // rc11c (off by default): NGB_SCHED_DEVICE_HOLD_MS=N caps how long guest time may stand still behind a busy
         // pusher (sched::Config::device_hold_ns; ADR 0033 amendment).
         if (opt.deterministic_device) {
@@ -1065,7 +1073,13 @@ int run(const BootOptions& opt, BootReport& rep) {
                     " device_wait_timeouts=" + std::to_string(ss.device_wait_timeouts) +
                     " device_hold_releases=" + std::to_string(ss.device_hold_releases) +
                     " device_wait_ms=" + std::to_string(rt->sched->live_clock().device_wait_ns / 1000000) +
-                    " idle_jump_ms=" + std::to_string(rt->sched->live_clock().idle_ns / 1000000) + "\n";
+                    " idle_jump_ms=" + std::to_string(rt->sched->live_clock().idle_ns / 1000000);
+        // RC13 C2: the device wait split by what the pusher was doing (device_wait_kind_of); the four sum to the
+        // waits' wall time (device_wait_ms, up to rounding).
+        for (int k = 0; k < kDevWaitKinds; ++k)
+            rep.nv2a += std::string(" device_wait_") + device_wait_kind_name(k) + "_ms=" +
+                        std::to_string(ss.device_wait_kind_ns[k] / 1000000);
+        rep.nv2a += "\n";
     }
     if (g_gaps.on) rt->log("[boot] " + entry_gaps_line());
     if (rt->game_speed) {
@@ -1174,6 +1188,20 @@ LiveCounters live_counters() {
     const uint32_t o = g_last_ordinal.load(std::memory_order_relaxed);
     c.last_kernel_call = o ? kshim::export_name(o) : "none";
     return c;
+}
+
+static_assert(int{kDevWaitKinds} == sched::Config::kDeviceWaitKinds, "the C2 split has one Stats bucket per kind");
+
+int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase) {
+    if (!pusher_in_flip_wait) return kDevWaitDecode;
+    if (render_phase == prof::kPipeWait || record_phase == prof::kPipeWait) return kDevWaitUber;
+    if (render_phase == prof::kSubmit || record_phase == prof::kSubmit) return kDevWaitSubmit;
+    return kDevWaitFlip;
+}
+
+const char* device_wait_kind_name(int kind) {
+    static const char* const n[kDevWaitKinds] = {"decode", "flip", "uber", "submit"};
+    return kind >= 0 && kind < kDevWaitKinds ? n[kind] : "?";
 }
 
 int64_t device_hold_ns_from_env(const char* v, std::string* why) {
