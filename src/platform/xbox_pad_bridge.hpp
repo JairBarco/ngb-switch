@@ -23,28 +23,9 @@
 #include <cstdint>
 
 #include "input_map.hpp"
+#include "pad_source.hpp"   // IXboxPadSource, XboxPadSnapshot, set_pad_source/pad_source (the lex-core seam the boot code reads)
 
 namespace ngb::platform {
-
-struct XboxPadSnapshot {
-    XboxPad pad;               // neutral when not connected
-    bool connected = false;
-    std::uint64_t seq = 0;     // increments on every publish that changed the pad or the connection
-};
-
-// What the USB/XID device model consumes. Ports 0..3 (the four controller ports).
-class IXboxPadSource {
-public:
-    static constexpr int kPorts = 4;
-    virtual ~IXboxPadSource() = default;
-    virtual XboxPadSnapshot read(int port) const = 0;
-    // From an XID output report (SET_REPORT): motor speeds 0..65535, left = low frequency, right = high frequency.
-    virtual void rumble(int port, std::uint16_t left, std::uint16_t right) = 0;
-};
-
-// Process-wide source for the device model: set by the game NRO before the boot starts, null otherwise.
-void set_pad_source(IXboxPadSource* s);
-IXboxPadSource* pad_source();
 
 constexpr std::size_t kXidInputReportSize = 20;
 constexpr std::size_t kXidRumbleReportSize = 6;

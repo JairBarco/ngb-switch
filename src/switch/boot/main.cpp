@@ -77,7 +77,7 @@
 #include <cstring>
 #include "mem_budget.hpp"
 #include "input_pump.hpp"
-#include "skip_intro.hpp"
+#include "intro_skip.hpp"
 #include "io_worker.hpp"
 #include "ngb/version.h"
 #include "pad_backend.hpp"
@@ -980,12 +980,14 @@ int main(int argc, char** argv) {
     ngb_boot_set_vblank_pacing(1, [](void* u) { static_cast<platform::InputPump*>(u)->on_guest_vblank(); }, &pump);
     // Optional skip_intro (default off, OPEN_QUESTIONS BOOT-SKIP): Start is held twice at fixed guest times, the two
     // presses a player makes to get past the game's notice screens and intro movie. Controller input only.
-    if (settings::load_from_file(root + "/settings.toml").settings.general.skip_intro) {
-        pad_bridge.set_start_inject([](void*) {
-            return platform::SkipIntro::start_down(static_cast<std::int64_t>(ngb_boot_guest_ms()));
-        }, nullptr);
-        milestone("SKIP_INTRO", "on first_ms=" + std::to_string(platform::SkipIntro::kFirstMs) +
-                                    " second_ms=" + std::to_string(platform::SkipIntro::kSecondMs));
+    // The press times come from the game layer through platform::intro_skip_schedule() (game_ngb.cpp); null = this game has none.
+    const platform::IntroSkipSchedule* skip_schedule = platform::intro_skip_schedule();
+    if (skip_schedule && settings::load_from_file(root + "/settings.toml").settings.general.skip_intro) {
+        pad_bridge.set_start_inject([](void* ctx) {
+            return static_cast<const platform::IntroSkipSchedule*>(ctx)->start_down(static_cast<std::int64_t>(ngb_boot_guest_ms()));
+        }, const_cast<platform::IntroSkipSchedule*>(skip_schedule));
+        milestone("SKIP_INTRO", "on first_ms=" + std::to_string(skip_schedule->first_ms) +
+                                    " second_ms=" + std::to_string(skip_schedule->second_ms));
     }
     {
         std::string how;

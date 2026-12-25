@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "nv2a.hpp"
-#include "xbox_pad_bridge.hpp"
+#include "pad_source.hpp"
 
 namespace ngb::boot {
 
