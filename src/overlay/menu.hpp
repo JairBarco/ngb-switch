@@ -79,6 +79,8 @@ struct Experiment {
 };
 constexpr int kMaxExperiments = 12;
 const std::vector<Experiment>& experiments();
+// One line per Field with its kind, range, English label and help and cost chip (tests pin it: tests/overlay/golden/fields.txt).
+std::string describe_fields();
 
 enum class ItemKind { Toggle, Choice, Number, Action, Info };
 // Colour scheme of nfsmw-nx adopted: Immediate green, Later yellow, ReadOnly grey. Inactive: the edited profile is not the
