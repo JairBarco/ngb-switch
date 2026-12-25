@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Guard-band clip (src/gfx/guard_clip.hpp, NGB_PGRAPH_GUARD_CLIP): what it clips, keeps and drops; that a clipped
 // triangle draws the same pixels on screen (the CPU reference, which never needed the clip); the env switch; and that
-// Kelvin takes the CPU transform with it on. Synthetic data only.
+// Kelvin takes the CPU transform with it on. Synthetic data only, except the optional local-capture check below: with
+// NGB_GUARD_CLIP_CAPTURE=<path to a local .ngbcap>, every draw of that capture the clip changes is checked (clipped
+// vertices in the band, the same pixels as the unclipped draw on the CPU reference). The capture holds game data: it
+// stays on the developer's machine, is read at run time and never copied into the repo or a test; CI skips this part.
 #include "../../src/gfx/guard_clip.hpp"
 #include "../../src/gfx/image.hpp"
+#include "../../src/gfx/nv_capture.hpp"
 #include "../../src/gfx/kelvin.hpp"
 #include "nv_streams.hpp"
 
@@ -68,6 +72,94 @@ struct Rec final : NvRenderer {   // which path Kelvin took
     }
     bool read(const NvSurface&, Image*) override { return false; }
 };
+
+// Local-capture check: the draws of a capture whose triangles the clip changes, kept with their state.
+struct Collect final : NvRenderer {
+    struct Draw {
+        std::uint64_t index;
+        NvSurface s;
+        NvDrawState st;
+        std::vector<NvVertex> v;
+        std::vector<std::uint32_t> idx;
+    };
+    std::vector<Draw> draws;
+    std::uint64_t n = 0;
+    std::size_t cap = 64;
+    void keep(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& v, std::vector<std::uint32_t> idx) {
+        const std::uint64_t i = n++;
+        if (draws.size() >= cap) return;
+        std::vector<NvVertex> cv = v;
+        std::vector<std::uint32_t> ci = idx;
+        if (guard_clip(cv, ci, 8.0f) == 0) return;
+        draws.push_back(Draw{i, s, st, v, std::move(idx)});
+    }
+    void clear(const NvSurface&, const IRect&, const Vec4&, unsigned) override {}
+    void clear_zs(const NvSurface&, const IRect&, bool, float, bool, std::uint8_t) override {}
+    void draw(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& t) override {
+        std::vector<std::uint32_t> idx(t.size());
+        for (std::uint32_t i = 0; i < idx.size(); ++i) idx[i] = i;
+        keep(s, st, t, std::move(idx));
+    }
+    void draw_indexed(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& v,
+                      const std::vector<std::uint32_t>& idx) override {
+        keep(s, st, v, idx);
+    }
+    bool read(const NvSurface&, Image*) override { return false; }
+};
+Image render_state(const NvSurface& s, const NvDrawState& st, const std::vector<NvVertex>& v, const std::vector<std::uint32_t>& idx) {
+    NvCpuRenderer r;
+    r.clear(s, IRect{0, 0, s.w, s.h}, Vec4{0, 0, 0, 1}, 0xF);
+    r.clear_zs(s, IRect{0, 0, s.w, s.h}, true, 1.0f, true, 0);
+    r.draw_indexed(s, st, v, idx);
+    Image img;
+    r.read(s, &img);
+    return img;
+}
+void capture_check(const char* path) {
+    std::vector<std::uint8_t> bytes;
+    NvCapture c;
+    std::string err;
+    if (!read_file_bytes(path, &bytes) || !nv_capture_read(bytes.data(), bytes.size(), &c, &err)) {
+        check(false, "local capture readable");
+        return;
+    }
+    unsetenv("NGB_PGRAPH_GUARD_CLIP");   // Kelvin hands the unclipped draws; the clip runs here
+    Collect col;
+    nv_capture_replay(c, col, 1, Kelvin::ShadowPolicy::Map, [](const NvSurface&) {});
+    std::size_t tris_in = 0, tris_out = 0, same = 0, bounds_ok = 0, px_over = 0;
+    for (const Collect::Draw& d : col.draws) {
+        std::vector<NvVertex> cv = d.v;
+        std::vector<std::uint32_t> ci = d.idx;
+        guard_clip(cv, ci, 8.0f);
+        tris_in += d.idx.size() / 3;
+        tris_out += ci.size() / 3;
+        bool ok = true;
+        for (std::uint32_t i : ci) {
+            const NvVertex& p = cv[i];
+            if (p.pos[3] <= 0) continue;   // an untouched triangle behind or crossing the eye plane on screen
+            ok = ok && std::fabs(p.pos[0]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f && std::fabs(p.pos[1]) <= 8.0f * p.pos[3] * 1.0001f + 1e-6f;
+        }
+        // Vertices of untouched triangles may still be far (no vertex in front beyond the band): only clipped output is checked.
+        for (std::size_t t = 0; t + 2 < ci.size(); t += 3)
+            if (ci[t] >= d.v.size())   // a triangle the clip made
+                for (int k = 0; k < 3; ++k) {
+                    const NvVertex& p = cv[ci[t + k]];
+                    ok = ok && p.pos[3] >= kNvNearW * 0.999f;
+                }
+        bounds_ok += ok ? 1 : 0;
+        const CompareResult r = compare_images(render_state(d.s, d.st, cv, ci), render_state(d.s, d.st, d.v, d.idx), nullptr, 1);
+        same += !r.size_mismatch && r.over_tolerance == 0 ? 1 : 0;
+        px_over += r.over_tolerance;
+        if (r.over_tolerance)
+            std::fprintf(stderr, "  capture draw %llu: %zu pixels over tolerance (max %d)\n", static_cast<unsigned long long>(d.index),
+                         r.over_tolerance, r.max_delta);
+    }
+    std::printf("guard_clip capture: %zu clipped draws, triangles %zu -> %zu, in band %zu, same pixels %zu (pixels over %zu)\n",
+                col.draws.size(), tris_in, tris_out, bounds_ok, same, px_over);
+    check(!col.draws.empty(), "capture: some draws need the clip");
+    check(bounds_ok == col.draws.size(), "capture: every clipped vertex inside the band and in front of the near plane");
+    check(same == col.draws.size(), "capture: every clipped draw covers the same pixels on the CPU reference");
+}
 }  // namespace
 
 int main() {
@@ -152,6 +244,9 @@ int main() {
         check(on ? (r.ff == 0 && r.cpu > 0) : (r.ff > 0), on ? "switch on: CPU transform" : "switch off: GPU FF as before");
     }
     unsetenv("NGB_PGRAPH_GUARD_CLIP");
+
+    if (const char* cap = std::getenv("NGB_GUARD_CLIP_CAPTURE")) capture_check(cap);
+    else std::printf("guard_clip: local-capture check SKIP (NGB_GUARD_CLIP_CAPTURE unset)\n");
 
     if (failures) return 1;
     std::printf("guard_clip: OK\n");
