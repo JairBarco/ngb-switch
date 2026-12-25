@@ -29,7 +29,7 @@ size_t pow2_at_least(size_t n) {
 
 ApuAudio::ApuAudio(platform::AudioSink* sink, Options o)
     : sink_(sink), opt_(std::move(o)), ring_(pow2_at_least(opt_.ring_slots)), mask_(ring_.size() - 1),
-      mixer_(new ApuMixer()) {
+      mixer_(std::make_unique<ApuMixer>()) {
     if (opt_.block_frames == 0) opt_.block_frames = 240;
     if (opt_.scalar_mixer) mixer_->set_simd(false);
     if (opt_.front_bins_only) mixer_->set_front_bins_only(true);
@@ -54,7 +54,7 @@ ApuAudio::~ApuAudio() {
 // ---- per-scene reverb parameters (any thread) ----------------------------------------------------------------------
 
 void ApuAudio::stage_locked(const I3dl2Params& p) {
-    staged_.reset(new I3dl2Reverb(p));  // measures its impulse response here, not on the audio thread
+    staged_ = std::make_unique<I3dl2Reverb>(p);  // measures its impulse response here, not on the audio thread
     staged_ready_.store(true, std::memory_order_release);
 }
 
