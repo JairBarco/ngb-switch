@@ -496,7 +496,7 @@ bool VkNvRenderer::init_common() {
     // required only when the driver reports any TRANSFER bit for the format.
     bc_allowed_ = tex::bc_allowed_from_env();
     movie_ok_ = tex::movie_allowed_from_env();
-    if (env_off("NGB_PGRAPH_ANISO_TITLE")) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
+    if (!tex::aniso_title_from_env()) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     gpu_vp_ = raw::gpu_vp_from_env(gpu_vp_);
@@ -2744,12 +2744,7 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int slot)
     // UI, single-level and point-sampled textures keep the game's sampler (SETTINGS_GFX_MATRIX §2.2). Where the title set its own per-texture max (NvTexStage::max_aniso > 1, a linear min
     // filter) that is honoured as on the NV2A: at least that much, the preset may raise it (NGB_PGRAPH_ANISO_TITLE=0:
     // ignored, the earlier rule). Always capped by the device limit.
-    int aniso = 1;
-    if (aniso_ && st.min_linear) {
-        int a = quality_.anisotropy > 1 && st.mip >= 1 && max_lod > 0 ? quality_.anisotropy : 1;
-        if (aniso_title_ && st.max_aniso > 1) a = std::max(a, static_cast<int>(st.max_aniso));
-        aniso = std::max(1, std::min(a, static_cast<int>(max_aniso_)));
-    }
+    const int aniso = tex::anisotropy(st, max_lod, quality_.anisotropy, aniso_title_, aniso_, max_aniso_);
     const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint32_t>(aniso) << 24 |
                               static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
                               static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;

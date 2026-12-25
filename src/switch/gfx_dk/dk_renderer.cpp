@@ -254,6 +254,7 @@ bool DkNvRenderer::open() {
         return close(), fail("shader (DKSH) load");
     gpu_ff_ = pgraph::raw::gpu_ff_from_env(gpu_ff_);
     bc_allowed_ = bc_allowed_ && pgraph::tex::bc_allowed_from_env();
+    aniso_title_ = pgraph::tex::aniso_title_from_env();
     movie_allowed_ = movie_allowed_ && pgraph::tex::movie_allowed_from_env();
     shadow_env_ = pgraph::stage::shadows_env();
     shadow_maps_.store(pgraph::stage::shadow_maps_on(shadow_env_, quality_.shadow_maps), std::memory_order_relaxed);
@@ -671,14 +672,17 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     return p;
 }
 
-std::uint32_t DkNvRenderer::sampler(const gfx::NvTexStage& ts, bool mips, bool clamp_only) {
-    const unsigned mip = mips ? ts.mip : 0;
+std::uint32_t DkNvRenderer::sampler(const gfx::NvTexStage& ts, int levels, bool clamp_only) {
+    const unsigned mip = levels > 1 ? ts.mip : 0;
+    // Anisotropy as on Vulkan (tex_policy.hpp); Maxwell samples up to 16x.
+    const int aniso = pgraph::tex::anisotropy(ts, mip ? levels - 1 : 0, quality_.anisotropy, aniso_title_, true, 16.0f);
     const gfx::NvWrap wu = clamp_only ? gfx::NvWrap::Clamp : ts.wrap_u, wv = clamp_only ? gfx::NvWrap::Clamp : ts.wrap_v;
     const bool border = wu == gfx::NvWrap::Border || wv == gfx::NvWrap::Border;
     auto q = [](float c) { return static_cast<std::uint64_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f)); };
     const std::uint64_t key = (ts.mag_linear ? 1u : 0u) | (ts.min_linear ? 2u : 0u) | mip << 2 | static_cast<unsigned>(wu) << 4 |
                               static_cast<unsigned>(wv) << 6 |
-                              (border ? (q(ts.border.r) << 8 | q(ts.border.g) << 16 | q(ts.border.b) << 24 | q(ts.border.a) << 32) : 0);
+                              (border ? (q(ts.border.r) << 8 | q(ts.border.g) << 16 | q(ts.border.b) << 24 | q(ts.border.a) << 32) : 0) |
+                              static_cast<std::uint64_t>(aniso) << 40;
     auto it = samplers_.find(key);
     if (it != samplers_.end()) return it->second;
     if (samplers_.size() >= kMaxSamplers) return 0;   // the table is full: the first sampler made (wrong filter, no crash)
@@ -687,6 +691,7 @@ std::uint32_t DkNvRenderer::sampler(const gfx::NvTexStage& ts, bool mips, bool c
     sm.magFilter = ts.mag_linear ? DkFilter_Linear : DkFilter_Nearest;
     sm.minFilter = ts.min_linear ? DkFilter_Linear : DkFilter_Nearest;
     sm.mipFilter = mip == 2 ? DkMipFilter_Linear : mip == 1 ? DkMipFilter_Nearest : DkMipFilter_None;
+    sm.maxAnisotropy = static_cast<float>(aniso);
     sm.wrapMode[0] = wrap_mode(wu);
     sm.wrapMode[1] = wrap_mode(wv);
     sm.borderColor[0].value_f = ts.border.r;
@@ -1005,7 +1010,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
                 tex[i] = &rt->second;
                 samples_target = true;
                 pgraph::stage::rt_stage(ts, info, i);
-                smp[i] = sampler(ts, false, true);
+                smp[i] = sampler(ts, 1, true);
                 ++work_.targets_reused;
             }
         } else if (ts.mode == gfx::NvTexMode::Shadow) {
@@ -1017,7 +1022,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
                 samples_target = true;   // drawn earlier as a depth target: barrier before it is read
                 shadow_pcf_budget_.draw();
                 pgraph::stage::shadow_stage(ts, pgraph::stage::shadow_pcf(ts, quality_, shadow_pcf_budget_), info, i);
-                smp[i] = sampler(ts, false, true);
+                smp[i] = sampler(ts, 1, true);
             }
         } else if (sampled && ts.tex) {
             if (Img* im = texture(ts.tex)) {
@@ -1031,7 +1036,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
                     info[4 * i + 1] = 1.0f / ts.tex->w;
                     info[4 * i + 2] = 1.0f / ts.tex->h;
                 }
-                smp[i] = sampler(ts, im->levels > 1, false);
+                smp[i] = sampler(ts, im->levels, false);
             }
         }
     }
@@ -1312,7 +1317,7 @@ void DkNvRenderer::fsr_pass(Img* dst, const DkShader* fs, const Img* src, const 
     dkCmdBufBindSamplerDescriptorSet(cmd_, desc + kMaxImages * sizeof(DkImageDescriptor), kMaxSamplers);
     gfx::NvTexStage lin;
     lin.mag_linear = lin.min_linear = true;
-    const DkResHandle h = dkMakeTextureHandle(src->desc, sampler(lin, false, true));
+    const DkResHandle h = dkMakeTextureHandle(src->desc, sampler(lin, 1, true));
     dkCmdBufBindTextures(cmd_, DkStage_Fragment, 0, &h, 1);
     dkCmdBufDraw(cmd_, DkPrimitive_Triangles, 3, 1, 0, 0);
     dkCmdBufBarrier(cmd_, DkBarrier_Fragments, DkInvalidateFlags_Image);   // the next pass or draw samples it
