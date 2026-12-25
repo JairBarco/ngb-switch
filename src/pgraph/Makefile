@@ -106,7 +106,7 @@ $(BUILD)/test_target_scale: $(T)/test_target_scale.cpp target_scale.hpp $(HDR)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_target_scale.cpp $(G)/render_scale.cpp -o $@
 
 # DKSH header reading for the deko3d backend's queue scratch size (src/switch/gfx_dk/dksh_info.hpp; no deko3d needed).
-$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp ../switch/gfx_dk/dk_timestamp.hpp ../switch/gfx_dk/dk_cmd_mem.hpp
+$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp ../switch/gfx_dk/dk_timestamp.hpp ../switch/gfx_dk/dk_cmd_mem.hpp ../switch/gfx_dk/dk_present_slots.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(T)/test_dksh_info.cpp -o $@
 
