@@ -10,13 +10,21 @@
 namespace ngb::platform::selftest {
 
 std::vector<ModeSpec> default_modes() {
+    // Every mode runs the title's own tick per frame (game speed "measure": counted, never changed; no auto catch-up
+    // and no backoff) on the sync pusher, so a checkpoint flip is the same guest frame from run to run and mode to mode.
+    const std::vector<std::pair<std::string, std::string>> det = {{"NGB_GAME_SPEED", "measure"}, {"NGB_PUSHER", "sync"}};
+    auto with = [&det](std::vector<std::pair<std::string, std::string>> extra) {
+        std::vector<std::pair<std::string, std::string>> env = det;
+        env.insert(env.end(), extra.begin(), extra.end());
+        return env;
+    };
     return {
-        {"M0", "deko3d", {{"NGB_GFX_DEKO3D_FAIL", "1"}}},   // forced fail: the Vulkan fallback must take over
-        {"M1", "vulkan", {}},                               // the reference route
-        {"M2", "deko3d", {{"NGB_PGRAPH_GPU_VP", "0"}}},     // CPU transform (slices S1, S2)
-        {"M3", "deko3d", {}},                               // GPU vertex programs and fixed function, BC, pack (S3)
-        {"M4", "deko3d", {{"NGB_PGRAPH_SHADOWS", "map"}, {"NGB_PGRAPH_BUMPMAP", "1"}}},   // shadows, bump (S4)
-        {"M5", "deko3d", {{"NGB_SELFTEST_PERF", "1"}}},     // perf mode (S5)
+        {"M0", "deko3d", with({{"NGB_GFX_DEKO3D_FAIL", "1"}})},   // forced fail: the Vulkan fallback must take over
+        {"M1", "vulkan", with({})},                              // the reference route
+        {"M2", "deko3d", with({{"NGB_PGRAPH_GPU_VP", "0"}})},     // CPU transform (slices S1, S2)
+        {"M3", "deko3d", with({})},                              // GPU vertex programs and fixed function, BC, pack (S3)
+        {"M4", "deko3d", with({{"NGB_PGRAPH_SHADOWS", "map"}, {"NGB_PGRAPH_BUMPMAP", "1"}})},   // shadows, bump (S4)
+        {"M5", "deko3d", with({{"NGB_SELFTEST_PERF", "1"}})},     // perf mode (S5)
     };
 }
 
@@ -54,8 +62,7 @@ Config config_from(const std::function<const char*(const char*)>& get) {
     c.enabled = on && std::strcmp(on, "1") == 0;
     if (!c.enabled) return c;
     if (const char* m = get("NGB_SELFTEST_MODES")) c.modes = split(m, ',');
-    if (c.modes.empty())
-        for (const ModeSpec& d : default_modes()) c.modes.push_back(d.id);
+    if (c.modes.empty()) c.modes = {"M0", "M1", "M2", "M3"};   // M4 (shadows, bump) and M5 (perf) wait for their slices
     if (const char* f = get("NGB_SELFTEST_FLIPS")) {
         for (const std::string& t : split(f, ',')) {
             std::int64_t v = 0;
@@ -176,6 +183,17 @@ std::string selftest_line(const std::string& mode, std::uint64_t flip, const Til
                   static_cast<unsigned long long>(flip), s.w, s.h, s.tiles_x, s.tiles_y, static_cast<unsigned long long>(s.ahash),
                   static_cast<unsigned long long>(h));
     return t;
+}
+
+std::string tiles_line(const std::string& mode, std::uint64_t flip, const TileStats& s) {
+    std::string out = "SELFTEST_TILES mode=" + mode + " flip=" + std::to_string(flip) + " tile=" + std::to_string(s.tile) +
+                      " tiles=" + std::to_string(s.tiles_x) + "x" + std::to_string(s.tiles_y) + " means=";
+    out.reserve(out.size() + 4 * s.mean.size());
+    for (std::size_t i = 0; i < s.mean.size(); ++i) {
+        if (i) out += ',';
+        out += std::to_string(s.mean[i]);
+    }
+    return out;
 }
 
 TileCompare compare_tiles(const TileStats& a, const TileStats& b, int mean_tol) {

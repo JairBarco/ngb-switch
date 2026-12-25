@@ -62,6 +62,7 @@ jobs:
           python3 scripts/gen-combiner-dksh-pack.py build-dksh "$RUNNER_TEMP/dksh-gate/synthetic-recipes.bin" \
             -o "$RUNNER_TEMP/dksh-gate/synthetic-pack.bin"
           make ngb-dkprobe NGB_DKSH_DIR=build-dksh -j4
+          make ngb-dkreplay NGB_DKSH_DIR=build-dksh -j4
           mv ngb-switch.nro hello-ngb-switch.nro
           make APP=ngb-switch NGB_GEN_DIR=tests/fixtures/synthetic_lift NGB_GEN_TYPES_H=fixture_types.h NGB_DKSH_DIR=build-dksh NGB_LTO=0 -j4
           /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -C ngb-switch.elf | grep -q "ngb::sw::DkNvRenderer::open()" || { echo "deko3d backend not linked"; exit 1; }
@@ -72,6 +73,13 @@ jobs:
         with:
           name: ngb-dkprobe-nro
           path: ngb-dkprobe.nro
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload ngb-dkreplay NRO (frame captures on deko3d, our code only; captures stay on the console)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ngb-dkreplay-nro
+          path: ngb-dkreplay.nro
           if-no-files-found: error
           retention-days: 14
       - name: Upload NRO (our code only, no game data)

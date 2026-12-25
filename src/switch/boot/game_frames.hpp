@@ -50,6 +50,11 @@ public:
     struct Options {
         unsigned ring_log2 = 20;   // PgraphTap ring: 1 Mi method records
         int flip_wait_ms = 50;     // a flip waits this long at most for the render thread
+        // Self-test chain (src/platform/selftest_session.hpp, off unless NGB_SELFTEST=1): called on the thread that owns the
+        // renderer after each presented flip with the flip's number (from 1) and a reader of that frame as RGBA8 (the renderer's
+        // read(): the caller only reads on checkpoint flips, it costs a GPU sync). Empty: nothing is called, nothing changes.
+        using FrameReader = std::function<bool(std::vector<std::uint8_t>* rgba, int* w, int* h)>;
+        std::function<void(std::uint64_t flip, const FrameReader&)> on_flip;
         std::function<void()> on_render_thread;  // runs once on the render thread before its first method (core pinning)
         std::function<void(const std::string&)> log;  // Kelvin's log (unimplemented methods); local only
         // Render-target budget for the Vulkan renderer (VkNvRenderer::set_target_budget), from the memory budget plan

@@ -53,6 +53,9 @@ std::size_t xid_input_report(const XboxPad& p, std::uint8_t out[kXidInputReportS
 // Parses an XID output (rumble) report; false when it is not one.
 bool xid_parse_rumble(const std::uint8_t* rep, std::size_t n, std::uint16_t& left, std::uint16_t& right);
 
+// Merges `add` into `dst`: buttons OR-ed, analog bytes and stick axes the larger magnitude (XboxPadBridge::set_pad_inject).
+void merge_pad(XboxPad& dst, const XboxPad& add);
+
 class XboxPadBridge final : public IXboxPadSource {
 public:
     XboxPadBridge();
@@ -67,6 +70,12 @@ public:
     // skip_intro.hpp). Not applied while the menu is open (`block`) or without a connected pad. Set once before the boot.
     using StartInjectFn = bool (*)(void* user);
     void set_start_inject(StartInjectFn fn, void* user) { inject_ = fn; inject_user_ = user; }
+    // Optional, generalising the above (the self-test chain's scripted route, selftest_session.hpp): `fn(user, port)` returns a
+    // whole pad state that is merged into the real one: buttons OR-ed, each analog byte and stick axis taking the larger
+    // magnitude. Same rules as the Start inject: not while the menu is open, not without a connected pad. A neutral return
+    // changes nothing, so with no function set (the default) input is exactly what it was. Set once before the boot.
+    using PadInjectFn = XboxPad (*)(void* user, int port);
+    void set_pad_inject(PadInjectFn fn, void* user) { pad_inject_ = fn; pad_inject_user_ = user; }
 
     // Consumer side (any thread, lock-free).
     XboxPadSnapshot read(int port) const override;
@@ -90,6 +99,8 @@ private:
     std::atomic<std::uint64_t> publishes_{0};
     StartInjectFn inject_ = nullptr;
     void* inject_user_ = nullptr;
+    PadInjectFn pad_inject_ = nullptr;
+    void* pad_inject_user_ = nullptr;
 };
 
 }  // namespace ngb::platform
