@@ -83,6 +83,18 @@ std::vector<uint8_t> grab(GuestMemory& m, uint32_t va, uint32_t n) {
 
 }  // namespace
 
+std::string sha1_hex(const uint8_t* p, std::size_t n) {
+    Sha1 s;
+    s.init();
+    s.update(p, n);
+    uint8_t out[20];
+    s.final(out);
+    static const char* d = "0123456789abcdef";
+    std::string hex;
+    for (uint8_t b : out) { hex += d[b >> 4]; hex += d[b & 15]; }
+    return hex;
+}
+
 void Kernel::XcSHAInit(uint32_t ctx) {
     Sha1 s;
     s.init();

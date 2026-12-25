@@ -35,6 +35,7 @@
 #include "access_log.hpp"
 #include "irq.hpp"
 #include "mmio_bus.hpp"
+#include "ram_view.hpp"
 #include "spin_lock.hpp"
 
 namespace ngb::dev {
@@ -167,14 +168,6 @@ constexpr uint32_t K_SET_COLOR_CLEAR_VALUE = 0x1D90;
 constexpr uint32_t kBoot0 = 0x02A000A3;
 }  // namespace nv2a
 
-// Guest physical RAM as the device sees it (DMA). map() returns a host pointer to [phys, phys + len) or nullptr.
-// Called from MMIO callbacks: no blocking, no allocation.
-struct RamView {
-    void* user = nullptr;
-    uint8_t* (*map)(void* user, uint32_t phys, uint32_t len) = nullptr;
-    explicit operator bool() const { return map != nullptr; }
-};
-
 // Legacy pushbuffer seam, used only while no RamView is attached: receives [get, put) on each put write and
 // returns the new get. With no sink either, the model drains (get = put).
 class PushbufferSink {
@@ -292,6 +285,11 @@ struct Nv2aStats {
 enum class PusherMode : uint8_t { Sync, Async };
 // Exactly "sync" or "async"; nullptr, empty or anything else is Sync (the caller logs an unknown value).
 PusherMode parse_pusher_mode(const char* s);
+// NGB_PUSHER_FAST (RC13 C1): nullptr or empty is the default (on); "1" is on; anything else, "0" included, is off.
+bool parse_pusher_fast(const char* s);
+// The one boot diag line for NGB_PUSHER_FAST (console logs show which path ran): "PUSHER_FAST on (default)",
+// "PUSHER_FAST on (env)" or "PUSHER_FAST off (env NGB_PUSHER_FAST=<value>)".
+const char* pusher_fast_diag(const char* s, char* buf, std::size_t cap);
 
 struct PusherOptions {
     PusherMode mode = PusherMode::Sync;

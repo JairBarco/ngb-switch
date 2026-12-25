@@ -39,6 +39,7 @@ EXIT_OK, EXIT_ERROR, EXIT_USAGE, EXIT_REFUSED = 0, 1, 2, 5
 DEFAULT_BINARY = "ngb-host-boot"
 
 _TOP_HEADER = "Sort by top of stack"
+# NOSONAR S8786: the input is one line of a local profiler report (under 200 characters); the lazy name must stop at "(in"
 _SAMPLE_ROW = re.compile(r"^\s+(?P<name>\S.*?)\s+\(in (?P<bin>[^)]+)\)\s+(?:\[[^\]]*\]\s+)?(?P<n>\d+)\s*$")
 _COUNT_ROW = re.compile(r"^\s*(?P<n>\d+)\s+(?P<name>\S+)\s*$")
 _C_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -60,6 +61,14 @@ class Counts:
 
 SymbolMap = Dict[str, List[str]]
 
+
+
+def _strip_plus_offset(name):
+    """Drop a trailing " + <digits>" (a symbol offset) from a profiler row's name; linear, no regex."""
+    head, sep, tail = name.rpartition("+")
+    if sep and head[-1:].isspace() and tail[:1].isspace() and tail.lstrip().isdigit():
+        return head.rstrip()
+    return name
 
 def demangle_map(mangled: Iterable[str], demangle: Callable[[List[str]], List[str]]) -> SymbolMap:
     """Demangled name -> mangled names (several for constructor/destructor variants), Itanium `_Z` names only."""
@@ -102,7 +111,7 @@ def parse_sample_text(text: str, binary: str, into: Optional[Counts] = None,
         if not m:
             in_top = False
             continue
-        name = re.sub(r"\s+\+\s+\d+$", "", m.group("name").strip())
+        name = _strip_plus_offset(m.group("name").strip())
         n = int(m.group("n"))
         if m.group("bin") != binary:
             c.other_binaries += n

@@ -282,6 +282,15 @@ int ngb_boot_apu_feed(unsigned long long* out) {
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 
+unsigned char* ngb_boot_guest_ptr(unsigned va, unsigned len) { return ngb::boot::guest_ptr(va, len); }
+void ngb_boot_set_saves_blocked(int on) { ngb::boot::set_saves_blocked(on != 0); }
+int ngb_boot_game_image_hash(char* out, unsigned cap) {
+    const std::string h = ngb::boot::game_image_hash();
+    if (!out || cap < h.size() + 1) return 0;
+    std::memcpy(out, h.c_str(), h.size() + 1);
+    return static_cast<int>(h.size());
+}
+
 long long ngb_boot_guest_ms(void) { return static_cast<long long>(ngb::boot::guest_ms()); }
 
 int ngb_boot_guest_clock(long long* out) {
