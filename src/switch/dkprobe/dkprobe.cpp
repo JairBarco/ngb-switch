@@ -5,7 +5,9 @@
 // three pixels back and writes PASS or FAIL lines to sdmc:/switch/ngb-dkprobe.log, so a run needs no photo to judge:
 //   DKPROBE open=ok|fail ...        the device, queue, memory and DKSH shaders
 //   DKPROBE pixel name=... want=... got=... ok=0|1
-//   DKPROBE result=PASS|FAIL frames=N fatal=0|1
+//   DKPROBE check name=winding|depth_tex|no_vb|ts_unit ok=0|1 ...   console-only checks (probe_checks.hpp, gap 8)
+//   DKPROBE checks=N/4 ...
+//   DKPROBE result=PASS|FAIL frames=N fatal=0|1 checks=0|1   (PASS needs the pixels and every check)
 // Plus exits; any other button keeps the picture up. No game data: every byte drawn is made here.
 #include <switch.h>
 
@@ -14,6 +16,7 @@
 #include <memory>
 
 #include "../gfx_dk/dk_renderer.hpp"
+#include "probe_checks.hpp"
 
 namespace {
 
@@ -70,6 +73,12 @@ int main(int, char**) {
     say("DKPROBE open=%s error=\"%s\" scratch_per_warp=%u queue_kb=%llu device_kb=%llu version=%s build=%s", opened ? "ok" : "fail",
         dk->error().c_str(), static_cast<unsigned>(dk->scratch_per_warp()), static_cast<unsigned long long>(dk->queue_bytes() >> 10),
         static_cast<unsigned long long>(dk->device_bytes() >> 10), NGB_VERSION_STR, NGB_GIT_HASH);
+
+    // The console-only checks first (they draw on their own surfaces), then the picture loop.
+    sw::ProbeClock clock;
+    clock.now_ns = [] { return armTicksToNs(armGetSystemTick()); };
+    clock.sleep_ns = [](std::uint64_t ns) { svcSleepThread(static_cast<std::int64_t>(ns)); };
+    const bool checks = opened && sw::run_probe_checks(*dk, log, clock).all();
 
     gfx::NvSurface s;
     s.color_offset = 0x1000;
@@ -131,8 +140,11 @@ int main(int, char**) {
         if (!dk->present_surface(s)) say("DKPROBE present=fail frame=%d error=\"%s\"", frames, dk->error().c_str());
         ++frames;
         if (frames == 120)
-            say("DKPROBE result=%s frames=%d fatal=%d submits=%llu error=\"%s\"", pass && !dk->fatal() ? "PASS" : "FAIL", frames, dk->fatal() ? 1 : 0,
-                static_cast<unsigned long long>(dk->submits()), dk->error().c_str());
+            say("DKPROBE result=%s frames=%d fatal=%d checks=%d submits=%llu cmd_peak_kb=%llu cmd_flushes=%llu error=\"%s\"",
+                pass && checks && !dk->fatal() ? "PASS" : "FAIL", frames, dk->fatal() ? 1 : 0, checks ? 1 : 0,
+                static_cast<unsigned long long>(dk->submits()),
+                static_cast<unsigned long long>(dk->cmd_peak_bytes() >> 10), static_cast<unsigned long long>(dk->cmd_flushes()),
+                dk->error().c_str());
     }
     if (frames < 120) say("DKPROBE result=FAIL frames=%d fatal=%d error=\"%s\"", frames, dk->fatal() ? 1 : 0, dk->error().c_str());
     dk.reset();

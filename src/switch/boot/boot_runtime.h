@@ -110,6 +110,11 @@ int ngb_boot_apu_feed(unsigned long long* out);  // 13 counters (rt_boot.hpp apu
 int ngb_boot_apu_vp_diag(unsigned long long* out);
 // The guest clock in ms (0 before the boot runs): cheap, lock-free, for the skip_intro schedule on the guest's vblank hook.
 long long ngb_boot_guest_ms(void);
+// RC13 Cheats: host pointer into guest RAM (NULL when unmapped or before the boot), the save-folder gate, and the loaded game
+// image's SHA-1 as 40 hex digits (returns its length, 0 when not loaded yet or `cap` is too small).
+unsigned char* ngb_boot_guest_ptr(unsigned va, unsigned len);
+void ngb_boot_set_saves_blocked(int on);
+int ngb_boot_game_image_hash(char* out, unsigned cap);
 // GUEST_CLOCK (RC12 3.1): out[6] = guest ms, ms guest time jumped while idle, wall ms the idle dispatcher waited for a
 // busy device (guest time standing still), device waits, device-wait timeouts, hold-cap releases. Cumulative; zeros
 // before the boot. Returns 1 while a boot runs.

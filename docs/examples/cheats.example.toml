@@ -1,0 +1,20 @@
+# cheats.toml: your own cheat table. Put it next to settings.toml; the game never ships one.
+# This file is only the format. It contains no addresses, no bytes and no game data, on purpose: every row in a real table is
+# something you found yourself on your own copy of the game.
+#
+# One table per row, named  [cheat_<disc hash>_<row id>]  where
+#   <disc hash>  the lower-case hex hash of your game image (shown on the Cheats page and in the diag log)
+#   <row id>     letters, digits, - and _; settings.toml remembers your switched-on rows by it
+# Keys:
+#   label    text of the row (at most 40 characters)
+#   help     one line shown under the row (at most 70 characters)
+#   order    optional number; rows are listed by it, then by id (at most 12 rows per disc)
+#   patch0   "ADDRESS=bytes": write these hex bytes at that guest address while the row is on; patch1, patch2 ... for more
+#            (at most 16 patches of at most 64 bytes). The original bytes are put back when the row or the master switch goes off.
+#
+# Example shape, with placeholders you must replace (this one would be rejected as written):
+#
+# [cheat_0123456789abcdef_my-row]
+# label = "My row"
+# help = "What it does, in one line."
+# patch0 = "0xADDRESS=00 00 00 00"

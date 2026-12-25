@@ -99,6 +99,11 @@ private:
 // Overlay chord: held together, it opens/closes the in-game menu and is consumed by the platform (never reaches the game).
 // Default Minus+R (decision ADR2-Q7, DECISIONS_LOG.md); configurable with settings [general] overlay_chord.
 constexpr uint64_t kOverlayChord = SW_MINUS | SW_R;
+// RC13 Cheats kill chord: ZL+ZR+Minus held for kCheatKillHoldMs reverts every cheat. Armed only while the cheats master switch is
+// on; while it is held (armed) the game and the overlay do not see these three buttons, so Back cannot skip a scene and an overlay
+// chord that is a subset of it cannot open the menu.
+constexpr uint64_t kCheatKillChord = SW_ZL | SW_ZR | SW_MINUS;
+constexpr int kCheatKillHoldMs = 1000;
 // Button bits for '+'-joined names ("minus+r"; case and spaces ignored; names as settings::chord_button_names()).
 // Returns 0 if any name is unknown or a name repeats.
 uint64_t chord_bits(const std::string& names);

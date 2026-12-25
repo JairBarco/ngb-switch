@@ -81,6 +81,33 @@ TEST(game_tree_listings_are_cached_but_writable_drives_are_not) {
     e.k.NtClose(h);
 }
 
+// RC13 Cheats: with saves_blocked the save folders (T:, U:, E:\\TDATA|UDATA) refuse every write, create and delete but still read and
+// list; the cache drives are untouched; handles opened earlier keep working; clearing the flag restores everything.
+TEST(saves_blocked_makes_the_save_folders_read_only_and_nothing_else) {
+    FileEnv e;
+    uint32_t h;
+    const std::string tdata = "\\Device\\Harddisk0\\Partition1\\TDATA";
+    const std::string cache = "\\Device\\Harddisk0\\Partition5";   // Z:
+    CHECK(e.open(tdata, R, fa::OPEN_IF, fa::DIRECTORY_FILE, h) == st::SUCCESS);
+    e.k.NtClose(h);
+    CHECK(e.open(tdata + "\\a.sav", W, fa::CREATE, 0, h) == st::SUCCESS);   // before: saves work
+    const uint32_t early = h;   // stays open across the block
+    e.k.saves_blocked.store(true);
+    CHECK(e.open(tdata + "\\b.sav", W, fa::CREATE, 0, h) == st::ACCESS_DENIED);    // create
+    CHECK(e.open(tdata + "\\a.sav", W, fa::OPEN, 0, h) == st::ACCESS_DENIED);      // open for write
+    CHECK(e.open(tdata + "\\a.sav", R, fa::OPEN, 0, h) == st::SUCCESS);            // reads still work
+    e.k.NtClose(h);
+    CHECK(e.open(tdata, R, fa::OPEN, fa::DIRECTORY_FILE, h) == st::SUCCESS);         // listings too
+    e.k.NtClose(h);
+    CHECK(e.open("\\Device\\Harddisk0\\Partition1\\UDATA\\x.sav", W, fa::CREATE, 0, h) != st::SUCCESS);
+    CHECK(e.open(cache + "\\tmp.bin", W, fa::CREATE, 0, h) == st::SUCCESS);        // the cache drive is not a save folder
+    e.k.NtClose(h);
+    e.k.NtClose(early);
+    e.k.saves_blocked.store(false);
+    CHECK(e.open(tdata + "\\b.sav", W, fa::CREATE, 0, h) == st::SUCCESS);          // cleared: back to normal
+    e.k.NtClose(h);
+}
+
 TEST(NtCreateFile_dispositions) {
     FileEnv e;
     uint32_t h;

@@ -26,6 +26,12 @@ $conv "$tree/src/pgraph/shaders/pgraph.vert" "$out/pgraph.dk.vert"
 # constant_id at -1: the flags come from the state block, one program covers every variant).
 $conv "$tree/src/pgraph/shaders/pgraph_ff.vert" "$out/pgraph_ff.dk.vert"
 $conv "$tree/src/pgraph/shaders/pgraph_vp.vert" "$out/pgraph_vp.dk.vert"
+# Movie upscaling: FSR1 EASU and RCAS (the compositor's shaders) with their parameter block as the UBO at binding 15.
+for f in fsr.vert fsr_easu.frag fsr_rcas.frag; do $conv --pc-binding 15 "$tree/src/pgraph/shaders/$f" "$out/dk_$f"; done
+# The deko3d compositor (dk_present.cpp): a full-screen pass sampling one image, for the overlay layer.
+for f in fullscreen.vert blit_sharp_bilinear.frag; do $conv --pc-binding 15 "$tree/src/gfx/shaders/$f" "$out/dk_$f"; done
+# The overlay draw list on the GPU (dk_overlay.cpp): the Vulkan compositor's overlay shaders, inv_extent as the UBO at 15.
+for f in overlay.vert overlay.frag; do $conv --pc-binding 15 "$tree/src/pgraph/shaders/$f" "$out/dk_$f"; done
 # The specialised combiner's source, for scripts/gen-combiner-dksh-pack.py (one DKSH per recipe constant set), and its
 # key: the backend only loads a pack built from this exact text.
 sh "$tree/src/pgraph/shaders/make_spec_combiner.sh" "$tree/src/gfx/shaders/uber_combiner.frag" "$out/spec_combiner.frag"
@@ -44,6 +50,13 @@ PY
 "$uam" -s vert -o "$out/pgraph_vert.dksh" "$out/pgraph.dk.vert"
 "$uam" -s vert -o "$out/pgraph_ff_vert.dksh" "$out/pgraph_ff.dk.vert"
 "$uam" -s vert -o "$out/pgraph_vp_vert.dksh" "$out/pgraph_vp.dk.vert"
+"$uam" -s vert -o "$out/fsr_vert.dksh" "$out/dk_fsr.vert"
+"$uam" -s vert -o "$out/fullscreen_vert.dksh" "$out/dk_fullscreen.vert"
+"$uam" -s frag -o "$out/blit_frag.dksh" "$out/dk_blit_sharp_bilinear.frag"
+"$uam" -s vert -o "$out/overlay_vert.dksh" "$out/dk_overlay.vert"
+"$uam" -s frag -o "$out/overlay_frag.dksh" "$out/dk_overlay.frag"
+"$uam" -s frag -o "$out/fsr_easu_frag.dksh" "$out/dk_fsr_easu.frag"
+"$uam" -s frag -o "$out/fsr_rcas_frag.dksh" "$out/dk_fsr_rcas.frag"
 # C headers: the DKSH bytes, aligned for the control section deko3d reads in place.
 embed() {
   python3 - "$1" "$2" "$3" <<'PY'
@@ -65,5 +78,15 @@ embed "$out/pgraph_vert.dksh" "$out/pgraph_vert_dksh.h" kPgraphVertDksh
 embed "$out/pgraph_bump_frag.dksh" "$out/pgraph_bump_frag_dksh.h" kPgraphBumpFragDksh
 embed "$out/pgraph_ff_vert.dksh" "$out/pgraph_ff_vert_dksh.h" kPgraphFfVertDksh
 embed "$out/pgraph_vp_vert.dksh" "$out/pgraph_vp_vert_dksh.h" kPgraphVpVertDksh
-for h in pgraph_frag_dksh.h pgraph_bump_frag_dksh.h pgraph_vert_dksh.h pgraph_ff_vert_dksh.h pgraph_vp_vert_dksh.h; do test -s "$out/$h"; done
+embed "$out/fsr_vert.dksh" "$out/fsr_vert_dksh.part" kFsrVertDksh
+embed "$out/fsr_easu_frag.dksh" "$out/fsr_easu_frag_dksh.part" kFsrEasuFragDksh
+embed "$out/fsr_rcas_frag.dksh" "$out/fsr_rcas_frag_dksh.part" kFsrRcasFragDksh
+cat "$out/fsr_vert_dksh.part" "$out/fsr_easu_frag_dksh.part" "$out/fsr_rcas_frag_dksh.part" > "$out/pgraph_fsr_dksh.h"
+embed "$out/fullscreen_vert.dksh" "$out/fullscreen_vert_dksh.part" kFullscreenVertDksh
+embed "$out/blit_frag.dksh" "$out/blit_frag_dksh.part" kBlitFragDksh
+cat "$out/fullscreen_vert_dksh.part" "$out/blit_frag_dksh.part" > "$out/dk_present_dksh.h"
+embed "$out/overlay_vert.dksh" "$out/overlay_vert_dksh.part" kOverlayVertDksh
+embed "$out/overlay_frag.dksh" "$out/overlay_frag_dksh.part" kOverlayFragDksh
+cat "$out/overlay_vert_dksh.part" "$out/overlay_frag_dksh.part" > "$out/dk_overlay_dksh.h"
+for h in dk_present_dksh.h dk_overlay_dksh.h pgraph_fsr_dksh.h pgraph_frag_dksh.h pgraph_bump_frag_dksh.h pgraph_vert_dksh.h pgraph_ff_vert_dksh.h pgraph_vp_vert_dksh.h; do test -s "$out/$h"; done
 echo "gen-pgraph-dksh: wrote $out/pgraph_frag_dksh.h $out/pgraph_vert_dksh.h $out/pgraph_ff_vert_dksh.h $out/pgraph_vp_vert_dksh.h"

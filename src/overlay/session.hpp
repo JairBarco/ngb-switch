@@ -32,6 +32,9 @@ struct SessionConfig {
     ngb::platform::IClockBackend* clock_backend = nullptr;
     int surface_w = 1280, surface_h = 720;
     bool renderer_fell_back = false;             // RC13: deko3d was chosen but did not start or crashed early; Vulkan is in use (a notice says so)
+    // RC13 Renderer row: the front end can end this run and start the game again (returns whether it can chain by itself:
+    // NRO next-load; false = it only exits and the player reopens the game). Null = no "Save and restart" row.
+    std::function<bool()> restart;
     bool allow_exit = false;                     // the front end can quit: the menu offers "Exit to homebrew menu" and the quit holds work
     std::string build_id;                        // shown at the right of the menu footer ("ngb-switch 0.9.0-rc1 (abc1234)"); empty = none
 };
@@ -60,7 +63,23 @@ public:
     // Quitting (src/platform/quit_policy.hpp): never by a short '+'. The front end refreshes the boot context every pass and
     // leaves its main loop once quit_reason() is not None. Always None when allow_exit is false.
     void set_boot_context(const ngb::platform::BootContext& c) { boot_ctx_ = c; }
+    // RC13 Cheats: the "CHEAT ON" badge in the top-right corner while a cheat is applied in the running game.
+    void set_cheat_badge(bool on) { cheat_badge_ = on; }
+    // The kill chord (input_map.hpp kCheatKillChord, held kCheatKillHoldMs): armed while the master switch is on. Armed and held, the
+    // chord is hidden from the game and the menu; take_cheat_kill() is true once when the hold completes.
+    void set_cheat_kill_armed(bool on) {
+        cheat_kill_armed_ = on;
+        if (!on) cheat_kill_ms_ = 0;
+    }
+    bool take_cheat_kill() {
+        const bool k = cheat_kill_pending_;
+        cheat_kill_pending_ = false;
+        return k;
+    }
+    bool cheat_badge() const { return cheat_badge_; }
     ngb::platform::QuitReason quit_reason() const { return quit_.reason(); }
+    // Leaves through the same path as the menu's Exit entry (the front end's quit machine, saves flushed). For the self-test chain.
+    void request_exit() { quit_.request_menu_exit(); }
     // Draws the overlay (performance meter + menu) over `frame`, in place.
     void compose(Image& frame) const;
     void draw(DrawList& dl) const { ctl_->draw(dl); draw_quit(dl, sw_, sh_); }
@@ -130,6 +149,9 @@ private:
     int boot_crashes_ = 0;        // launches that ended before the first game frame, counted across launches
     bool boot_marker_on_ = false;
     bool safe_boot_ = false;
+    bool cheat_badge_ = false;
+    bool cheat_kill_armed_ = false, cheat_kill_pending_ = false;
+    int cheat_kill_ms_ = 0;
     int oc_crashes_ = 0;          // sessions that crashed with a profile active, counted across launches (OC-3 crash-loop safe mode)
     bool oc_marker_crash_ = false;
     std::string crash_path_;

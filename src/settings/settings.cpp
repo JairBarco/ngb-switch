@@ -427,7 +427,7 @@ struct Reader {
         }
         out = static_cast<int>(n);
     }
-    void one_of(const std::string& t, const std::string& k, int& out, std::initializer_list<int> allowed) {
+    void one_of(const std::string& t, const std::string& k, int& out, const std::vector<int>& allowed) {
         const Value* v = find(t, k);
         if (!v) return;
         if (v->type != Value::Type::Int) return warn(t, k, v->line, "expected an integer, using default");
@@ -465,35 +465,324 @@ struct Reader {
     }
 };
 
-void read_profile(Reader& r, const std::string& t, GraphicsProfile& p) {
-    r.enumeration(t, "resolution_preset", p.resolution_preset, kPresets);
-    r.real_in(t, "resolution_scale", p.resolution_scale, 0.5, 4.5);
-    r.one_of(t, "anisotropic", p.anisotropic, {1, 2, 4, 8, 16});
-    r.enumeration(t, "shadow_quality", p.shadow_quality, kShadows);
-    r.boolean(t, "bloom", p.bloom);
-    r.boolean(t, "post_processing", p.post_processing);
-    r.boolean(t, "widescreen", p.widescreen);
-    if (r.find(t, "fps_mode")) {
-        r.enumeration(t, "fps_mode", p.fps_mode, kFpsModes);
-        if (const Value* v = r.find(t, "fps_cap"))
-            r.warn(t, "fps_cap", v->line, "replaced by fps_mode in version 3, ignored");
-    } else if (const Value* v = r.find(t, "fps_cap")) {
-        // A file with no or a newer config_version (no migration ran) may still carry the version 2 key.
-        if (v->type == Value::Type::Int && (v->i == 30 || v->i == 60)) {
-            p.fps_mode = v->i == 60 ? FpsMode::Fps60 : FpsMode::Present30;
-            r.warn(t, "fps_cap", v->line, "version 2 key, read as fps_mode \"" + std::string(to_string(p.fps_mode)) + "\"");
-        } else {
-            r.warn(t, "fps_cap", v->line, "not an allowed value, using default");
-        }
-    }
-    r.boolean(t, "vsync", p.vsync);
-    r.enumeration(t, "msaa", p.msaa, kMsaaModes);
-    r.boolean(t, "lower_detail", p.lower_detail);
-    r.enumeration(t, "texture_detail", p.texture_detail, kTextureDetails);
-    r.boolean(t, "upscaling", p.upscaling);
-    r.boolean(t, "movie_upscaling", p.movie_upscaling);
-    r.boolean(t, "stable30", p.stable30);
-    r.boolean(t, "even30", p.even30);
+// ---- key registry ------------------------------------------------------------------------------
+// One table says, for every settings.toml key, how it is read (validated, with the warning wording) and how it is written (the
+// comment above it and the value format). load_from_string() and to_toml() both walk it, so a key is declared once instead of
+// in a reader and again in a writer. A Field is bound to one record type O (General, Input, ..., GraphicsProfile); a Section
+// binds a list of Fields to the record inside Settings and to its [table] name. Order matters: it is the order of the file and
+// of the warnings. Keys with extra rules (the chord, the legacy layout and [controls], fps_cap, the overclock guard) use
+// make_field()'s custom read/write hooks.
+
+std::string num(double d) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f", d);
+    return buf;
+}
+
+template <class O>
+struct Field {
+    std::function<void(Reader&, const char* table, O&)> read;  // empty: written only
+    std::function<void(std::ostream&, const O&)> write;
+};
+
+template <class O>
+Field<O> make_field(std::function<void(Reader&, const char*, O&)> read, std::function<void(std::ostream&, const O&)> write) {
+    return {std::move(read), std::move(write)};
+}
+
+template <class O>
+Field<O> f_bool(std::string key, std::string comment, bool O::*m) {
+    return {[key, m](Reader& r, const char* t, O& o) { r.boolean(t, key, o.*m); },
+            [key, comment, m](std::ostream& os, const O& o) { os << comment << key << " = " << (o.*m ? "true" : "false") << "\n"; }};
+}
+template <class O>
+Field<O> f_int(std::string key, std::string comment, int O::*m, int lo, int hi) {
+    return {[key, m, lo, hi](Reader& r, const char* t, O& o) { r.integer_in(t, key, o.*m, lo, hi); },
+            [key, comment, m](std::ostream& os, const O& o) { os << comment << key << " = " << o.*m << "\n"; }};
+}
+template <class O>
+Field<O> f_one_of(std::string key, std::string comment, int O::*m, std::initializer_list<int> allowed) {
+    const std::vector<int> ok(allowed);
+    return {[key, m, ok](Reader& r, const char* t, O& o) {
+                r.one_of(t, key, o.*m, ok);
+            },
+            [key, comment, m](std::ostream& os, const O& o) { os << comment << key << " = " << o.*m << "\n"; }};
+}
+template <class O>
+Field<O> f_real(std::string key, std::string comment, double O::*m, double lo, double hi) {
+    return {[key, m, lo, hi](Reader& r, const char* t, O& o) { r.real_in(t, key, o.*m, lo, hi); },
+            [key, comment, m](std::ostream& os, const O& o) { os << comment << key << " = " << num(o.*m) << "\n"; }};
+}
+template <class O>
+Field<O> f_text(std::string key, std::string comment, std::string O::*m) {
+    return {[key, m](Reader& r, const char* t, O& o) { r.string(t, key, o.*m); },
+            [key, comment, m](std::ostream& os, const O& o) { os << comment << key << " = " << toml_lite::quote(o.*m) << "\n"; }};
+}
+template <class O, typename E, size_t N>
+Field<O> f_enum(std::string key, std::string comment, E O::*m, const E (&all)[N]) {
+    return {[key, m, &all](Reader& r, const char* t, O& o) { r.enumeration(t, key, o.*m, all); },
+            [key, comment, m](std::ostream& os, const O& o) { os << comment << key << " = " << toml_lite::quote(to_string(o.*m)) << "\n"; }};
+}
+
+struct Section {
+    const char* name;
+    std::function<void(Reader&, Settings&)> read;
+    std::function<void(std::ostream&, const Settings&)> write;  // "[name]", its comments, its keys, a blank line
+};
+
+template <class O>
+void read_fields(Reader& r, const char* table, const std::vector<Field<O>>& fields, O& o) {
+    for (const Field<O>& f : fields)
+        if (f.read) f.read(r, table, o);
+}
+template <class O>
+void write_fields(std::ostream& os, const std::vector<Field<O>>& fields, const O& o) {
+    for (const Field<O>& f : fields) f.write(os, o);
+}
+
+template <class O>
+Section make_section(const char* name, std::string head, O Settings::*sub, std::vector<Field<O>> fields) {
+    // Built member by member rather than as a braced return: GCC 15 at -O2 -g reports the aggregate temporary of the
+    // braced form as uninitialized (a false positive on the std::function members).
+    Section sec{name, {}, {}};
+    sec.read = [name, sub, fields](Reader& r, Settings& s) { read_fields(r, name, fields, s.*sub); };
+    sec.write = [name, head, sub, fields](std::ostream& os, const Settings& s) {
+        os << "[" << name << "]\n" << head;
+        write_fields(os, fields, s.*sub);
+        os << "\n";
+    };
+    return sec;
+}
+
+const std::vector<Field<GraphicsProfile>>& profile_fields() {
+    using P = GraphicsProfile;
+    static const std::vector<Field<P>> fields = {
+        f_enum<P>("resolution_preset", "# resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale\n", &P::resolution_preset, kPresets),
+        f_real<P>("resolution_scale", "# resolution_scale: used only when preset = \"scale\". Internal height = 480 * scale (0.5 - 4.5).\n", &P::resolution_scale, 0.5, 4.5),
+        f_one_of<P>("anisotropic", "# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16\n", &P::anisotropic, {1, 2, 4, 8, 16}),
+        f_enum<P>("shadow_quality",
+                  "# shadow_quality: off draws no shadows; low, medium and high draw the game's shadow maps (one level in this build).\n"
+                  "# The menu shows it as Shadows off/on.\n",
+                  &P::shadow_quality, kShadows),
+        f_bool<P>("bloom", "# bloom / post_processing: no effect in this build (not in the menu); kept so files keep loading\n", &P::bloom),
+        f_bool<P>("post_processing", "", &P::post_processing),
+        f_bool<P>("widescreen", "# widescreen: 16:9 view instead of the original 4:3\n", &P::widescreen),
+        make_field<P>(
+            [](Reader& r, const char* t, P& p) {
+                if (r.find(t, "fps_mode")) {
+                    r.enumeration(t, "fps_mode", p.fps_mode, kFpsModes);
+                    if (const Value* v = r.find(t, "fps_cap"))
+                        r.warn(t, "fps_cap", v->line, "replaced by fps_mode in version 3, ignored");
+                } else if (const Value* v = r.find(t, "fps_cap")) {
+                    // A file with no or a newer config_version (no migration ran) may still carry the version 2 key.
+                    if (v->type == Value::Type::Int && (v->i == 30 || v->i == 60)) {
+                        p.fps_mode = v->i == 60 ? FpsMode::Fps60 : FpsMode::Present30;
+                        r.warn(t, "fps_cap", v->line, "version 2 key, read as fps_mode \"" + std::string(to_string(p.fps_mode)) + "\"");
+                    } else {
+                        r.warn(t, "fps_cap", v->line, "not an allowed value, using default");
+                    }
+                }
+            },
+            [](std::ostream& os, const P& p) {
+                os << "# fps_mode: \"60\" (default); \"30_2tick\" = 30 fps at full game speed using the game's own 2-tick mode (lowers the\n"
+                   << "#   per-second render cost; only if this build supports it); \"30_present\" = present cap only: shows every second\n"
+                   << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
+                   << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n";
+            }),
+        f_bool<P>("vsync", "# vsync: no effect in this build, the display always waits for the refresh (not in the menu); kept so files keep loading\n", &P::vsync),
+        f_enum<P>("msaa", "# msaa: anti-aliasing, \"off\", \"2x\" or \"4x\" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)\n", &P::msaa, kMsaaModes),
+        f_bool<P>("lower_detail", "# lower_detail: no effect in this build (not in the menu); kept so files keep loading\n", &P::lower_detail),
+        f_enum<P>("texture_detail",
+                  "# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,\n"
+                  "#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.\n",
+                  &P::texture_detail, kTextureDetails),
+        f_bool<P>("upscaling",
+                  "# upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only\n"
+                  "#   while this profile is on the Performance preset (off otherwise). Off by default.\n",
+                  &P::upscaling),
+        f_bool<P>("movie_upscaling",
+                  "# movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;\n"
+                  "#   the rest of the game is unchanged. On by default.\n",
+                  &P::movie_upscaling),
+        f_bool<P>("stable30",
+                  "# stable30: Stable 30. While gameplay frames miss the 30 fps slot the renderer lowers its own quality step by step\n"
+                  "#   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is\n"
+                  "#   headroom. The game itself is untouched. Off by default.\n",
+                  &P::stable30),
+        f_bool<P>("even30",
+                  "# even30: Even 30 pacing. One scheduler decides at every display refresh whether to show a new frame; while the game\n"
+                  "#   itself runs at 30 each frame stays for exactly two refreshes. EXPERIMENTAL. Off by default.\n",
+                  &P::even30),
+    };
+    return fields;
+}
+
+Section profile_section(const char* name, GraphicsProfile Settings::*sub, const char* blurb, bool docked) {
+    Section sec{name, {}, {}};   // member by member, as make_section()
+    sec.read = [name, sub](Reader& r, Settings& s) { read_fields(r, name, profile_fields(), s.*sub); };
+    sec.write = [name, sub, blurb, docked](std::ostream& os, const Settings& s) {
+        const GraphicsProfile& p = s.*sub;
+        os << "[" << name << "]\n# " << blurb << "\n"
+           << "# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and\n"
+           << "# shows Custom when they match none): " << to_string(detect_quality_preset(p, docked, false)) << "\n";
+        write_fields(os, profile_fields(), p);
+        os << "\n";
+    };
+    return sec;
+}
+
+const std::vector<Section>& sections() {
+    static const std::vector<Section> all = [] {
+        using G = General;
+        using I = Input;
+        std::vector<Section> v;
+        v.push_back(make_section<G>(
+            "general", "", &Settings::general,
+            {f_text<G>("language", "# language: \"auto\" follows the console language\n", &G::language),
+             f_enum<G>("game_language",
+                       "# game_language: language the game runs in: auto (Switch system language), english, japanese, german, french,\n"
+                       "# spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the\n"
+                       "# game uses its own default.\n",
+                       &G::game_language, kGameLanguages),
+             f_enum<G>("renderer",
+                       "# renderer: vulkan (default) or deko3d (native Switch backend, EXPERIMENTAL). Applies after a restart; falls back to\n"
+                       "# vulkan by itself if deko3d fails to start or crashes before the first game frame. NGB_GFX_BACKEND overrides it.\n",
+                       &G::renderer, kRenderers),
+             f_enum<G>("profile_select", "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n", &G::profile_select, kSelects),
+             f_bool<G>("performance_overlay", "# performance_overlay: show fps / frame time on screen\n", &G::performance_overlay),
+             f_bool<G>("overlay_large_text", "# overlay_large_text / overlay_high_contrast: readability of the in-game menu\n", &G::overlay_large_text),
+             f_bool<G>("overlay_high_contrast", "", &G::overlay_high_contrast),
+             make_field<G>(
+                 [](Reader& r, const char* t, G& g) {
+                     if (const Value* v = r.find(t, "overlay_chord")) {
+                         std::string c;
+                         if (v->type != Value::Type::String) r.warn(t, "overlay_chord", v->line, "expected a string, using default");
+                         else if (v->s.empty()) g.overlay_chord.clear();
+                         else if (normalize_chord(v->s, &c)) g.overlay_chord = c;
+                         else r.warn(t, "overlay_chord", v->line,
+                                     "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right (not plus and minus together: that is the quit hold); using default");
+                     }
+                 },
+                 [](std::ostream& os, const G& g) {
+                     os << "# overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick\n"
+                        << "#   rstick up down left right, joined by +; not plus and minus together, that pair is the hold-to-quit combo). Holding it for\n"
+                        << "#   0.5 s opens the menu. Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
+                        << (g.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
+                                                    : "overlay_chord = " + toml_lite::quote(g.overlay_chord))
+                        << "\n";
+                 }),
+             f_bool<G>("hud", "# hud: no effect in this build (the game's own HUD cannot be switched off without patching it; not in the menu); kept so files keep loading\n", &G::hud),
+             f_bool<G>("frame_time_hud",
+                       "# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never\n"
+                       "#   changes a setting (no automatic switching).\n",
+                       &G::frame_time_hud),
+             f_bool<G>("show_boot_details",
+                       "# show_boot_details: the start shows a plain black screen. true draws the full boot screen (steps, progress, elapsed\n"
+                       "#   time) from the start; you can also hold Y while the game starts. boot_text_after_s (1 - 120): seconds without a\n"
+                       "#   game picture before one small line (\"Loading game data...\") appears at the bottom.\n",
+                       &G::show_boot_details),
+             f_int<G>("boot_text_after_s", "", &G::boot_text_after_s, 1, 120),
+             f_bool<G>("skip_intro",
+                       "# skip_intro: press Start for you twice during the game's notice screens and intro movie, so the title screen comes\n"
+                       "#   in about 13 s instead of about 58 s. It only sends controller input; the game is not changed. Off by default.\n",
+                       &G::skip_intro),
+             f_bool<G>("profile",
+                       "# profile: sample where the game spends its time and write PROF/HOT/WORST lines to logs/diag-NNN.txt (counters and code\n"
+                       "#   offsets only). profile_hz (20 - 2000) is the sampling rate. A file named `profile` next to the NRO also turns it on.\n",
+                       &G::profile),
+             f_int<G>("profile_hz", "", &G::profile_hz, 20, 2000)}));
+        v.push_back(make_section<I>(
+            "input", "", &Settings::input,
+            {make_field<I>(
+                 [](Reader& r, const char* t, I& in) {
+                     r.enumeration(t, "layout", in.layout, kLayouts);  // legacy: read so old files raise no warning
+                     in.layout_preset = in.layout == ControllerLayout::NintendoLabel ? ControllerPreset::Switch : ControllerPreset::Xbox;
+                     r.enumeration(t, "layout_preset", in.layout_preset, kControllerPresets);
+                     in.layout = in.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
+                     // [controls] is read here, with the preset it belongs to: one Switch button name per Xbox input. A bad name, or a
+                     // table that is not a permutation (an input without a button, or a button used twice), is replaced as a whole by
+                     // the default so the pad is never half-mapped.
+                     ControlMap m;
+                     bool any = false, bad = false;
+                     for (int i = 0; i < kControlCount; ++i) {
+                         const Value* v = r.find("controls", kXboxNames[i]);
+                         if (!v) continue;
+                         any = true;
+                         SwitchButton b;
+                         if (v->type != Value::Type::String || !parse_enum(v->s, kSwitchButtons, b)) {
+                             r.warn("controls", kXboxNames[i], v->line, "unknown Switch button, the whole [controls] table is ignored");
+                             bad = true;
+                             continue;
+                         }
+                         m.src[static_cast<std::size_t>(i)] = b;
+                     }
+                     std::string why;
+                     if (bad) {
+                         m = ControlMap();
+                     } else if (any && !control_map_valid(m, &why)) {
+                         r.diag.warnings.push_back("[controls]: " + why + ", the table is ignored and the Xbox layout is used for Custom");
+                         m = ControlMap();
+                     }
+                     in.custom = m;
+                 },
+                 [](std::ostream& os, const I& in) {
+                     os << "# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox\n"
+                        << "#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),\n"
+                        << "#   classic (Xbox positions, triggers on L/R and Black/White on ZL/ZR) or custom (the [controls] table below).\n"
+                        << "#   Black/White sit on L/R in switch and xbox. The menu chord (Minus+R by default) is read before any mapping and\n"
+                        << "#   cannot be remapped away.\n"
+                        << "layout_preset = " << toml_lite::quote(to_string(in.layout_preset)) << "\n";
+                 }),
+             f_real<I>("deadzone_left", "# deadzone_left / deadzone_right: stick dead zone as a fraction of full travel (0.0 - 0.9)\n", &I::deadzone_left, 0.0, 0.9),
+             f_real<I>("deadzone_right", "", &I::deadzone_right, 0.0, 0.9),
+             f_int<I>("rumble_strength", "# rumble_strength: 0 (off) to 100\n", &I::rumble_strength, 0, 100),
+             f_int<I>("camera_sensitivity", "# camera_sensitivity: percent of the game's own camera speed (25 - 200)\n", &I::camera_sensitivity, 25, 200),
+             f_bool<I>("invert_camera_y", "# invert_camera_y: invert the vertical camera axis\n", &I::invert_camera_y)}));
+        // Read together with layout_preset above (the order of the warnings); this entry only writes the table.
+        v.push_back(make_section<I>(
+            "controls",
+            "# Used when layout_preset = \"custom\". Each Xbox input names the Switch button that drives it: a b x y l r zl zr plus\n"
+            "# minus lstick rstick. Every Switch button must be used exactly once (a swap, never a copy); otherwise the whole table\n"
+            "# is ignored with a warning. The D-pad is fixed.\n",
+            &Settings::input,
+            {make_field<I>(nullptr, [](std::ostream& os, const I& in) {
+                for (int i = 0; i < kControlCount; ++i)
+                    os << kXboxNames[i] << " = " << toml_lite::quote(kSwitchNames[static_cast<int>(in.custom.src[static_cast<std::size_t>(i)])]) << "\n";
+            })}));
+        using A = Audio;
+        v.push_back(make_section<A>(
+            "audio", "", &Settings::audio,
+            {f_int<A>("master_volume", "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n", &A::master_volume, 0, 100),
+             f_bool<A>("room_reverb", "# room_reverb: the room echo the original console adds to 3D sounds (footsteps, enemies, ambience); off by default\n", &A::room_reverb)}));
+        using C = Cheats;
+        v.push_back(make_section<C>(
+            "cheats",
+            "# Cheats are off at every launch (the master switch is never saved). The patch table is your own cheats.toml next to this file.\n",
+            &Settings::cheats,
+            {f_bool<C>("block_saves", "# block_saves: while a cheat has been active in a session, the game's save writes are refused so cheats never reach your saves\n", &C::block_saves),
+             f_text<C>("rows", "# rows: the cheats you switched on, by id, comma-separated; they apply when you turn the master switch on\n", &C::rows)}));
+        using OC = Overclock;
+        v.push_back(make_section<OC>(
+            "overclock",
+            "# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can\n"
+            "# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.\n"
+            "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept\n"
+            "# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted, high) is read only when remember = true.\n",
+            &Settings::overclock,
+            {f_bool<OC>("remember", "", &OC::remember),
+             make_field<OC>(
+                 [](Reader& r, const char* t, OC& oc) {
+                     r.enumeration(t, "profile", oc.profile, kOverclockProfiles);
+                     if (!oc.remember) oc.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
+                 },
+                 [](std::ostream& os, const OC& oc) {
+                     os << "profile = " << toml_lite::quote(to_string(oc.remember ? oc.profile : OverclockProfile::Off)) << "\n";
+                 })}));
+        v.push_back(profile_section("docked", &Settings::docked, "Used when the console is docked (TV).", true));
+        v.push_back(profile_section("handheld", &Settings::handheld, "Used in handheld / tabletop mode.", false));
+        return v;
+    }();
+    return all;
 }
 
 // ---- migration ---------------------------------------------------------------------------------
@@ -613,6 +902,8 @@ void migrate_15_to_16(Document&, Diagnostics&) {}
 void migrate_16_to_17(Document&, Diagnostics&) {}
 // v18 adds [general] renderer (default "vulkan", RC13 Renderer row); nothing to rewrite.
 void migrate_17_to_18(Document&, Diagnostics&) {}
+// v19 adds [cheats] block_saves (default true) and rows (default empty); the master switch is never stored. Nothing to rewrite.
+void migrate_18_to_19(Document&, Diagnostics&) {}
 
 // The anisotropic value each preset had before v15 [preset][docked], where it differs from kBundles (0: unchanged).
 constexpr int kAnisoBeforeV15[kQualityPresetCount - 1][2] = {{0, 0}, {2, 0}, {0, 0}, {0, 0}};
@@ -635,10 +926,10 @@ void presets_v15_aniso(GraphicsProfile& p, bool docked) {
 }
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/, migrate_17_to_18 /*17->18*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/, migrate_17_to_18 /*17->18*/, migrate_18_to_19 /*18->19*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
-const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
+const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "cheats", "docked", "handheld"};
 
 }  // namespace
 
@@ -682,70 +973,7 @@ LoadResult load_from_string(const std::string& text) {
 
     Reader r{doc, d, {}};
     Settings& s = res.settings;
-    r.string("general", "language", s.general.language);
-    r.enumeration("general", "game_language", s.general.game_language, kGameLanguages);
-    r.enumeration("general", "renderer", s.general.renderer, kRenderers);
-    r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
-    r.boolean("general", "performance_overlay", s.general.performance_overlay);
-    r.boolean("general", "overlay_large_text", s.general.overlay_large_text);
-    r.boolean("general", "overlay_high_contrast", s.general.overlay_high_contrast);
-    if (const Value* v = r.find("general", "overlay_chord")) {
-        std::string c;
-        if (v->type != Value::Type::String) r.warn("general", "overlay_chord", v->line, "expected a string, using default");
-        else if (v->s.empty()) s.general.overlay_chord.clear();
-        else if (normalize_chord(v->s, &c)) s.general.overlay_chord = c;
-        else r.warn("general", "overlay_chord", v->line,
-                    "needs 2-4 different buttons from: plus minus l r zl zr a b x y lstick rstick up down left right (not plus and minus together: that is the quit hold); using default");
-    }
-    r.boolean("general", "hud", s.general.hud);
-    r.boolean("general", "frame_time_hud", s.general.frame_time_hud);
-    r.boolean("general", "show_boot_details", s.general.show_boot_details);
-    r.integer_in("general", "boot_text_after_s", s.general.boot_text_after_s, 1, 120);
-    r.boolean("general", "skip_intro", s.general.skip_intro);
-    r.boolean("general", "profile", s.general.profile);
-    r.integer_in("general", "profile_hz", s.general.profile_hz, 20, 2000);
-    r.enumeration("input", "layout", s.input.layout, kLayouts);  // legacy: read so old files raise no warning
-    s.input.layout_preset = s.input.layout == ControllerLayout::NintendoLabel ? ControllerPreset::Switch : ControllerPreset::Xbox;
-    r.enumeration("input", "layout_preset", s.input.layout_preset, kControllerPresets);
-    s.input.layout = s.input.layout_preset == ControllerPreset::Switch ? ControllerLayout::NintendoLabel : ControllerLayout::XboxPosition;
-    {
-        // [controls]: one Switch button name per Xbox input. A bad name, or a table that is not a permutation (an input
-        // without a button, or a button used twice), is replaced as a whole by the default so the pad is never half-mapped.
-        ControlMap m;
-        bool any = false, bad = false;
-        for (int i = 0; i < kControlCount; ++i) {
-            const Value* v = r.find("controls", kXboxNames[i]);
-            if (!v) continue;
-            any = true;
-            SwitchButton b;
-            if (v->type != Value::Type::String || !parse_enum(v->s, kSwitchButtons, b)) {
-                r.warn("controls", kXboxNames[i], v->line, "unknown Switch button, the whole [controls] table is ignored");
-                bad = true;
-                continue;
-            }
-            m.src[static_cast<std::size_t>(i)] = b;
-        }
-        std::string why;
-        if (bad) {
-            m = ControlMap();
-        } else if (any && !control_map_valid(m, &why)) {
-            d.warnings.push_back("[controls]: " + why + ", the table is ignored and the Xbox layout is used for Custom");
-            m = ControlMap();
-        }
-        s.input.custom = m;
-    }
-    r.real_in("input", "deadzone_left", s.input.deadzone_left, 0.0, 0.9);
-    r.real_in("input", "deadzone_right", s.input.deadzone_right, 0.0, 0.9);
-    r.integer_in("input", "rumble_strength", s.input.rumble_strength, 0, 100);
-    r.integer_in("input", "camera_sensitivity", s.input.camera_sensitivity, 25, 200);
-    r.boolean("input", "invert_camera_y", s.input.invert_camera_y);
-    r.integer_in("audio", "master_volume", s.audio.master_volume, 0, 100);
-    r.boolean("audio", "room_reverb", s.audio.room_reverb);
-    r.boolean("overclock", "remember", s.overclock.remember);
-    r.enumeration("overclock", "profile", s.overclock.profile, kOverclockProfiles);
-    if (!s.overclock.remember) s.overclock.profile = OverclockProfile::Off;  // a profile in the file without 'remember' is ignored
-    read_profile(r, "docked", s.docked);
-    read_profile(r, "handheld", s.handheld);
+    for (const Section& sec : sections()) sec.read(r, s);
     if (d.file_version < 15) {   // v15 per-preset texture filtering: a stock preset profile keeps its preset
         presets_v15_aniso(s.docked, true);
         presets_v15_aniso(s.handheld, false);
@@ -836,141 +1064,12 @@ LoadResult load_from_file(const std::string& path) {
 
 // ---- save --------------------------------------------------------------------------------------
 
-namespace {
-std::string num(double d) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.2f", d);
-    return buf;
-}
-void write_profile(std::ostringstream& o, const char* name, const GraphicsProfile& p, const char* blurb, bool docked) {
-    o << "[" << name << "]\n# " << blurb << "\n"
-      << "# Quality preset these values match (not a key; the menu bundles keys into Performance, Balanced, Quality, Enhanced and\n"
-      << "# shows Custom when they match none): " << to_string(detect_quality_preset(p, docked, false)) << "\n"
-      << "# resolution_preset: auto (720p handheld / 1080p docked), 480p, 720p, 1080p, scale\n"
-      << "resolution_preset = " << toml_lite::quote(to_string(p.resolution_preset)) << "\n"
-      << "# resolution_scale: used only when preset = \"scale\". Internal height = 480 * scale (0.5 - 4.5).\n"
-      << "resolution_scale = " << num(p.resolution_scale) << "\n"
-      << "# anisotropic: texture filtering, 1 (off), 2, 4, 8 or 16\n"
-      << "anisotropic = " << p.anisotropic << "\n"
-      << "# shadow_quality: off draws no shadows; low, medium and high draw the game's shadow maps (one level in this build).\n"
-      << "# The menu shows it as Shadows off/on.\n"
-      << "shadow_quality = " << toml_lite::quote(to_string(p.shadow_quality)) << "\n"
-      << "# bloom / post_processing: no effect in this build (not in the menu); kept so files keep loading\n"
-      << "bloom = " << (p.bloom ? "true" : "false") << "\n"
-      << "post_processing = " << (p.post_processing ? "true" : "false") << "\n"
-      << "# widescreen: 16:9 view instead of the original 4:3\n"
-      << "widescreen = " << (p.widescreen ? "true" : "false") << "\n"
-      << "# fps_mode: \"60\" (default); \"30_2tick\" = 30 fps at full game speed using the game's own 2-tick mode (lowers the\n"
-      << "#   per-second render cost; only if this build supports it); \"30_present\" = present cap only: shows every second\n"
-      << "#   frame while the game still runs 60 ticks per second, so it does NOT reduce CPU load or fix slowdown.\n"
-      << "fps_mode = " << toml_lite::quote(to_string(p.fps_mode)) << "\n"
-      << "# vsync: no effect in this build, the display always waits for the refresh (not in the menu); kept so files keep loading\n"
-      << "vsync = " << (p.vsync ? "true" : "false") << "\n"
-      << "# msaa: anti-aliasing, \"off\", \"2x\" or \"4x\" (bandwidth heavy on the Switch GPU; the first change recompiles pipelines)\n"
-      << "msaa = " << toml_lite::quote(to_string(p.msaa)) << "\n"
-      << "# lower_detail: no effect in this build (not in the menu); kept so files keep loading\n"
-      << "lower_detail = " << (p.lower_detail ? "true" : "false") << "\n"
-      << "# texture_detail: standard, reduced (+0.5 mip level) or low (+1 mip level) on mipmapped textures; less texture bandwidth,\n"
-      << "#   softer distant detail. No preset sets it (the saving is not measured on a console yet); it is a file-only knob.\n"
-      << "texture_detail = " << toml_lite::quote(to_string(p.texture_detail)) << "\n"
-      << "# upscaling: FSR 1 upscaler (AMD FidelityFX) from the render size to the screen, sharper than plain scaling; used only\n"
-      << "#   while this profile is on the Performance preset (off otherwise). Off by default.\n"
-      << "upscaling = " << (p.upscaling ? "true" : "false") << "\n"
-      << "# movie_upscaling: FSR 1 on the game's movies (720x480 cutscenes) when they are scaled up to the screen, any preset;\n"
-      << "#   the rest of the game is unchanged. On by default.\n"
-      << "movie_upscaling = " << (p.movie_upscaling ? "true" : "false") << "\n"
-      << "# stable30: Stable 30. While gameplay frames miss the 30 fps slot the renderer lowers its own quality step by step\n"
-      << "#   (render scale, MSAA, shadow filter, sub-native scale with FSR 1, texture filtering) and restores it when there is\n"
-      << "#   headroom. The game itself is untouched. Off by default.\n"
-      << "stable30 = " << (p.stable30 ? "true" : "false") << "\n"
-      << "# even30: Even 30 pacing. One scheduler decides at every display refresh whether to show a new frame; while the game\n"
-      << "#   itself runs at 30 each frame stays for exactly two refreshes. EXPERIMENTAL. Off by default.\n"
-      << "even30 = " << (p.even30 ? "true" : "false") << "\n\n";
-}
-}  // namespace
-
 std::string to_toml(const Settings& s) {
     std::ostringstream o;
     o << "# ngb-switch settings. Edit freely; the in-game menu rewrites this file.\n"
       << "# Invalid values are ignored with a warning in the log and replaced by defaults.\n"
-      << "config_version = " << kConfigVersion << "\n\n"
-      << "[general]\n"
-      << "# language: \"auto\" follows the console language\n"
-      << "language = " << toml_lite::quote(s.general.language) << "\n"
-      << "# game_language: language the game runs in: auto (Switch system language), english, japanese, german, french,\n"
-      << "# spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the\n"
-      << "# game uses its own default.\n"
-      << "game_language = " << toml_lite::quote(to_string(s.general.game_language)) << "\n"
-      << "# renderer: vulkan (default) or deko3d (native Switch backend, EXPERIMENTAL). Applies after a restart; falls back to\n"
-      << "# vulkan by itself if deko3d fails to start or crashes before the first game frame. NGB_GFX_BACKEND overrides it.\n"
-      << "renderer = " << toml_lite::quote(to_string(s.general.renderer)) << "\n"
-      << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
-      << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
-      << "# performance_overlay: show fps / frame time on screen\n"
-      << "performance_overlay = " << (s.general.performance_overlay ? "true" : "false") << "\n"
-      << "# overlay_large_text / overlay_high_contrast: readability of the in-game menu\n"
-      << "overlay_large_text = " << (s.general.overlay_large_text ? "true" : "false") << "\n"
-      << "overlay_high_contrast = " << (s.general.overlay_high_contrast ? "true" : "false") << "\n"
-      << "# overlay_chord: buttons held together to open the in-game menu (2-4 of: plus minus l r zl zr a b x y lstick\n"
-      << "#   rstick up down left right, joined by +; not plus and minus together, that pair is the hold-to-quit combo). Holding it for\n"
-      << "#   0.5 s opens the menu. Leave it commented out for the default, " << kDefaultOverlayChord << ".\n"
-      << (s.general.overlay_chord.empty() ? "# overlay_chord = " + toml_lite::quote(kDefaultOverlayChord)
-                                          : "overlay_chord = " + toml_lite::quote(s.general.overlay_chord))
-      << "\n"
-      << "# hud: no effect in this build (the game's own HUD cannot be switched off without patching it; not in the menu); kept so files keep loading\n"
-      << "hud = " << (s.general.hud ? "true" : "false") << "\n"
-      << "# frame_time_hud: small on-screen frame-time graph with the average and an over-budget warning. It only shows; it never\n"
-      << "#   changes a setting (no automatic switching).\n"
-      << "frame_time_hud = " << (s.general.frame_time_hud ? "true" : "false") << "\n"
-      << "# show_boot_details: the start shows a plain black screen. true draws the full boot screen (steps, progress, elapsed\n"
-      << "#   time) from the start; you can also hold Y while the game starts. boot_text_after_s (1 - 120): seconds without a\n"
-      << "#   game picture before one small line (\"Loading game data...\") appears at the bottom.\n"
-      << "show_boot_details = " << (s.general.show_boot_details ? "true" : "false") << "\n"
-      << "boot_text_after_s = " << s.general.boot_text_after_s << "\n"
-      << "# skip_intro: press Start for you twice during the game's notice screens and intro movie, so the title screen comes\n"
-      << "#   in about 13 s instead of about 58 s. It only sends controller input; the game is not changed. Off by default.\n"
-      << "skip_intro = " << (s.general.skip_intro ? "true" : "false") << "\n"
-      << "# profile: sample where the game spends its time and write PROF/HOT/WORST lines to logs/diag-NNN.txt (counters and code\n"
-      << "#   offsets only). profile_hz (20 - 2000) is the sampling rate. A file named `profile` next to the NRO also turns it on.\n"
-      << "profile = " << (s.general.profile ? "true" : "false") << "\n"
-      << "profile_hz = " << s.general.profile_hz << "\n\n"
-      << "[input]\n"
-      << "# layout_preset: switch (Nintendo labels: Switch A/B/X/Y act as the same-named Xbox buttons), xbox (original Xbox\n"
-      << "#   positions, the default: Switch B = Xbox A at the bottom, A = B at the right, Y = X at the left, X = Y at the top),\n"
-      << "#   classic (Xbox positions, triggers on L/R and Black/White on ZL/ZR) or custom (the [controls] table below).\n"
-      << "#   Black/White sit on L/R in switch and xbox. The menu chord (Minus+R by default) is read before any mapping and\n"
-      << "#   cannot be remapped away.\n"
-      << "layout_preset = " << toml_lite::quote(to_string(s.input.layout_preset)) << "\n"
-      << "# deadzone_left / deadzone_right: stick dead zone as a fraction of full travel (0.0 - 0.9)\n"
-      << "deadzone_left = " << num(s.input.deadzone_left) << "\n"
-      << "deadzone_right = " << num(s.input.deadzone_right) << "\n"
-      << "# rumble_strength: 0 (off) to 100\n"
-      << "rumble_strength = " << s.input.rumble_strength << "\n"
-      << "# camera_sensitivity: percent of the game's own camera speed (25 - 200)\n"
-      << "camera_sensitivity = " << s.input.camera_sensitivity << "\n"
-      << "# invert_camera_y: invert the vertical camera axis\n"
-      << "invert_camera_y = " << (s.input.invert_camera_y ? "true" : "false") << "\n\n"
-      << "[controls]\n"
-      << "# Used when layout_preset = \"custom\". Each Xbox input names the Switch button that drives it: a b x y l r zl zr plus\n"
-      << "# minus lstick rstick. Every Switch button must be used exactly once (a swap, never a copy); otherwise the whole table\n"
-      << "# is ignored with a warning. The D-pad is fixed.\n";
-    for (int i = 0; i < kControlCount; ++i)
-        o << kXboxNames[i] << " = " << toml_lite::quote(kSwitchNames[static_cast<int>(s.input.custom.src[static_cast<std::size_t>(i)])]) << "\n";
-    o << "\n"
-      << "[audio]\n"
-      << "# master_volume: percent (0 - 100) of the console volume; output is stereo (fixed, audout has no 5.1)\n"
-      << "master_volume = " << s.audio.master_volume << "\n"
-      << "# room_reverb: the room echo the original console adds to 3D sounds (footsteps, enemies, ambience); off by default\n"
-      << "room_reverb = " << (s.audio.room_reverb ? "true" : "false") << "\n\n"
-      << "[overclock]\n"
-      << "# Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can\n"
-      << "# apply a small overclock, Mild or Boosted, when you select it; it is restored to stock on exit, crash and sleep.\n"
-      << "# More heat, shorter battery life, possible instability. remember: keep your choice in this file (it is kept\n"
-      << "# and applied the next time the game starts; hold L+R+Minus at launch to skip once). profile (off, mild, boosted, high) is read only when remember = true.\n"
-      << "remember = " << (s.overclock.remember ? "true" : "false") << "\n"
-      << "profile = " << toml_lite::quote(to_string(s.overclock.remember ? s.overclock.profile : OverclockProfile::Off)) << "\n\n";
-    write_profile(o, "docked", s.docked, "Used when the console is docked (TV).", true);
-    write_profile(o, "handheld", s.handheld, "Used in handheld / tabletop mode.", false);
+      << "config_version = " << kConfigVersion << "\n\n";
+    for (const Section& sec : sections()) sec.write(o, s);
     return o.str();
 }
 
