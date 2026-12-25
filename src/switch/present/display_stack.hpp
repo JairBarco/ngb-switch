@@ -6,6 +6,7 @@
 #include <stdio.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "fb_backend.hpp"
@@ -13,8 +14,11 @@
 #include "vk_backend.hpp"
 #endif
 #include "presenter.hpp"
+#include "../../pgraph/compositor.hpp"
 
 namespace ngb::sw {
+
+class DkNvRenderer;   // src/switch/gfx_dk (deko3d); only named here, never included
 
 // "NGB_HELLO <NAME> <detail>" lines (docs/architecture/PRESENTER.md section 5) to stdout (nxlink), svcOutputDebugString
 // and an optional SD log file. Used by both NROs.
@@ -62,6 +66,17 @@ public:
     // building the renderer's shared device handles at start-up (VkShared); the present loop uses gpu_fatal()/frame_dropped().
     VkBackend* vulkan() { return active_ == &vk_p_ ? &vk_ : nullptr; }
 #endif
+    // RC13: with the deko3d renderer active (open() was called with framebuffer_only), swap the framebuffer presenter for the
+    // one that records on deko3d's device (src/switch/gfx_dk/dk_present.hpp: make_dk_backend + make_dk_compositor, then
+    // set_dk_consumer_active(true)). Returns the presenter now in use: the deko3d one, or the framebuffer one when either
+    // factory is not available (null) or the swapchain refuses (nothing changes for the caller; the Vulkan presenter is never
+    // involved). nullptr only when neither opens. Builds without deko3d always keep the framebuffer one.
+    present::Presenter* open_deko3d(DkNvRenderer& r, void* nwindow, present::OutputMode mode, const Sink& sink);
+    // The compositor made with that presenter, handed over once (null: none, the present loop reads frames back instead).
+    std::unique_ptr<pgraph::Compositor> take_deko3d_compositor() { return std::move(dk_comp_); }
+    // Stops the deko3d consumer (before the renderer stops: no presented image may still be read). The presenter stays until the
+    // stack goes (the exit path closes it). Idempotent; does nothing when open_deko3d was not used.
+    void release_deko3d();
     // R-06: Vulkan failed mid-run (device lost, out of memory). Releases the swapchain and surface (the NWindow is
     // free again), keeps the device alive for a renderer that may still hold objects on it, and opens the framebuffer
     // backend at `mode`. Returns the new presenter, or nullptr when the framebuffer does not open either.
@@ -76,6 +91,10 @@ private:
     VkBackend vk_;
     present::Presenter vk_p_{vk_};
 #endif
+    std::unique_ptr<present::Backend> dk_b_;
+    std::unique_ptr<present::Presenter> dk_p_;
+    std::unique_ptr<pgraph::Compositor> dk_comp_;
+    DkNvRenderer* dk_r_ = nullptr;
     present::Presenter* active_ = nullptr;
     std::string gpu_status_;
 };

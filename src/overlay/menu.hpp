@@ -36,6 +36,8 @@ struct Capabilities {
     // section 11) are not listed: every option in the menu works. The keys stay in the file and parse. Host tests of the
     // menu's mechanics (which use those rows as examples) and a front end that wires them set this true.
     bool show_unwired_options = false;
+    // RC13 Renderer row: this build has a second renderer to choose (deko3d built in). False hides the row.
+    bool renderer_choice = true;
     bool msaa_live = true;          // sample-count changes apply at the next frame (new pipelines on the first change)
     std::vector<std::string> languages = {"auto", "en", "es"};  // values accepted by general.language
 };
@@ -44,6 +46,8 @@ enum class Field : int {
     // global
     Language, GameLanguage, ProfileSelect, PerfOverlay, LargeText, HighContrast, Layout, DeadzoneLeft, DeadzoneRight, Rumble,
     Hud, MasterVolume, RoomReverb, CameraSens, InvertY, FrameHud,
+    // RC13: the GPU backend (settings general.renderer), on the Graphics page; read once at launch
+    Renderer,
     // [general] profile: the sampling profiler's PROF/HOT lines in the diag log (read at launch)
     Profiler,
     // optional overclock (ADR2-Q6): the profile for this session, whether the file remembers it, the remembered profile (hidden)
@@ -55,7 +59,7 @@ enum class Field : int {
     // view-only / actions / info
     // Experiments page: one row per entry of experiments() (kMaxExperiments slots), the intro and restart notes, Export logs
     Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, ExpIntro, ExpRestart, ActCaptureFrame, ActExportLogs,
-    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
+    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, ActRestart, Info,
     Count
 };
 
@@ -103,6 +107,9 @@ struct Hooks {
     std::function<bool(ngb::settings::OverclockProfile, std::string* err)> overclock;
     // The user confirmed "Exit to homebrew menu". Absent: the entry is not shown (hosts without a way to quit).
     std::function<void()> exit_request;
+    // RC13: save-and-restart for the Renderer row. Returns whether the front end can start the game again by itself (NRO
+    // chain-load); false means it only exits and the player opens the game again. Null = no restart row.
+    std::function<bool()> restart_request;
     // Experiments page: write `key`=`value` into ngb-env.txt (empty value: remove the line) keeping every other line, and,
     // when `live`, apply it now. Return false and fill *err when the file could not be written. Absent: rows are read-only.
     std::function<bool(const std::string& key, const std::string& value, bool live, std::string* err)> experiment;
@@ -243,6 +250,7 @@ private:
     ngb::settings::OverclockProfile oc_active_ = ngb::settings::OverclockProfile::Off;
     void select_overclock(int v);
     bool confirm_active_ = false;
+    ngb::settings::RendererBackend launch_renderer_ = ngb::settings::RendererBackend::Vulkan;   // what this launch opened
     bool exit_armed_ = false;   // the Exit entry was pressed once; the next A confirms, anything else cancels
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;
