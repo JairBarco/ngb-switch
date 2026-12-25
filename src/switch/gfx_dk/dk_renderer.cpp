@@ -427,14 +427,16 @@ DkNvRenderer::Img* DkNvRenderer::zeta(const NvSurface& s) {
     return p;
 }
 
-// The zeta image a shadow-map stage compares with: never the one bound for this draw (as on Vulkan), and only while
-// shadow maps are on.
+// The zeta image a shadow-map stage compares with, while shadow maps are on. The caller rejects this draw's own depth
+// target; the one bound by the previous draw is fine (deko3d has no render pass to end, and the draw's barrier orders the
+// shadow pass's depth writes before the read). Rejecting it read the first draw after a shadow pass lit (a hard-edged
+// lit rectangle in the shim's fight route, frame 19440).
 DkNvRenderer::Img* DkNvRenderer::shadow_source(const gfx::NvShadowSource& zs) {
     if (!shadow_maps_.load(std::memory_order_relaxed)) return nullptr;
     const std::uint64_t k = surface_key(zs.zeta_offset, zs.surf_w, zs.surf_h) ^ (static_cast<std::uint64_t>(zs.zeta_format) << 60);
     auto it = zetas_.find(k);
     // A multisampled zeta is not sampled (as on Vulkan: the stage reads lit under MSAA).
-    if (it == zetas_.end() || &it->second == bound_z_ || it->second.samples != 1) return nullptr;
+    if (it == zetas_.end() || it->second.samples != 1) return nullptr;
     return &it->second;
 }
 
