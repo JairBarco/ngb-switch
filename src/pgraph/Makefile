@@ -21,7 +21,7 @@ GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp r
 HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) $(D)/nv2a.hpp $(T)/../gfx/nv_streams.hpp
 
 O := ../overlay
-PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp $(O)/drawlist.cpp $(O)/font.cpp \
+PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp ../present/overlay_draw.cpp $(O)/drawlist.cpp $(O)/font.cpp \
                $(O)/raster.cpp $(O)/png.cpp
 
 all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring $(BUILD)/test_stage_info $(BUILD)/test_target_scale $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
