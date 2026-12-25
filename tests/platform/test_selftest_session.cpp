@@ -94,7 +94,7 @@ TEST(chain_of_three_launches) {
         CHECK(!s.begin(0));
     }
     CHECK(sd.count("SELFTEST mode=M0 flip=2 size=32x16") == 1 && sd.count("SELFTEST mode=M0 flip=4") == 1);
-    CHECK(sd.count("SELFTEST mode=M1 flip=2") == 1);
+    CHECK(sd.count("SELFTEST mode=M1 flip=2") == 1 && sd.count("SELFTEST_TILES mode=M0 flip=2 tile=32 tiles=1x1 means=128") == 1);
     CHECK(sd.count("chain=done results=M0=pass,M1=fail:crash-or-hang,M2=fail:watchdog") == 1);
 }
 

@@ -98,6 +98,10 @@ TileStats tile_stats(const std::uint8_t* rgba, int w, int h, int tile = 16);
 // "SELFTEST mode=<id> flip=<n> size=<w>x<h> tiles=<tx>x<ty> ahash=<16 hex> means=<16 hex FNV-1a of the means>".
 std::string selftest_line(const std::string& mode, std::uint64_t flip, const TileStats& s);
 
+// "SELFTEST_TILES mode=<id> flip=<n> tile=<t> tiles=<tx>x<ty> means=<m0>,<m1>,...": the tile means in decimal, for the
+// Mac compare (scripts/dk_selftest_compare.py). Decimal on purpose: the log export removes long hex runs.
+std::string tiles_line(const std::string& mode, std::uint64_t flip, const TileStats& s);
+
 // Mode-to-reference comparison (the Mac compare script reads the same numbers): the share of tiles whose mean differs
 // by more than `mean_tol`, and the Hamming distance of the hashes.
 struct TileCompare {

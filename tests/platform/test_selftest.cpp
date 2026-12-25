@@ -4,6 +4,7 @@
 #define NGB_TEST_NAME "platform_selftest"
 #include "check.hpp"
 
+#include <algorithm>
 #include <map>
 #include <string>
 
@@ -96,6 +97,9 @@ TEST(tile_stats_and_compare) {
     CHECK(sa.tiles_x == 4 && sa.tiles_y == 3 && sa.mean.size() == 12);
     CHECK(selftest_line("M1", 600, sa) == selftest_line("M1", 600, sb));
     CHECK(selftest_line("M1", 600, sa).rfind("SELFTEST mode=M1 flip=600 size=64x48 tiles=4x3 ahash=", 0) == 0);
+    CHECK(tiles_line("M1", 600, sa).rfind("SELFTEST_TILES mode=M1 flip=600 tile=16 tiles=4x3 means=", 0) == 0);
+    const std::string tl = tiles_line("M1", 600, sa);
+    CHECK(std::count(tl.begin(), tl.end(), ',') == 11);
     const TileCompare same = compare_tiles(sa, sb, 2), moved = compare_tiles(sa, sc, 2);
     CHECK(!same.size_mismatch && same.tiles_over == 0.0 && same.hash_distance == 0);
     CHECK(moved.tiles_over > 0.5);

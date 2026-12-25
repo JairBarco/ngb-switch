@@ -177,6 +177,17 @@ std::string selftest_line(const std::string& mode, std::uint64_t flip, const Til
     return t;
 }
 
+std::string tiles_line(const std::string& mode, std::uint64_t flip, const TileStats& s) {
+    std::string out = "SELFTEST_TILES mode=" + mode + " flip=" + std::to_string(flip) + " tile=" + std::to_string(s.tile) +
+                      " tiles=" + std::to_string(s.tiles_x) + "x" + std::to_string(s.tiles_y) + " means=";
+    out.reserve(out.size() + 4 * s.mean.size());
+    for (std::size_t i = 0; i < s.mean.size(); ++i) {
+        if (i) out += ',';
+        out += std::to_string(s.mean[i]);
+    }
+    return out;
+}
+
 TileCompare compare_tiles(const TileStats& a, const TileStats& b, int mean_tol) {
     TileCompare c;
     if (a.w != b.w || a.h != b.h || a.tile != b.tile || a.mean.size() != b.mean.size() || a.mean.empty()) return c;

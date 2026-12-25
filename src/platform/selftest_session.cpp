@@ -5,6 +5,10 @@
 
 namespace ngb::platform::selftest {
 
+namespace {
+constexpr int kExportTile = 32;   // the SELFTEST_TILES grid: 40 x 23 tiles at 720p, about 3 KB a line
+}  // namespace
+
 Session::Session(Config cfg, std::vector<ModeSpec> modes, const SelfTestHost& host, SessionIo& io, std::string dir)
     : cfg_(std::move(cfg)), modes_(std::move(modes)), host_(host), io_(io), dir_(std::move(dir)),
       checkpoints_(cfg_.checkpoints), watchdog_(cfg_.watchdog_ms) {}
@@ -74,7 +78,10 @@ void Session::on_flip(std::uint64_t flip, std::int64_t now_ms, const FrameReader
         std::lock_guard<std::mutex> lk(mu_);
         ++(ok ? read_ok_ : read_fail_);
     }
-    if (ok) log(selftest_line(id_, flip, tile_stats(px.data(), w, h)));
+    if (ok) {
+        log(selftest_line(id_, flip, tile_stats(px.data(), w, h)));
+        log(tiles_line(id_, flip, tile_stats(px.data(), w, h, kExportTile)));
+    }
     else log("SELFTEST mode=" + id_ + " flip=" + std::to_string(flip) + " read=fail");
 }
 
