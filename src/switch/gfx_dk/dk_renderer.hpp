@@ -21,6 +21,7 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <map>
 #include <cstddef>
@@ -110,7 +111,11 @@ public:
     pgraph::GpuPrewarmPhase prewarm_phase() override { return {}; }
     void end_prewarm_phase(bool) override {}
     pgraph::GpuPipelineStats pipeline_stats() const override { return pstats_; }
-    pgraph::GpuPipelineStats pipeline_stats_published() const override { return {}; }   // any thread: nothing to publish
+    // Any thread: the copy published at the last presented frame (end_frame), e.g. uber/spec draw counts for the diag.
+    pgraph::GpuPipelineStats pipeline_stats_published() const override {
+        std::lock_guard<std::mutex> g(pub_mu_);
+        return pstats_pub_;
+    }
     pgraph::StageModuleCounts stage_module_counts() const override { return {1, 1, 1}; }
     void set_target_budget(std::uint64_t) override {}
     void set_texture_budget(std::uint64_t bytes) override { tex_budget_ = bytes; }
@@ -135,6 +140,7 @@ private:
     static constexpr std::uint32_t kImageChunk = 32u << 20;
     static constexpr std::uint32_t kMaxImages = 2048, kMaxSamplers = 128;
     static constexpr std::uint64_t kDefaultTexBudget = 256ull << 20;
+    static constexpr std::uint32_t kTsOffset = kMaxImages * sizeof(DkImageDescriptor) + kMaxSamplers * sizeof(DkSamplerDescriptor);
 
     struct Img {
         DkImage image;
@@ -176,9 +182,10 @@ private:
     // Ring bytes bind_raw() needs at most for this draw.
     static std::uint32_t raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bool vp);
     bool flush();
+    void stamp_start();
 
     bool ok_ = false, fatal_ = false;
-    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=closed", ts_status_ = "ts=off";
+    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=closed", ts_status_ = "ts=on unit=625/384ns (untested)";
     DkDevice dev_ = nullptr;
     DkQueue queue_ = nullptr;
     DkCmdBuf cmd_ = nullptr;
@@ -230,6 +237,8 @@ private:
     std::vector<std::uint32_t> words_;
     pgraph::GpuWorkCounters work_;
     pgraph::GpuPipelineStats pstats_;
+    mutable std::mutex pub_mu_;
+    pgraph::GpuPipelineStats pstats_pub_;
     pgraph::GpuPassTable pass_table_;
     // Swapchain (probe NRO only).
     DkSwapchain swap_ = nullptr;
