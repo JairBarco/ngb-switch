@@ -102,7 +102,7 @@ bool SchedAdapter::attach(kshim::Kernel& k) {
         return false;
     }
     dpc_stack_limit_ = dpc_stack_top_ - size;
-    dpc_ctx_.reset(new ngb_guest_ctx());
+    dpc_ctx_ = std::make_unique<ngb_guest_ctx>();
     dpc_ctx_->kind = 1;
     dpc_ctx_->stack_base = dpc_stack_top_;
     dpc_ctx_->stack_limit = dpc_stack_limit_;
@@ -216,7 +216,7 @@ NTSTATUS_ SchedAdapter::create_thread(const kshim::ThreadStart& start, uint32_t&
     const uint32_t top = k_->mm.create_stack(size);
     if (!top) return st::NO_MEMORY;
 
-    std::unique_ptr<ThreadRec> r(new ThreadRec());
+    auto r = std::make_unique<ThreadRec>();
     r->start = start;
     r->stack_top = top;
     r->stack_limit = top - size;

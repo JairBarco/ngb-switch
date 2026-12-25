@@ -106,7 +106,7 @@ present::Presenter* DisplayStack::open_deko3d(DkNvRenderer& r, void* nwindow, pr
     }
     fb_p_.close();   // the NWindow goes to the deko3d swapchain
     dk_b_ = std::move(b);
-    dk_p_.reset(new present::Presenter(*dk_b_));
+    dk_p_ = std::make_unique<present::Presenter>(*dk_b_);
     if (dk_p_->open(mode) && set_dk_consumer_active(r, true)) {
         dk_comp_ = std::move(c);
         dk_r_ = &r;
