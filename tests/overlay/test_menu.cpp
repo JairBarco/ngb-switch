@@ -22,7 +22,7 @@ TEST(page_layout_and_defaults) {
     CHECK(m.is_open());
     CHECK(m.page() == Page::Graphics);
     auto g = m.items(Page::Graphics);
-    CHECK(g.size() == 16);   // + Upscaling (rc11 FSR1, greyed out outside Performance), Movie upscaling (v14), Stable 30 (v16), Even 30 pacing (v17)
+    CHECK(g.size() == 17);   // + Renderer (RC13), Upscaling (rc11 FSR1, greyed out outside Performance), Movie upscaling (v14), Stable 30 (v16), Even 30 pacing (v17)
     CHECK(g[0].field == Field::EditProfile && g[0].policy == ApplyPolicy::Local);
     CHECK(find_item(g, Field::ResPreset)->value == "Auto");
     CHECK(find_item(g, Field::Aniso)->value == "4x");
@@ -522,6 +522,69 @@ TEST(reset_item_page_and_all) {
     CHECK(!m.dirty() && m.working().general.language == "auto" && m.working().input.rumble_strength == 100);
 }
 
+// RC13: the Renderer row on the Graphics page: Vulkan by default, deko3d marked experimental, a restart setting that
+// reaches the file only through Save, hidden in a build without a second renderer.
+TEST(renderer_row_is_an_experimental_restart_setting) {
+    Menu m = make();
+    CHECK(m.page() == Page::Graphics);
+    const std::vector<ItemView> gi = m.items(Page::Graphics);
+    const ItemView* r = find_item(gi, Field::Renderer);
+    CHECK(r && r->value == "Vulkan" && r->chip == "EXP" && r->policy == ApplyPolicy::Later && !r->help.empty());
+    Recorder rec;
+    rec.attach(m);
+    CHECK(focus_field(m, Field::Renderer));
+    m.handle(Nav::Right);
+    CHECK(m.working().general.renderer == ngb::settings::RendererBackend::Deko3d);
+    const std::vector<ItemView> after = m.items(Page::Graphics);
+    CHECK(find_item(after, Field::Renderer)->value == "deko3d (experimental)");
+    CHECK(m.status() == "Renderer changes after saving and restarting the game");
+    m.set_page(Page::Save);
+    CHECK(focus_field(m, Field::ActSave));
+    m.handle(Nav::Accept);
+    CHECK(rec.saves == 1 && rec.last_saved.general.renderer == ngb::settings::RendererBackend::Deko3d);
+    Menu es = make();
+    CHECK(es.caps.renderer_choice);
+    es.caps.renderer_choice = false;
+    const std::vector<ItemView> hidden = es.items(Page::Graphics);
+    CHECK(find_item(hidden, Field::Renderer) == nullptr);
+}
+
+// RC13: "Save and restart now" appears under the Renderer row only while the choice differs from what this launch opened and
+// the front end can restart; it saves first and only then asks the front end to end the run.
+TEST(restart_row_saves_then_restarts_only_when_the_renderer_changed) {
+    Menu m = make();
+    Recorder rec;
+    rec.attach(m);
+    int restarts = 0;
+    bool chain = true;
+    m.hooks.restart_request = [&] { ++restarts; return chain; };
+    std::vector<ItemView> gi = m.items(Page::Graphics);
+    CHECK(find_item(gi, Field::ActRestart) == nullptr);   // same renderer as the launch: no row
+    m.set_value(Field::Renderer, 1);
+    gi = m.items(Page::Graphics);
+    CHECK(find_item(gi, Field::ActRestart) != nullptr && !find_item(gi, Field::ActRestart)->help.empty());
+    CHECK(focus_field(m, Field::ActRestart));
+    m.handle(Nav::Accept);
+    CHECK(rec.saves == 1 && rec.last_saved.general.renderer == ngb::settings::RendererBackend::Deko3d && restarts == 1);
+    CHECK(m.status() == "Restarting...");
+    // a failed save never restarts
+    Menu f = make();
+    Recorder bad;
+    bad.save_ok = false;
+    bad.attach(f);
+    f.hooks.restart_request = [&] { ++restarts; return false; };
+    f.set_value(Field::Renderer, 1);
+    CHECK(focus_field(f, Field::ActRestart));
+    f.handle(Nav::Accept);
+    CHECK(restarts == 1 && f.status().find("Save failed") == 0);
+    // no front-end support: no row
+    Menu n = make();
+    n.set_value(Field::Renderer, 1);
+    gi = n.items(Page::Graphics);
+    CHECK(find_item(gi, Field::ActRestart) == nullptr);
+    chain = false;
+}
+
 TEST(game_language_row_is_a_restart_setting_with_help) {
     Menu m = make();
     m.set_page(Page::General);
@@ -649,7 +712,7 @@ TEST(navigation_wraps_skips_and_remembers_focus) {
     Menu m = make();
     CHECK(m.focus() == 0);
     m.handle(Nav::Up);  // wraps to the last row
-    CHECK(m.items()[m.focus()].field == Field::Hud);
+    CHECK(m.items()[m.focus()].field == Field::Renderer);
     m.handle(Nav::Down);
     CHECK(m.focus() == 0);
     m.handle(Nav::PageNext);

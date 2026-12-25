@@ -135,6 +135,14 @@ and every other shader 0). deko3d's queue default is 2,048 (`dkQueueMakerDefault
 the uber or VP programs run on a console (**untested**: not measured on hardware; the uber shader's local arrays are
 the likely source).
 
+Queue scratch (`DkNvRenderer::open()`): deko3d fixes the scratch size when the queue is made and does not check a
+program against it, so the backend reads the built-in DKSH headers first (`src/switch/gfx_dk/dksh_info.hpp`) and makes
+the queue with the most any of them needs; a combiner-pack program that needs more is not loaded (its draws use the
+uber combiner). Since the selector-array rewrite in `glsl_vk_to_dk.py` (#433) the uber combiner needs 7,680 bytes and
+the bump twin 9,216, so the maximum is `pgraph_vp.vert`'s 22,528 (its register files). The queue holds per-warp size x
+warps per SM x SMs; the backend counts deko3d's allocations and logs the measured size (`GFX_DEKO3D ... scratch_per_warp=
+queue_mb= device_mb=`, `DKPROBE open= ... queue_kb= device_kb=`).
+
 ### 2.3 Recipes, seeds and prewarm
 
 - A recipe (`recipes.bin`, the shipped `shader-recipes.bin`) is a pipeline key plus the specialisation constants of
@@ -242,8 +250,11 @@ touches the renderer (`nxvk.yml`, "Release configuration").
 
 `tools/ngb install` builds the backend in only when asked: `NGB_DEKO3D=1 tools/ngb install ...` generates the DKSH
 headers in the toolchain image and passes `NGB_DKSH_DIR` (the manifest records `"deko3d": true`). If that step fails the
-package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. The combiner pack is
-not built by `ngb install` yet.
+package is built without the backend and says so. Without `NGB_DEKO3D=1` the build is what it was. With the backend
+built in and shader recipes shipped, `ngb install` also builds the specialised-combiner pack from those recipes
+(`tools/ngbtool/dkpack.py`: `scripts/gen-combiner-dksh-pack.py` with uam on the host, or in the toolchain's Docker image, inputs staged under `$HOME/.cache/ngb/dkpack` because Docker cannot mount temp folders)
+and places it as `cache/combiner-pack-dk.bin`, where the game loads it; without uam or recipes it logs one line and the
+backend draws every combiner with the uber shader. The pack is game-derived: package only, never committed.
 
 Proving the fallback on a console: with the backend built in, `NGB_GFX_BACKEND=deko3d` plus `NGB_GFX_DEKO3D_FAIL=1`
 fails the deko3d open on purpose (it is never called); the game must start on NXVK and log

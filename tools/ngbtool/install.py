@@ -14,10 +14,11 @@ disc image, for example), which are left alone. NGB_PACKAGE_DIR gives the folder
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from typing import Optional
 
-from . import __version__, annotations, build, package, paths, recipe_record, smoke
+from . import __version__, annotations, build, dkpack, package, paths, recipe_record, smoke
 from . import forwarder as forwarder_mod
 
 ENV_PACKAGE_DIR = "NGB_PACKAGE_DIR"
@@ -64,6 +65,16 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
         nro = nro or state.get("switch-build", {}).get("outputs", {}).get("nro") or os.path.join(out, "build", package.NRO_NAME)
         v = state.get("verify", {}).get("outputs", {})
         ann, lift = annotation_provenance(state)
+        recipe_arg = recipes or env.get("NGB_SHADER_RECIPES") or None
+        sb = state.get("switch-build", {}).get("outputs", {})
+        pack = None
+        if sb.get("deko3d"):   # gap 4: the deko3d backend's specialised combiners from the same recipes (dkpack.py)
+            dksh_dir = sb.get("dksh_dir") or os.path.join(out, "build", "tree", "dksh")
+            pack = dkpack.build_for_package(paths.REPO_ROOT, dksh_dir, package.recipe_list(recipe_arg), dict(env),
+                                            log=lambda m: say("  " + m), work_root=cache or paths.default_cache_dir(env))
+            if not pack.path:
+                say("  deko3d combiner pack skipped (%s); the deko3d backend draws every combiner with the uber shader"
+                    % "; ".join(pack.why))
         fwd = None
         if forwarder:
             fwd = forwarder_mod.build(cache or paths.default_cache_dir(env), prod_keys, nsp_icon, env=env,
@@ -71,7 +82,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
         rep = package.assemble_console(
             package_dir, nro, game, compress=compress, offline=offline, forwarder=fwd, zpack_version=zpack_version, profile=profile,
             # rc10: the shader recipe list (scripts/record-shader-recipes.sh): --recipes or $NGB_SHADER_RECIPES
-            recipes=recipes or env.get("NGB_SHADER_RECIPES") or None,
+            recipes=recipe_arg,
+            combiner_pack=pack.path if pack else None,
             # rc10.1: a console's pipelines.bin as the first launch's VkPipelineCache seed: --pipeline-seed or $NGB_PIPELINE_SEED
             pipeline_seed=pipeline_seed or env.get("NGB_PIPELINE_SEED") or None,
             cache_dir=cache or paths.default_cache_dir(env), log=lambda m: say("  " + m),
@@ -89,6 +101,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
                         "toolchain_image_id": state.get("switch-build", {}).get("outputs", {}).get("toolchain_image_id"),
                         "annotation_set": ann, "lift": lift,
                         "ngbtool": __version__})
+        if pack and pack.path:   # the pack is in the package now; its game-derived work copy goes
+            shutil.rmtree(os.path.dirname(pack.path), ignore_errors=True)
     except annotations.AnnotationsRequired as e:
         say("refused: %s" % e)
         return build.EXIT_REFUSED
@@ -109,6 +123,8 @@ def write_package(out: str, package_dir: str, compress: bool, nro: Optional[str]
     say("  switch-sd %d files, %.2f GB" % (rep.files, rep.sd_bytes / gb))
     if rep.shader_recipes:
         say("  shaders   %d recipes in cache/shader-recipes.bin (prewarmed at first launch)" % rep.shader_recipes)
+    if rep.combiner_programs:
+        say("  shaders   %d deko3d combiner programs in cache/%s" % (rep.combiner_programs, dkpack.PACK_NAME))
     if rep.pipeline_seed:
         say("  shaders   pipeline cache seed cache/pipeline-seed.bin (%d bytes; used when the driver accepts it)" % rep.pipeline_seed)
     if fwd and fwd.nsp:

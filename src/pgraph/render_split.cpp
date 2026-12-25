@@ -10,6 +10,7 @@
 #include "../devices/addr_wait.hpp"
 #include "../gfx/vtx_index.hpp"
 #include "../platform/prof_hooks.hpp"
+#include "raw_draw.hpp"
 
 namespace ngb::pgraph {
 
@@ -36,8 +37,8 @@ inline void add(std::atomic<std::uint64_t>& a, std::uint64_t v) {
 }
 constexpr std::size_t kChunk = 16;           // words per state-block delta chunk
 
-constexpr std::uintptr_t kMergeGap = 256;    // VkNvRenderer's ff_ranges(): ranges this close are packed as one
-constexpr std::size_t kBlockGap = 264;       // > kMergeGap: blocks the renderer would not merge stay apart
+// > raw::kMergeGap: blocks the renderer would not merge stay apart (raw_draw.hpp packs the same ranges).
+constexpr std::size_t kBlockGap = raw::kMergeGap + 8;
 constexpr std::size_t kShrinkBytes = 64u << 10;  // a slot buffer that grew past this is released after use
 constexpr int kSpins = 64;
 constexpr std::int64_t kWaitNs = 2000000;    // address-wait timeout (a missed wake costs at most this)
@@ -309,35 +310,23 @@ std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, C
     if (idx_at) *idx_at = nullptr;
     std::array<gfx::NvFfAttr, 16>* out = &c.attr;
     *out = in;
-    int order[16], n = 0;
-    for (int i = 0; i < 16; ++i) {
-        gfx::NvFfAttr& a = (*out)[static_cast<std::size_t>(i)];
-        if (a.count && a.data) order[n++] = i;
+    bool any = false;
+    for (gfx::NvFfAttr& a : *out) {
+        if (raw::has_array(a)) any = true;
         else a.data = nullptr;   // never read by the renderer; no guest pointer stays in the command
     }
-    if (n == 0) return 0;
-    const auto ptr = [&](int i) { return reinterpret_cast<std::uintptr_t>(in[static_cast<std::size_t>(i)].data); };
-    std::sort(order, order + n, [&](int a, int b) { return ptr(a) < ptr(b); });
-    // The renderer's packing rule (VkNvRenderer ff_ranges): sorted by address, a range starting within 256 bytes of
-    // the previous block's end joins it.
-    struct Block {
-        std::uintptr_t lo, hi;
-        std::size_t at;
-    } blk[16];
-    int group[16];
-    int nb = 0;
-    for (int k = 0; k < n; ++k) {
-        const gfx::NvFfAttr& a = in[static_cast<std::size_t>(order[k])];
-        const std::uintptr_t lo = ptr(order[k]), hi = lo + a.bytes;
-        if (nb && lo <= blk[nb - 1].hi + kMergeGap) blk[nb - 1].hi = std::max(blk[nb - 1].hi, hi);
-        else blk[nb++] = Block{lo, hi, 0};
-        group[k] = nb - 1;
-    }
+    if (!any) return 0;
+    // The renderer's packing rule (raw::ranges, shared with every backend): sorted by address, a range starting within
+    // raw::kMergeGap bytes of the previous block's end joins it.
+    const raw::Ranges rr = raw::ranges(in);
+    const int nb = rr.n;
+    std::size_t at[16];
     std::size_t off = 0;
     for (int b = 0; b < nb; ++b) {
-        off = (off + 3) / 4 * 4 + (blk[b].lo & 3);   // same address modulo 4 as the guest bytes
-        blk[b].at = off;
-        off += blk[b].hi - blk[b].lo + kBlockGap;
+        const raw::Range& r = rr.r[static_cast<std::size_t>(b)];
+        off = raw::place(off, r);   // same address modulo 4 as the guest bytes
+        at[b] = off;
+        off += r.len() + kBlockGap;
     }
     std::uint8_t* base = nullptr;
     std::uint64_t counted = 0;
@@ -352,11 +341,14 @@ std::uint64_t RenderSplit::copy_attrs(const std::array<gfx::NvFfAttr, 16>& in, C
         base = reinterpret_cast<std::uint8_t*>(c.big.data());
         counted = c.big.size() * 4;
     }
-    for (int b = 0; b < nb; ++b)
-        std::memcpy(base + blk[b].at, reinterpret_cast<const void*>(blk[b].lo), blk[b].hi - blk[b].lo);
-    for (int k = 0; k < n; ++k) {
-        const Block& b = blk[group[k]];
-        (*out)[static_cast<std::size_t>(order[k])].data = base + b.at + (ptr(order[k]) - b.lo);
+    for (int b = 0; b < nb; ++b) {
+        const raw::Range& r = rr.r[static_cast<std::size_t>(b)];
+        std::memcpy(base + at[b], reinterpret_cast<const void*>(r.lo), r.len());
+    }
+    for (std::size_t i = 0; i < 16; ++i) {
+        if (!raw::has_array(in[i])) continue;
+        const int b = rr.of[i];
+        (*out)[i].data = base + at[b] + (reinterpret_cast<std::uintptr_t>(in[i].data) - rr.r[static_cast<std::size_t>(b)].lo);
     }
     if (!c.ring.in_ring) add(c_copy_bytes_, off);
     return counted;
