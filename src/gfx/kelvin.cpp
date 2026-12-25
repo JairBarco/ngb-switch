@@ -2213,7 +2213,7 @@ void Kelvin::draw_end() {
     // Renderers that write their own indices (index_gen) get the guest indices and the span base instead of a list.
     const bool gen = r_->index_gen();
     std::uint32_t gbase = 0;
-    const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_;
+    const bool raw_ok = src != kImmediate && trace_draws_ == 0 && !two_side_ && guard_clip_ == 0.0f;
     const bool gpu_vp = raw_ok && exec_mode_ == 2 && r_->gpu_vp() &&
                         ff_gpu_prepare(n, src == kArrays ? garr : nullptr, gcontig, gen ? nullptr : &vid, &vpd.attr,
                                        &vpd.vertices, &gbase);
@@ -2343,6 +2343,8 @@ void Kelvin::draw_end() {
         log_(b);
         log_("[pgraph] combiner: " + to_text(ds.combiner));
     }
+    // NGB_PGRAPH_GUARD_CLIP (opt-in): in-front triangles beyond the guard band are clipped here, for every renderer.
+    if (guard_clip_ > 0.0f && !on_gpu) st_.guard_clipped += guard_clip(v, idx, guard_clip_);
     note_render_target();
     note_zeta(true);
     ngb::prof::RenderScope record_phase(ngb::prof::kRecord);
