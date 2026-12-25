@@ -15,6 +15,7 @@
 #include "../../src/pgraph/dkshim/pgraph_programs.hpp"
 #include "../../src/pgraph/vk_loader.hpp"
 #include "../../src/pgraph/picture_scale.hpp"
+#include "../../src/pgraph/render_split.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
 #include "../../src/switch/gfx_dk/dk_renderer.hpp"
 #include "../../src/overlay/raster.hpp"
@@ -720,6 +721,48 @@ int main() {
     }
 #endif
 
+    {   // Upload ring: the scenes through RenderSplit, whose parse thread writes raw draws' attributes into DkNvRenderer's
+        // ring (bound in place), give the frames of the direct run; NGB_SPLIT_RING=0 keeps the copy path.
+        auto split_run = [&](ngbt_nv::Stream s, Image* out) {
+            bool got = false;
+            {
+                ngb::pgraph::RenderSplit split(dk);
+                split.start();
+                Kelvin k(split, &s.ram);
+                k.set_shadow_policy(s.shadows_lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+                k.set_present([&](const NvSurface& surf) { split.flip([&, surf] { got = dk.read(surf, out); }); });
+                for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+                split.stop();
+            }
+            return got;
+        };
+        int bad = 0, n = 0;
+        std::string where;
+        const std::uint64_t r0 = dk.upload_ring_draws();
+        std::uint64_t copy_ring_draws = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            if (pass) setenv("NGB_SPLIT_RING", "0", 1);
+            const std::uint64_t p0 = dk.upload_ring_draws();
+            for (ngbt_nv::Stream& s : ngbt_nv::all_scenes()) {
+                if (kGaps.count(s.name)) continue;
+                Image direct, split;
+                ngbt_nv::Stream s2 = s;
+                const bool ok = ngbt_nv::run(s, dk, &direct) && split_run(s2, &split);
+                ++n;
+                if (!ok || direct.w != split.w || direct.h != split.h || direct.rgba != split.rgba) {
+                    ++bad;
+                    const CompareResult c = ok ? compare_images(split, direct, nullptr, 0) : CompareResult{};
+                    where += std::string(" ") + (pass ? "copy:" : "ring:") + s.name + "(" + (ok ? std::to_string(c.max_delta) + "/" + std::to_string(c.over_tolerance) : "none") + ")";
+                }
+            }
+            if (pass) copy_ring_draws = dk.upload_ring_draws() - p0;
+            unsetenv("NGB_SPLIT_RING");
+        }
+        const std::uint64_t ring_draws = dk.upload_ring_draws() - r0 - copy_ring_draws;
+        check(bad == 0 && ring_draws > 0 && copy_ring_draws == 0, "upload ring: split frames identical to direct, attributes bound in place",
+              std::to_string(n) + " runs, ring draws " + std::to_string(ring_draws) + ", with NGB_SPLIT_RING=0 " +
+                  std::to_string(copy_ring_draws) + where);
+    }
     eviction_tests(dk);
     const dks::Stats st = dks::stats();
     check(!dk.fatal() && st.errors == 0, "no stand-in errors from the renderer", st.last_error);
