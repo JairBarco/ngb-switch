@@ -963,10 +963,6 @@ int main(int argc, char** argv) {
         }
     }
     static platform::XboxPadBridge pad_bridge;   // static: the guest may read it until the process exits
-    if (st_on && st_session.has_route())   // self-test route: its scripted pad merged into the real one (never while the menu is open)
-        pad_bridge.set_pad_inject([](void* u, int port) {
-            return static_cast<platform::selftest::Session*>(u)->pad(static_cast<unsigned>(port), static_cast<std::int64_t>(ngb_boot_guest_ms()));
-        }, &st_session);
     platform::set_pad_source(&pad_bridge);
     // Late input (ADR 0031): the guest's vblank hook samples the pad right before each vblank; the vblank is anchored
     // to the wall clock so the guest's 60 Hz is real time. Static: the guest thread may call them until the process exits.
@@ -1151,6 +1147,10 @@ int main(int argc, char** argv) {
         }
     }
     bool st_ended = false;
+    if (st_on && st_session.has_route())   // self-test route (after the session exists; the bridge is only published from this thread, later in the main loop): its scripted pad merged into the real one (never while the menu is open)
+        pad_bridge.set_pad_inject([](void* u, int port) {
+            return static_cast<platform::selftest::Session*>(u)->pad(static_cast<unsigned>(port), static_cast<std::int64_t>(ngb_boot_guest_ms()));
+        }, &st_session);
     std::unique_ptr<pgraph::GpuBackend> native_gpu;
 #if NGB_HAVE_DEKO3D
     const bool dk_built = true;
