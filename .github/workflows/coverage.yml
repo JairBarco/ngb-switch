@@ -28,13 +28,13 @@ jobs:
       - name: Build instrumented and run the tests
         run: |
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_C_FLAGS="--coverage -O0" -DCMAKE_CXX_FLAGS="--coverage -O0" -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+            -DCMAKE_C_FLAGS="--coverage -fprofile-update=atomic -O0" -DCMAKE_CXX_FLAGS="--coverage -fprofile-update=atomic -O0" -DCMAKE_EXE_LINKER_FLAGS="--coverage"
           cmake --build build-cov -j "$(nproc)"
           ctest --test-dir build-cov -j "$(nproc)" --output-on-failure || echo "tests failed: coverage below is of what ran"
       - name: Report
         run: |
           mkdir -p cov-out
-          gcovr -r . --object-directory build-cov --filter 'src/' --exclude 'src/switch/' \
+          gcovr -r . --object-directory build-cov --filter 'src/' --exclude 'src/switch/' --gcov-ignore-parse-errors \
             --json cov-out/coverage.json --html-details cov-out/index.html --txt cov-out/summary.txt || true
           {
             echo "## Host test line coverage (advisory)"
