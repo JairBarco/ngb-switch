@@ -18,8 +18,9 @@ using ngb::settings::OperationMode;
 using ngb::settings::Settings;
 
 // Experiments ("Lab" tab): the A/B switches of ngb-env.txt and the Export logs action (src/platform/env_edit.hpp, log_bundle.hpp).
-enum class Page : int { Graphics, Performance, Input, General, Experiments, Info, Save, Count };
+enum class Page : int { Graphics, Performance, Input, General, Cheats, Experiments, Info, Save, Count };
 constexpr int kPageCount = static_cast<int>(Page::Count);
+constexpr std::size_t kMaxCheatRows = 12;   // cheat rows the page lists (= the CheatRow0..11 fields)
 
 // Frame-rate choice shown in the menu: the schema's per-profile fps_mode (settings v3). Present30 is labelled as a
 // present cap that does not reduce CPU load (ADR 0004); TwoTick30 is offered only when the build supports it.
@@ -48,6 +49,9 @@ enum class Field : int {
     Hud, MasterVolume, RoomReverb, CameraSens, InvertY, FrameHud,
     // RC13: the GPU backend (settings general.renderer), on the Graphics page; read once at launch
     Renderer,
+    // RC13 Cheats page: the master switch (session only, never stored), the save-block preference, one row per cheat of the
+    // table for this disc (kMaxCheatRows slots)
+    CheatsMaster, CheatsBlockSaves, CheatRow0, CheatRow1, CheatRow2, CheatRow3, CheatRow4, CheatRow5, CheatRow6, CheatRow7, CheatRow8, CheatRow9, CheatRow10, CheatRow11,
     // [general] profile: the sampling profiler's PROF/HOT lines in the diag log (read at launch)
     Profiler,
     // optional overclock (ADR2-Q6): the profile for this session, whether the file remembers it, the remembered profile (hidden)
@@ -58,8 +62,8 @@ enum class Field : int {
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, MovieUpscaling, Stable30, Even30, LowerDetail,
     // view-only / actions / info
     // Experiments page: one row per entry of experiments() (kMaxExperiments slots), the intro and restart notes, Export logs
-    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, ExpIntro, ExpRestart, ActCaptureFrame, ActExportLogs,
-    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, Info,
+    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, Exp12, ExpIntro, ExpRestart, ActCaptureFrame, ActExportLogs,
+    EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, ActRestart, CheatsNote1, CheatsNote2, CheatsNote3, CheatsAck, CheatsNone, Info,
     Count
 };
 
@@ -73,8 +77,10 @@ struct Experiment {
     std::vector<const char*> choices;
     bool live;
 };
-constexpr int kMaxExperiments = 12;
+constexpr int kMaxExperiments = 13;
 const std::vector<Experiment>& experiments();
+// One line per Field with its kind, range, English label and help and cost chip (tests pin it: tests/overlay/golden/fields.txt).
+std::string describe_fields();
 
 enum class ItemKind { Toggle, Choice, Number, Action, Info };
 // Colour scheme of nfsmw-nx adopted: Immediate green, Later yellow, ReadOnly grey. Inactive: the edited profile is not the
@@ -97,6 +103,12 @@ struct ItemView {
 
 enum class Nav { Up, Down, Left, Right, Accept, Back, PagePrev, PageNext, Reset, SwitchProfile };
 
+
+// One cheat as the menu shows it (text only: the patches stay in the cheats engine).
+struct CheatText {
+    std::string id, label, help;
+};
+
 struct Hooks {
     // The applied (in-effect) settings changed. Called synchronously from the menu.
     std::function<void(const Settings&)> apply;
@@ -107,6 +119,13 @@ struct Hooks {
     std::function<bool(ngb::settings::OverclockProfile, std::string* err)> overclock;
     // The user confirmed "Exit to homebrew menu". Absent: the entry is not shown (hosts without a way to quit).
     std::function<void()> exit_request;
+    // RC13 Cheats page. The master switch: returns whether the engine is now in that state (false: it could not apply some
+    // wanted row, which stays off). A row: returns whether it is now applied (or recorded while the master is off).
+    std::function<bool(bool)> cheat_master;
+    std::function<bool(int, bool)> cheat_row;
+    // RC13: save-and-restart for the Renderer row. Returns whether the front end can start the game again by itself (NRO
+    // chain-load); false means it only exits and the player opens the game again. Null = no restart row.
+    std::function<bool()> restart_request;
     // Experiments page: write `key`=`value` into ngb-env.txt (empty value: remove the line) keeping every other line, and,
     // when `live`, apply it now. Return false and fill *err when the file could not be written. Absent: rows are read-only.
     std::function<bool(const std::string& key, const std::string& value, bool live, std::string* err)> experiment;
@@ -176,6 +195,11 @@ public:
     // OC-2: the overclock line for the Info page, from the controller's read-back ("overclock active: CPU 1428 MHz, GPU 614 MHz",
     // "overclock failed rc=..."). Technical text, not localised; empty = the nominal "stock" / "overclock <profile>" text.
     void set_overclock_status(std::string s) { oc_status_ = std::move(s); }
+    // The cheats of the detected disc (empty: none for this version). The front end calls it once the disc is known.
+    void set_cheat_rows(std::vector<CheatText> rows) { cheat_rows_ = std::move(rows); if (cheat_rows_.size() > kMaxCheatRows) cheat_rows_.resize(kMaxCheatRows); }
+    bool cheats_master() const { return cheats_master_; }
+    // The engine was reverted from outside (chord, crash, safe start): the master reads off again.
+    void cheats_killed() { cheats_master_ = false; }
     const std::string& overclock_status() const { return oc_status_; }
     int editing_profile() const { return editing_; }  // 0 docked, 1 handheld
     int active_profile() const;
@@ -247,6 +271,10 @@ private:
     ngb::settings::OverclockProfile oc_active_ = ngb::settings::OverclockProfile::Off;
     void select_overclock(int v);
     bool confirm_active_ = false;
+    ngb::settings::RendererBackend launch_renderer_ = ngb::settings::RendererBackend::Vulkan;   // what this launch opened
+    std::vector<CheatText> cheat_rows_;
+    bool cheats_master_ = false;   // session only: off at every launch, never in Settings
+    bool cheats_ack_ = false;      // the one-time notice was accepted this session
     bool exit_armed_ = false;   // the Exit entry was pressed once; the next A confirms, anything else cancels
     int confirm_left_ms_ = 0;
     Snapshot confirm_before_;

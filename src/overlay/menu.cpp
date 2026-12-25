@@ -16,47 +16,143 @@ const int kAniso[5] = {1, 2, 4, 8, 16};
 
 struct Meta { ItemKind kind; int min, max, step; };
 
-Meta meta_of(Field f) {
-    switch (f) {
-        case Field::Language: return {ItemKind::Choice, 0, 0, 1};
-        case Field::GameLanguage: return {ItemKind::Choice, 0, 9, 1};
-        case Field::Renderer: return {ItemKind::Choice, 0, 1, 1};
-        case Field::ProfileSelect: return {ItemKind::Choice, 0, 2, 1};
-        case Field::PerfOverlay: case Field::LargeText: case Field::HighContrast:
-        case Field::Bloom: case Field::PostProcessing: case Field::Widescreen: case Field::VSync:
-        case Field::Hud: case Field::InvertY: case Field::LowerDetail: case Field::RoomReverb: case Field::Shadows: case Field::Upscaling:
-        case Field::MovieUpscaling: case Field::Stable30: case Field::Even30:
-            return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Layout: return {ItemKind::Choice, 0, 3, 1};
-        case Field::FrameHud: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Profiler: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::Overclock: return {ItemKind::Choice, 0, 3, 1};
-        case Field::OverclockRemember: return {ItemKind::Toggle, 0, 1, 1};
-        case Field::OverclockStored: return {ItemKind::Info, 0, 3, 1};   // hidden: carries the remembered profile for change tracking
-        case Field::Quality: return {ItemKind::Choice, 0, 4, 1};
-        case Field::MapA: case Field::MapB: case Field::MapX: case Field::MapY: case Field::MapBlack: case Field::MapWhite:
-        case Field::MapStart: case Field::MapBack: case Field::MapLT: case Field::MapRT: case Field::MapLThumb: case Field::MapRThumb:
-            return {ItemKind::Choice, 0, 11, 1};
-        case Field::ActResetCustom: return {ItemKind::Action, 0, 0, 1};
-        case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
-        case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11:
-            return {ItemKind::Choice, 0, 0, 1};   // the choices come from experiments()
-        case Field::ActExportLogs: return {ItemKind::Action, 0, 0, 1};
-        case Field::ActCaptureFrame: return {ItemKind::Action, 0, 0, 1};
-        case Field::DeadzoneLeft: case Field::DeadzoneRight: return {ItemKind::Number, 0, 90, 5};   // schema 0.0-0.9
-        case Field::Rumble: return {ItemKind::Number, 0, 100, 10};                                    // schema 0-100
-        case Field::MasterVolume: return {ItemKind::Number, 0, 100, 5};                               // schema 0-100
-        case Field::CameraSens: return {ItemKind::Number, 25, 200, 5};                                // schema 25-200
-        case Field::Msaa: return {ItemKind::Choice, 0, 2, 1};
-        case Field::ResPreset: return {ItemKind::Choice, 0, 4, 1};
-        case Field::ResScale: return {ItemKind::Number, 50, 450, 25};                                 // schema 0.5-4.5
-        case Field::Aniso: return {ItemKind::Choice, 0, 4, 1};
-        case Field::FpsMode: return {ItemKind::Choice, 0, 2, 1};
-        case Field::EditProfile: return {ItemKind::Choice, 0, 1, 1};
-        case Field::ActSave: case Field::ActApply: case Field::ActDiscard: case Field::ActResetPage:
-        case Field::ActResetAll: case Field::ActOverwrite: case Field::ActExit: return {ItemKind::Action, 0, 0, 1};
-        default: return {ItemKind::Info, 0, 0, 1};
+// CheatRow0..11 -> 0..11, else -1
+int cheat_index(Field f) {
+    const int i = static_cast<int>(f) - static_cast<int>(Field::CheatRow0);
+    return i >= 0 && i < static_cast<int>(kMaxCheatRows) ? i : -1;
+}
+// The rows list in [cheats] rows: ids joined by commas.
+bool rows_has(const std::string& list, const std::string& id) {
+    std::size_t pos = 0;
+    while (pos <= list.size()) {
+        std::size_t e = list.find(',', pos);
+        if (e == std::string::npos) e = list.size();
+        if (list.compare(pos, e - pos, id) == 0 && e - pos == id.size()) return true;
+        pos = e + 1;
     }
+    return false;
+}
+std::string rows_set(const std::string& list, const std::string& id, bool on) {
+    std::string out;
+    std::size_t pos = 0;
+    while (pos <= list.size()) {
+        std::size_t e = list.find(',', pos);
+        if (e == std::string::npos) e = list.size();
+        const std::string one = list.substr(pos, e - pos);
+        if (!one.empty() && one != id) out += (out.empty() ? "" : ",") + one;
+        pos = e + 1;
+    }
+    if (on) out += (out.empty() ? "" : ",") + id;
+    return out;
+}
+
+// Per-field data as a table (audit R15): kind and range, label, help, cost chip. Fields not listed are Info rows with the title as
+// label, no help and no chip. tests/overlay/golden/fields.txt pins the resulting values. Rows with their own data (the Lab rows
+// from experiments(), the cheat rows, the Map rows' shared help) are special-cased in the accessors below.
+struct FieldRow {
+    Field f;
+    ItemKind kind;
+    int min, max, step;
+    Str label, help;
+    const char* chip;
+};
+const FieldRow kFieldRows[] = {
+    {Field::Language, ItemKind::Choice, 0, 0, 1, Str::Language, Str::HelpLanguage, "="},
+    {Field::GameLanguage, ItemKind::Choice, 0, 9, 1, Str::GameLanguage, Str::HelpGameLanguage, "="},
+    {Field::ProfileSelect, ItemKind::Choice, 0, 2, 1, Str::ProfileSelect, Str::HelpProfileSelect, "="},
+    {Field::PerfOverlay, ItemKind::Toggle, 0, 1, 1, Str::PerfOverlay, Str::HelpPerfOverlay, "="},
+    {Field::LargeText, ItemKind::Toggle, 0, 1, 1, Str::LargeText, Str::HelpLargeText, "="},
+    {Field::HighContrast, ItemKind::Toggle, 0, 1, 1, Str::HighContrast, Str::HelpHighContrast, "="},
+    {Field::Layout, ItemKind::Choice, 0, 3, 1, Str::Layout, Str::HelpLayout, "="},
+    {Field::DeadzoneLeft, ItemKind::Number, 0, 90, 5, Str::DeadzoneLeft, Str::HelpDeadzone, "="},
+    {Field::DeadzoneRight, ItemKind::Number, 0, 90, 5, Str::DeadzoneRight, Str::HelpDeadzone, "="},
+    {Field::Rumble, ItemKind::Number, 0, 100, 10, Str::Rumble, Str::HelpRumble, "="},
+    {Field::Hud, ItemKind::Toggle, 0, 1, 1, Str::Hud, Str::Count, ""},
+    {Field::MasterVolume, ItemKind::Number, 0, 100, 5, Str::MasterVolume, Str::HelpMasterVolume, "="},
+    {Field::RoomReverb, ItemKind::Toggle, 0, 1, 1, Str::RoomReverb, Str::HelpRoomReverb, "-CPU"},
+    {Field::CameraSens, ItemKind::Number, 25, 200, 5, Str::CameraSens, Str::HelpCameraSens, "="},
+    {Field::InvertY, ItemKind::Toggle, 0, 1, 1, Str::InvertY, Str::HelpInvertY, "="},
+    {Field::FrameHud, ItemKind::Toggle, 0, 1, 1, Str::FrameHud, Str::HelpFrameHud, "="},
+    {Field::Renderer, ItemKind::Choice, 0, 1, 1, Str::Renderer, Str::HelpRenderer, "EXP"},
+    {Field::CheatsMaster, ItemKind::Toggle, 0, 1, 1, Str::CheatsMaster, Str::HelpCheatsMaster, ""},
+    {Field::CheatsBlockSaves, ItemKind::Toggle, 0, 1, 1, Str::CheatsBlockSaves, Str::HelpCheatsBlockSaves, ""},
+    {Field::Profiler, ItemKind::Toggle, 0, 1, 1, Str::Profiler, Str::HelpProfiler, "-CPU"},
+    {Field::Overclock, ItemKind::Choice, 0, 3, 1, Str::Overclock, Str::HelpOverclock, "+FPS"},
+    {Field::OverclockRemember, ItemKind::Toggle, 0, 1, 1, Str::OcRemember, Str::HelpOcRemember, "="},
+    {Field::OverclockStored, ItemKind::Info, 0, 3, 1, Str::Title, Str::Count, ""},
+    {Field::MapA, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapB, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapX, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapY, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapBlack, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapWhite, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapStart, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapBack, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapLT, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapRT, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapLThumb, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::MapRThumb, ItemKind::Choice, 0, 11, 1, Str::Title, Str::Count, ""},
+    {Field::ResPreset, ItemKind::Choice, 0, 4, 1, Str::ResPreset, Str::HelpResPreset, "-GPU"},
+    {Field::ResScale, ItemKind::Number, 50, 450, 25, Str::ResScale, Str::HelpResScale, "-GPU"},
+    {Field::Aniso, ItemKind::Choice, 0, 4, 1, Str::Aniso, Str::HelpAniso, "Q"},
+    {Field::Shadows, ItemKind::Toggle, 0, 1, 1, Str::Shadows, Str::HelpShadows, "-GPU"},
+    {Field::Bloom, ItemKind::Toggle, 0, 1, 1, Str::Bloom, Str::Count, ""},
+    {Field::PostProcessing, ItemKind::Toggle, 0, 1, 1, Str::PostProcessing, Str::Count, ""},
+    {Field::Widescreen, ItemKind::Toggle, 0, 1, 1, Str::Widescreen, Str::HelpWidescreen, "="},
+    {Field::FpsMode, ItemKind::Choice, 0, 2, 1, Str::FpsMode, Str::HelpFpsMode, "+FPS"},
+    {Field::VSync, ItemKind::Toggle, 0, 1, 1, Str::VSync, Str::Count, ""},
+    {Field::Msaa, ItemKind::Choice, 0, 2, 1, Str::Msaa, Str::HelpMsaa, "-GPU"},
+    {Field::Upscaling, ItemKind::Toggle, 0, 1, 1, Str::Upscaling, Str::HelpUpscaling, "+FPS"},
+    {Field::MovieUpscaling, ItemKind::Toggle, 0, 1, 1, Str::MovieUpscaling, Str::HelpMovieUpscaling, "Q"},
+    {Field::Stable30, ItemKind::Toggle, 0, 1, 1, Str::Stable30, Str::HelpStable30, "EXP"},
+    {Field::Even30, ItemKind::Toggle, 0, 1, 1, Str::Even30, Str::HelpEven30, "EXP"},
+    {Field::LowerDetail, ItemKind::Toggle, 0, 1, 1, Str::LowerDetail, Str::Count, ""},
+    {Field::Exp0, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp1, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp2, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp3, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp4, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp5, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp6, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp7, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp8, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp9, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp10, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp11, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp12, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::ActCaptureFrame, ItemKind::Action, 0, 0, 1, Str::ActCaptureFrame, Str::HelpActCapture, ""},
+    {Field::ActExportLogs, ItemKind::Action, 0, 0, 1, Str::ActExportLogs, Str::HelpActExport, ""},
+    {Field::EditProfile, ItemKind::Choice, 0, 1, 1, Str::EditingProfile, Str::HelpEditProfile, ""},
+    {Field::Quality, ItemKind::Choice, 0, 4, 1, Str::Quality, Str::HelpQuality, ""},
+    {Field::ActResetCustom, ItemKind::Action, 0, 0, 1, Str::ActResetCustom, Str::HelpResetCustom, ""},
+    {Field::ActSave, ItemKind::Action, 0, 0, 1, Str::SaveFile, Str::HelpSave, ""},
+    {Field::ActApply, ItemKind::Action, 0, 0, 1, Str::ApplyPending, Str::HelpApply, ""},
+    {Field::ActDiscard, ItemKind::Action, 0, 0, 1, Str::DiscardChanges, Str::HelpDiscard, ""},
+    {Field::ActResetPage, ItemKind::Action, 0, 0, 1, Str::ResetPage, Str::HelpResetPage, ""},
+    {Field::ActResetAll, ItemKind::Action, 0, 0, 1, Str::ResetAll, Str::HelpResetAll, ""},
+    {Field::ActOverwrite, ItemKind::Action, 0, 0, 1, Str::OverwriteNewer, Str::HelpOverwrite, ""},
+    {Field::ActExit, ItemKind::Action, 0, 0, 1, Str::ExitHomebrew, Str::HelpExit, ""},
+    {Field::ActRestart, ItemKind::Action, 0, 0, 1, Str::RestartNow, Str::HelpRestart, ""},
+    {Field::CheatsNote1, ItemKind::Info, 0, 0, 1, Str::CheatsNote1, Str::Count, ""},
+    {Field::CheatsNote2, ItemKind::Info, 0, 0, 1, Str::CheatsNote2, Str::Count, ""},
+    {Field::CheatsNote3, ItemKind::Info, 0, 0, 1, Str::CheatsNote3, Str::Count, ""},
+    {Field::CheatsAck, ItemKind::Action, 0, 0, 1, Str::CheatsContinue, Str::HelpCheatsContinue, ""},
+    {Field::CheatsNone, ItemKind::Info, 0, 0, 1, Str::CheatsNone, Str::Count, ""},
+};
+const FieldRow& field_row(Field f) {
+    static const std::vector<FieldRow> by_field = [] {
+        std::vector<FieldRow> v(static_cast<std::size_t>(Field::Count));
+        for (std::size_t i = 0; i < v.size(); ++i) v[i] = FieldRow{static_cast<Field>(i), ItemKind::Info, 0, 0, 1, Str::Title, Str::Count, ""};
+        for (const FieldRow& r : kFieldRows) v[static_cast<std::size_t>(r.f)] = r;
+        return v;
+    }();
+    return by_field[static_cast<std::size_t>(f)];
+}
+
+Meta meta_of(Field f) {
+    if (cheat_index(f) >= 0) return {ItemKind::Toggle, 0, 1, 1};
+    const FieldRow& r = field_row(f);
+    return {r.kind, r.min, r.max, r.step};
 }
 
 XboxInput map_input(Field f) { return static_cast<XboxInput>(static_cast<int>(f) - static_cast<int>(Field::MapA)); }
@@ -64,7 +160,7 @@ const char* const kXboxLabel[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xb
 const char* const kSwitchLabel[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L stick", "R stick"};
 
 bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
-int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp11 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
+int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp12 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
 int choice_index(const Experiment& e, const std::string& v) {
     for (std::size_t i = 0; i < e.choices.size(); ++i)
         if (v == e.choices[i]) return static_cast<int>(i);
@@ -72,124 +168,21 @@ int choice_index(const Experiment& e, const std::string& v) {
 }
 
 Str label_of(Field f) {
-    switch (f) {
-        case Field::Language: return Str::Language;
-        case Field::GameLanguage: return Str::GameLanguage;
-        case Field::Renderer: return Str::Renderer;
-        case Field::ProfileSelect: return Str::ProfileSelect;
-        case Field::PerfOverlay: return Str::PerfOverlay;
-        case Field::LargeText: return Str::LargeText;
-        case Field::HighContrast: return Str::HighContrast;
-        case Field::Layout: return Str::Layout;
-        case Field::FrameHud: return Str::FrameHud;
-        case Field::Profiler: return Str::Profiler;
-        case Field::Overclock: return Str::Overclock;
-        case Field::OverclockRemember: return Str::OcRemember;
-        case Field::Quality: return Str::Quality;
-        case Field::ActResetCustom: return Str::ActResetCustom;
-        case Field::DeadzoneLeft: return Str::DeadzoneLeft;
-        case Field::DeadzoneRight: return Str::DeadzoneRight;
-        case Field::Rumble: return Str::Rumble;
-        case Field::ResPreset: return Str::ResPreset;
-        case Field::ResScale: return Str::ResScale;
-        case Field::Aniso: return Str::Aniso;
-        case Field::Shadows: return Str::Shadows;
-        case Field::Bloom: return Str::Bloom;
-        case Field::PostProcessing: return Str::PostProcessing;
-        case Field::Widescreen: return Str::Widescreen;
-        case Field::FpsMode: return Str::FpsMode;
-        case Field::VSync: return Str::VSync;
-        case Field::Msaa: return Str::Msaa;
-        case Field::Upscaling: return Str::Upscaling;
-        case Field::MovieUpscaling: return Str::MovieUpscaling;
-        case Field::Stable30: return Str::Stable30;
-        case Field::Even30: return Str::Even30;
-        case Field::LowerDetail: return Str::LowerDetail;
-        case Field::Hud: return Str::Hud;
-        case Field::MasterVolume: return Str::MasterVolume;
-        case Field::RoomReverb: return Str::RoomReverb;
-        case Field::CameraSens: return Str::CameraSens;
-        case Field::InvertY: return Str::InvertY;
-        case Field::EditProfile: return Str::EditingProfile;
-        case Field::ActSave: return Str::SaveFile;
-        case Field::ActApply: return Str::ApplyPending;
-        case Field::ActDiscard: return Str::DiscardChanges;
-        case Field::ActResetPage: return Str::ResetPage;
-        case Field::ActResetAll: return Str::ResetAll;
-        case Field::ActOverwrite: return Str::OverwriteNewer;
-        case Field::ActExit: return Str::ExitHomebrew;
-        case Field::ActExportLogs: return Str::ActExportLogs;
-        case Field::ActCaptureFrame: return Str::ActCaptureFrame;
-        default: return Str::Title;
-    }
+    return field_row(f).label;
 }
 
 // The help line of a focused row (loc.hpp Help*). Str::Count: the row has none (info rows, notes, unwired options).
 Str help_of(Field f) {
     if (f >= Field::MapA && f <= Field::MapRThumb) return Str::HelpMap;
     if (exp_index(f) >= 0) return experiments()[static_cast<std::size_t>(exp_index(f))].help;
-    switch (f) {
-        case Field::EditProfile: return Str::HelpEditProfile;
-        case Field::Language: return Str::HelpLanguage;
-        case Field::GameLanguage: return Str::HelpGameLanguage;
-        case Field::Renderer: return Str::HelpRenderer;
-        case Field::ProfileSelect: return Str::HelpProfileSelect;
-        case Field::PerfOverlay: return Str::HelpPerfOverlay;
-        case Field::LargeText: return Str::HelpLargeText;
-        case Field::HighContrast: return Str::HelpHighContrast;
-        case Field::Layout: return Str::HelpLayout;
-        case Field::ActResetCustom: return Str::HelpResetCustom;
-        case Field::DeadzoneLeft: case Field::DeadzoneRight: return Str::HelpDeadzone;
-        case Field::Rumble: return Str::HelpRumble;
-        case Field::CameraSens: return Str::HelpCameraSens;
-        case Field::InvertY: return Str::HelpInvertY;
-        case Field::MasterVolume: return Str::HelpMasterVolume;
-        case Field::RoomReverb: return Str::HelpRoomReverb;
-        case Field::Profiler: return Str::HelpProfiler;
-        case Field::FrameHud: return Str::HelpFrameHud;
-        case Field::Overclock: return Str::HelpOverclock;
-        case Field::OverclockRemember: return Str::HelpOcRemember;
-        case Field::Quality: return Str::HelpQuality;
-        case Field::ResPreset: return Str::HelpResPreset;
-        case Field::ResScale: return Str::HelpResScale;
-        case Field::Aniso: return Str::HelpAniso;
-        case Field::Shadows: return Str::HelpShadows;
-        case Field::Widescreen: return Str::HelpWidescreen;
-        case Field::FpsMode: return Str::HelpFpsMode;
-        case Field::Msaa: return Str::HelpMsaa;
-        case Field::Upscaling: return Str::HelpUpscaling;
-        case Field::MovieUpscaling: return Str::HelpMovieUpscaling;
-        case Field::Stable30: return Str::HelpStable30;
-        case Field::Even30: return Str::HelpEven30;
-        case Field::ActCaptureFrame: return Str::HelpActCapture;
-        case Field::ActExportLogs: return Str::HelpActExport;
-        case Field::ActSave: return Str::HelpSave;
-        case Field::ActApply: return Str::HelpApply;
-        case Field::ActDiscard: return Str::HelpDiscard;
-        case Field::ActResetPage: return Str::HelpResetPage;
-        case Field::ActResetAll: return Str::HelpResetAll;
-        case Field::ActOverwrite: return Str::HelpOverwrite;
-        case Field::ActExit: return Str::HelpExit;
-        default: return Str::Count;
-    }
+    return field_row(f).help;
 }
 
 // Cost chip, plain ASCII so it reads in high contrast without colour: +FPS faster, -GPU / -CPU costs that, Q quality only,
 // = neutral, EXP experimental. Costs are estimates (SETTINGS_GFX_MATRIX.md), nothing is console-measured.
 const char* chip_of(Field f) {
     if (exp_index(f) >= 0) return "EXP";
-    switch (f) {
-        case Field::ResPreset: case Field::ResScale: case Field::Shadows: case Field::Msaa: return "-GPU";
-        case Field::Aniso: case Field::MovieUpscaling: return "Q";
-        case Field::FpsMode: case Field::Overclock: case Field::Upscaling: return "+FPS";
-        case Field::Stable30: case Field::Even30: case Field::Renderer: return "EXP";
-        case Field::Profiler: case Field::RoomReverb: return "-CPU";
-        case Field::Language: case Field::GameLanguage: case Field::ProfileSelect: case Field::PerfOverlay: case Field::LargeText:
-        case Field::HighContrast: case Field::Layout: case Field::DeadzoneLeft: case Field::DeadzoneRight: case Field::Rumble:
-        case Field::CameraSens: case Field::InvertY: case Field::MasterVolume: case Field::FrameHud: case Field::OverclockRemember:
-        case Field::Widescreen: return "=";
-        default: return "";
-    }
+    return field_row(f).chip;
 }
 
 int round100(double x) { return static_cast<int>(std::lround(x * 100.0)); }
@@ -215,13 +208,16 @@ const std::vector<Experiment>& experiments() {
         {"NGB_PACE_GRACE_MS", Str::ExpPaceGrace, Str::HelpExpPaceGrace, {"", "2", "4", "6", "8"}, false},
         // #339: adaptive spin-then-park for the device lock and the idle pusher; only "1" turns it on; read at boot (rt_boot.cpp).
         {"NGB_PUSHER_PARK", Str::ExpPusherPark, Str::HelpExpPusherPark, {"", "1"}, false},
+        // RC13: the renderer for a test run, same key as the Renderer row's override. It wins over Settings > Graphics > Renderer
+        // and skips the crash-loop guard; "Default" removes the line and the setting decides again. Read at launch.
+        {"NGB_GFX_BACKEND", Str::ExpGfxBackend, Str::HelpExpGfxBackend, {"", "vulkan", "deko3d"}, false},
     };
     return v;
 }
 
 const char* page_name(Lang l, Page p) {
     static const Str ids[kPageCount] = {Str::PageGraphics, Str::PagePerformance, Str::PageInput,
-                                        Str::PageGeneral, Str::PageExperiments, Str::PageInfo, Str::PageSave};
+                                        Str::PageGeneral, Str::PageCheats, Str::PageExperiments, Str::PageInfo, Str::PageSave};
     return tr(l, ids[static_cast<int>(p)]);
 }
 
@@ -231,8 +227,9 @@ const std::vector<Menu::Slot>& Menu::slots() {
         for (Field f : {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::PerfOverlay, Field::LargeText, Field::HighContrast,
                         Field::Layout, Field::DeadzoneLeft, Field::DeadzoneRight, Field::Rumble, Field::Hud,
                         Field::MasterVolume, Field::RoomReverb, Field::CameraSens, Field::InvertY, Field::FrameHud,
-                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored, Field::Renderer})
+                        Field::Profiler, Field::OverclockRemember, Field::OverclockStored, Field::Renderer, Field::CheatsBlockSaves})
             r.push_back({f, 0});
+        for (int i = 0; i < static_cast<int>(kMaxCheatRows); ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::CheatRow0) + i), 0});
         for (int i = 0; i < kControlCount; ++i) r.push_back({static_cast<Field>(static_cast<int>(Field::MapA) + i), 0});
         for (int p = 0; p < 2; ++p)
             for (Field f : {Field::ResPreset, Field::ResScale, Field::Aniso, Field::Shadows, Field::Bloom,
@@ -244,9 +241,31 @@ const std::vector<Menu::Slot>& Menu::slots() {
     return v;
 }
 
+// One line per Field: kind min max step, the English label and help text, the cost chip. The golden of tests/overlay/golden/fields.txt
+// pins what the per-field data is; the data may move between code and tables (audit R15) but never change by accident.
+std::string describe_fields() {
+    std::string out;
+    for (int i = 0; i < static_cast<int>(Field::Count); ++i) {
+        const Field f = static_cast<Field>(i);
+        const Meta m = meta_of(f);
+        const Str l = label_of(f), h = help_of(f);
+        char b[64];
+        std::snprintf(b, sizeof b, "%d k=%d %d..%d/%d |", i, static_cast<int>(m.kind), m.min, m.max, m.step);
+        out += b;
+        out += l == Str::Count ? "-" : tr(Lang::En, l);
+        out += "|";
+        out += h == Str::Count ? "-" : tr(Lang::En, h);
+        out += "|";
+        out += chip_of(f);
+        out += "\n";
+    }
+    return out;
+}
+
 Menu::Menu(const Settings& loaded, OperationMode mode, Lang sys)
     : saved_(loaded), working_(loaded), applied_(loaded), mode_(mode), system_lang_(sys) {
     editing_ = active_profile();
+    launch_renderer_ = loaded.general.renderer;
 }
 
 int Menu::active_profile() const { return &profile_for(applied_, mode_) == &applied_.docked ? 0 : 1; }
@@ -259,6 +278,8 @@ int Menu::language_index() const {
 }
 
 int Menu::get(const Settings& s, Slot sl) const {
+    if (const int ci = cheat_index(sl.f); ci >= 0)
+        return ci < static_cast<int>(cheat_rows_.size()) && rows_has(s.cheats.rows, cheat_rows_[static_cast<std::size_t>(ci)].id) ? 1 : 0;
     const GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
     switch (sl.f) {
         case Field::Language: {
@@ -268,6 +289,7 @@ int Menu::get(const Settings& s, Slot sl) const {
         }
         case Field::GameLanguage: return static_cast<int>(s.general.game_language);
         case Field::Renderer: return static_cast<int>(s.general.renderer);
+        case Field::CheatsBlockSaves: return s.cheats.block_saves ? 1 : 0;
         case Field::ProfileSelect: return static_cast<int>(s.general.profile_select);
         case Field::PerfOverlay: return s.general.performance_overlay;
         case Field::LargeText: return s.general.overlay_large_text;
@@ -311,6 +333,10 @@ int Menu::get(const Settings& s, Slot sl) const {
 }
 
 void Menu::put(Settings& s, Slot sl, int v) const {
+    if (const int ci = cheat_index(sl.f); ci >= 0) {
+        if (ci < static_cast<int>(cheat_rows_.size())) s.cheats.rows = rows_set(s.cheats.rows, cheat_rows_[static_cast<std::size_t>(ci)].id, v != 0);
+        return;
+    }
     GraphicsProfile& g = sl.prof == 0 ? s.docked : s.handheld;
     switch (sl.f) {
         case Field::Language:
@@ -318,6 +344,7 @@ void Menu::put(Settings& s, Slot sl, int v) const {
             break;
         case Field::GameLanguage: s.general.game_language = static_cast<ngb::settings::GameLanguage>(v); break;
         case Field::Renderer: s.general.renderer = static_cast<ngb::settings::RendererBackend>(v); break;
+        case Field::CheatsBlockSaves: s.cheats.block_saves = v != 0; break;
         case Field::ProfileSelect: s.general.profile_select = static_cast<ProfileSelect>(v); break;
         case Field::PerfOverlay: s.general.performance_overlay = v != 0; break;
         case Field::LargeText: s.general.overlay_large_text = v != 0; break;
@@ -450,6 +477,15 @@ void Menu::set_value(Field f, int v) {
         return;
     }
     if (f == Field::Overclock) { select_overclock(v); return; }
+    if (f == Field::CheatsMaster) {
+        if (!hooks.cheat_master) { say(Str::StatusCheatsUnavailable); return; }
+        const bool want = v != 0;
+        if (want == cheats_master_) return;
+        const bool all = hooks.cheat_master(want);
+        cheats_master_ = want;
+        if (!all) say(Str::StatusCheatFailed);
+        return;
+    }
     if (exp_index(f) >= 0) {
         const int i = exp_index(f);
         if (i >= static_cast<int>(experiments().size()) || v < 0 || v >= static_cast<int>(experiments()[i].choices.size())) return;
@@ -480,11 +516,20 @@ void Menu::set_value(Field f, int v) {
     Snapshot before = snap();
     put(working_, Slot{f, is_profile_field(f) ? editing_ : 0}, v);
     commit(before);
+    if (const int ci = cheat_index(f); ci >= 0 && cheats_master_ && hooks.cheat_row) {   // a row changes the game at once
+        if (!hooks.cheat_row(ci, v != 0)) {
+            put(working_, Slot{f, 0}, 0);   // it could not apply: back to off, with a note
+            say(Str::StatusCheatFailed);
+        }
+    } else if (ci >= 0 && !cheats_master_ && hooks.cheat_row) {
+        hooks.cheat_row(ci, v != 0);   // recorded as a wish only
+    }
     if (f == Field::Renderer) say(Str::StatusRendererRestart);   // the backend opens once at launch: save, then restart the game
 }
 
 int Menu::value_of(Field f) const {
     if (f == Field::Overclock) return static_cast<int>(oc_active_);
+    if (f == Field::CheatsMaster) return cheats_master_ ? 1 : 0;
     if (exp_index(f) >= 0)
         return exp_index(f) < static_cast<int>(experiments().size()) ? choice_index(experiments()[exp_index(f)], experiment_value(exp_index(f))) : -1;
     if (f == Field::EditProfile) return editing_;
@@ -635,6 +680,8 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
                             Field::Hud})
                 v.push_back(f);
             if (caps.renderer_choice) v.push_back(Field::Renderer);
+            // the row that applies it: only while the choice differs from what this launch opened
+            if (caps.renderer_choice && hooks.restart_request && working_.general.renderer != launch_renderer_) v.push_back(Field::ActRestart);
             return v;
         }
         case Page::Performance: {
@@ -655,6 +702,13 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
         case Page::General:
             return {Field::Language, Field::GameLanguage, Field::ProfileSelect, Field::MasterVolume, Field::RoomReverb,
                     Field::LargeText, Field::HighContrast, Field::Profiler};
+        case Page::Cheats: {
+            if (!cheats_ack_) return {Field::CheatsNote1, Field::CheatsNote2, Field::CheatsNote3, Field::CheatsAck};
+            std::vector<Field> v = {Field::CheatsMaster, Field::CheatsBlockSaves};
+            if (cheat_rows_.empty()) v.push_back(Field::CheatsNone);
+            for (std::size_t i = 0; i < cheat_rows_.size(); ++i) v.push_back(static_cast<Field>(static_cast<int>(Field::CheatRow0) + static_cast<int>(i)));
+            return v;
+        }
         case Page::Experiments: {
             std::vector<Field> v = {Field::ExpIntro};
             for (int i = 0; i < static_cast<int>(experiments().size()) && i < kMaxExperiments; ++i)
@@ -836,7 +890,7 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
                 break;
             case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
-            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: {
+            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: case Field::Exp12: {
                 const Experiment& e = experiments()[static_cast<std::size_t>(exp_index(f))];
                 const std::string& val = experiment_value(exp_index(f));
                 v.label = std::string(tr(L, e.label)) + " (" + e.key + ")";
@@ -918,6 +972,20 @@ std::vector<ItemView> Menu::items(Page p) const {
             default:
                 if (m.kind == ItemKind::Toggle) v.value = onoff(cur);
                 break;
+        }
+        // RC13 Cheats page
+        if (const int ci = cheat_index(f); ci >= 0) {   // a row of the table for this disc: its own label and help, greyed while the master is off
+            const CheatText& c = cheat_rows_[static_cast<std::size_t>(ci)];
+            v.label = c.label;
+            v.help = c.help.empty() ? std::string(tr(L, Str::HelpCheatRow)) : c.help;
+            v.policy = ApplyPolicy::Immediate;
+            v.focusable = cheats_master_;
+        }
+        if (f == Field::CheatsMaster) { v.policy = ApplyPolicy::Immediate; v.changed = false; }
+        if (f == Field::CheatsBlockSaves) v.policy = ApplyPolicy::Immediate;
+        if (f == Field::CheatsNote1 || f == Field::CheatsNote2 || f == Field::CheatsNote3 || f == Field::CheatsNone) {
+            v.policy = ApplyPolicy::ReadOnly;
+            v.focusable = false;
         }
         out.push_back(v);
     }
@@ -1007,6 +1075,10 @@ void Menu::do_save(bool overwrite) {
 
 void Menu::do_action(Field f) {
     switch (f) {
+        case Field::CheatsAck:
+            cheats_ack_ = true;
+            set_focus(0);
+            break;
         case Field::ActSave: do_save(false); break;
         case Field::ActOverwrite: do_save(true); break;
         case Field::ActApply: {
@@ -1066,6 +1138,14 @@ void Menu::do_action(Field f) {
             } else {
                 say(Str::StatusExportFailed, r);
             }
+            break;
+        }
+        case Field::ActRestart: {
+            if (!hooks.restart_request) break;
+            do_save(false);
+            if (saved_.general.renderer != working_.general.renderer) break;   // the save failed: stay (the status says why)
+            const bool chained = hooks.restart_request();
+            say(chained ? Str::StatusRestarting : Str::StatusReopenGame);
             break;
         }
         case Field::ActExit:

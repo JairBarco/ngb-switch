@@ -157,6 +157,11 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
         return ok;
     };
     if (allow_exit_) ctl_->menu.hooks.exit_request = [this] { quit_.request_menu_exit(); };
+    if (allow_exit_ && cfg.restart) ctl_->menu.hooks.restart_request = [this, restart = cfg.restart] {
+        const bool chained = restart();
+        quit_.request_menu_exit();
+        return chained;
+    };
     ctl_->menu.hooks.save = [this](const Settings& s, std::string* err) {
         const bool ok = ngb::settings::save_to_file(path_, s, err);
         if (ok && on_saved) on_saved(path_);
@@ -273,7 +278,18 @@ void Session::sync_pause(bool want) {
 
 OverlayOutput Session::update(int dt_ms, const PadFrame& in) {
     if (!boot_done_ && (in.buttons & kSkipChord) == kSkipChord) boot_skip_ = true;   // held at boot: skip once
-    OverlayOutput out = ctl_->update(dt_ms, in);
+    PadFrame frame = in;
+    if (cheat_kill_armed_ && (in.buttons & ngb::platform::kCheatKillChord) == ngb::platform::kCheatKillChord) {
+        frame.buttons &= ~ngb::platform::kCheatKillChord;   // neither the game nor the menu chord sees it (a subset chord cannot open the menu)
+        cheat_kill_ms_ += dt_ms < 0 ? 0 : dt_ms;
+        if (cheat_kill_ms_ >= ngb::platform::kCheatKillHoldMs) {
+            cheat_kill_pending_ = true;
+            cheat_kill_ms_ = 0;
+        }
+    } else {
+        cheat_kill_ms_ = 0;
+    }
+    OverlayOutput out = ctl_->update(dt_ms, frame);
     if (allow_exit_) quit_.update(in.buttons, dt_ms, boot_ctx_);
     // The controller can drop to Off by itself (a dock-change re-apply the console refused): the menu follows.
     if (oc_ && oc_->active() != ngb::settings::OverclockProfile::Off) {
@@ -324,6 +340,14 @@ void Session::compose(Image& frame) const {
     DrawList dl;
     ctl_->draw(dl, frame.w, frame.h);
     draw_quit(dl, frame.w, frame.h);
+    if (cheat_badge_) {   // yellow text on a dark plate, plain text so high contrast reads it too
+        const int S = frame.h >= 600 ? 2 : 1;
+        const std::string t = "CHEAT ON";
+        const int w = text_width(t, S) + 8 * S, h = text_height(S) + 4 * S;
+        const int x = frame.w - w - 8 * S, y = 8 * S;
+        dl.rect(x, y, w, h, rgba(0, 0, 0, 200));
+        dl.text(x + 4 * S, y + 2 * S, S, rgba(255, 210, 0), t);
+    }
     render(dl, frame);
 }
 

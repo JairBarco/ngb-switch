@@ -13,6 +13,7 @@ namespace ngb::overlay {
     X(PagePerformance, "Performance", "Rendimiento") \
     X(PageInput, "Input", "Controles") \
     X(PageGeneral, "General", "General") \
+    X(PageCheats, "Cheats", "Trucos") \
     X(PageInfo, "Info", "Info") \
     X(PageSave, "Save", "Guardar") \
     X(EditingProfile, "Editing profile", "Perfil en edición") \
@@ -141,6 +142,23 @@ namespace ngb::overlay {
     X(RendererDeko3d, "deko3d (experimental)", "deko3d (experimental)") \
     X(HelpRenderer, "Vulkan is proven. deko3d is native and experimental. Restart.", "Vulkan es el probado. deko3d es nativo y experimental. Reinicia.") \
     X(StatusRendererRestart, "Renderer changes after saving and restarting the game", "El renderizador cambia al guardar y reiniciar el juego") \
+    X(RestartNow, "Save and restart now", "Guardar y reiniciar ahora") \
+    X(HelpRestart, "Saves, closes the game and starts it again with the new renderer.", "Guarda, cierra el juego y lo inicia de nuevo con el nuevo renderizador.") \
+    X(StatusRestarting, "Restarting...", "Reiniciando...") \
+    X(StatusReopenGame, "Saved. The game closes; open it again to use the new renderer", "Guardado. El juego se cierra; ábrelo de nuevo para usar el nuevo renderizador") \
+    X(CheatsMaster, "Enable cheats", "Activar trucos") \
+    X(CheatsBlockSaves, "Block game saves while cheats are on", "Bloquear guardado del juego con trucos") \
+    X(CheatsNote1, "Cheats change the running game only.", "Los trucos solo cambian el juego en ejecución.") \
+    X(CheatsNote2, "They are never written to your game saves.", "Nunca se escriben en tus partidas guardadas.") \
+    X(CheatsNote3, "They are off every time the game starts.", "Están apagados cada vez que inicia el juego.") \
+    X(CheatsContinue, "Continue", "Continuar") \
+    X(CheatsNone, "No cheats for this disc version", "No hay trucos para esta versión del disco") \
+    X(HelpCheatsMaster, "Turns every cheat on or off at once. Off at every start.", "Activa o apaga todos los trucos. Apagado en cada inicio.") \
+    X(HelpCheatsBlockSaves, "Refuses the game's save writes once a cheat was used.", "Rechaza los guardados del juego tras usar un truco.") \
+    X(HelpCheatsContinue, "Show the cheat list.", "Muestra la lista de trucos.") \
+    X(HelpCheatRow, "Applies while Enable cheats is on.", "Se aplica mientras Activar trucos esté activo.") \
+    X(StatusCheatFailed, "That cheat could not be applied", "No se pudo aplicar ese truco") \
+    X(StatusCheatsUnavailable, "Cheats are not available in this build", "Los trucos no están disponibles en esta versión") \
     X(HelpEditProfile, "Y switches the profile you edit. Docked and handheld are separate.", "Y cambia el perfil que editas. Sobremesa y portátil son aparte.") \
     X(HelpLanguage, "Menu language. Automatic follows the console.", "Idioma del menú. Automático sigue a la consola.") \
     X(HelpGameLanguage, "Needs restart. If the disc lacks it, the game uses its default.", "Requiere reinicio. Si el disco no la tiene, usa la suya.") \
@@ -184,6 +202,7 @@ namespace ngb::overlay {
     X(HelpExpReverb, "Forces room reverb on or off. Applies at once.", "Fuerza la reverberación sí o no. Se aplica al instante.") \
     X(HelpExpSrc, "Audio resampler quality: sinc, cubic or linear. Restart.", "Calidad del remuestreo: sinc, cubic o linear. Reinicia.") \
     X(HelpExpPaceGrace, "Frame pacing grace window, 2 to 8 ms. Restart.", "Margen del ritmo de cuadros, de 2 a 8 ms. Reinicia.") \
+    X(HelpExpGfxBackend, "Test override of the renderer: vulkan or deko3d. Restart.", "Fuerza el renderizador de prueba: vulkan o deko3d. Reinicia.") \
     X(HelpExpPusherPark, "Idle pusher spins, then parks. Restart.", "El pusher inactivo espera activo y luego duerme. Reinicia.") \
     X(HelpActCapture, "Saves the next frame to the SD card. Developer use.", "Guarda el siguiente cuadro en la SD. Uso de desarrollo.") \
     X(HelpActExport, "Bundles the logs into one file you can send.", "Reúne los registros en un archivo para enviar.") \
@@ -262,6 +281,7 @@ namespace ngb::overlay {
     X(ExpReverb, "Room reverb override", "Forzar reverberación") \
     X(ExpSrc, "Audio resampler", "Remuestreo de audio") \
     X(ExpPaceGrace, "Pacing grace (ms)", "Margen de ritmo (ms)") \
+    X(ExpGfxBackend, "Renderer (test override)", "Renderizador (prueba)") \
     X(ExpPusherPark, "Pusher spin-then-park", "Pusher: espera adaptativa") \
     X(ActCaptureFrame, "Capture next frame (developer, stays on SD)", "Capturar el siguiente fotograma (desarrollo, queda en la SD)") \
     X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \

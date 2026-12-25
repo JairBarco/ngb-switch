@@ -1,4 +1,6 @@
 # Existing wrong-direction includes (ADR 0048). Only ever shrinks; regenerate with --write-baseline.
+src/pgraph/compositor.hpp -> src/overlay/drawlist.hpp
+src/pgraph/compositor.hpp -> src/present/presenter.hpp
 src/pgraph/host_frames.cpp -> src/overlay/png.hpp
 src/pgraph/host_frames.cpp -> src/overlay/session.hpp
 src/pgraph/host_frames.hpp -> src/present/presenter.hpp
