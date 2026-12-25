@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -160,6 +161,132 @@ struct Rig {
     }
     bool saw(const char* text) const { return err.n > 0 && err.last.find(text) != std::string::npos; }
 };
+
+// Texture eviction (the shared policy, tex_policy.hpp), as test_vk_renderer checks it on Vulkan: synthetic textures of
+// one colour each, magnified on a quad; a read is a presented frame for the caches. The stand-in's lifetime checks see
+// every range the pool hands out again.
+void eviction_tests(ngb::sw::DkNvRenderer& m) {
+    auto solid = [](std::uint64_t id, int w, std::uint8_t r) {
+        auto t = std::make_shared<NvTexture>();
+        t->w = t->h = w;
+        t->rgba.assign(static_cast<std::size_t>(w) * w * 4, 255);
+        for (std::size_t i = 0; i < t->rgba.size(); i += 4) t->rgba[i] = r;
+        t->hash = id;
+        return std::shared_ptr<const NvTexture>(t);
+    };
+    auto draw_tex = [&](const std::shared_ptr<const NvTexture>& t, Image* out) {
+        NvSurface s;
+        s.color_offset = 0xC000;
+        s.w = s.h = 16;
+        NvDrawState st;
+        st.stages[0].mode = NvTexMode::Project2D;
+        st.stages[0].tex = t;
+        st.combiner.fin.a = st.combiner.fin.b = st.combiner.fin.c = st.combiner.fin.e = st.combiner.fin.f = Input{};
+        st.combiner.fin.d = Input{Reg::T0, Map::UnsignedIdentity, Chan::Rgb};
+        st.combiner.fin.g = Input{Reg::T0, Map::UnsignedIdentity, Chan::Alpha};
+        auto v = [&](float x, float y) {
+            NvVertex n;
+            n.pos[0] = x;
+            n.pos[1] = y;
+            n.t[0][0] = (x + 1) / 2;
+            n.t[0][1] = (y + 1) / 2;
+            n.t[0][3] = 1.0f;
+            return n;
+        };
+        m.draw(s, st, {v(-1, -1), v(1, -1), v(1, 1), v(-1, -1), v(1, 1), v(-1, 1)});
+        return m.read(s, out);
+    };
+    Image o;
+    m.set_texture_budget(256ull << 20);
+    for (int i = 0; i < 4; ++i) draw_tex(solid(0x1000 + i, 8, 1), &o);   // settle: nothing evicted at this budget
+    m.set_texture_budget(1);
+    for (int i = 0; i < 3; ++i) draw_tex(solid(0x1000, 8, 1), &o);        // everything else goes
+    const std::uint64_t one = m.texture_bytes();
+    check(m.textures() == 1 && m.texture_retired_bytes() == 0, "texture budget: entries unused for two frames go",
+          "entries " + std::to_string(m.textures()) + " bytes " + std::to_string(one));
+    m.set_texture_budget(256ull << 20);
+    Image ia, ib, ic;
+    auto A = solid(0xA0A0, 64, 200), B = solid(0xB0B0, 64, 100), C = solid(0xC0C0, 64, 50);
+    bool cok = draw_tex(A, &ia) && draw_tex(B, &ib);
+    const std::uint64_t each = m.texture_bytes() > one ? (m.texture_bytes() - one) / 2 : 0;
+    m.set_texture_budget(one + 2 * each);   // room for exactly A and B next to the settled one
+    draw_tex(solid(0x1000, 8, 1), &o);
+    cok = cok && draw_tex(A, &ia);           // A used again: B is now the least recently used
+    for (int i = 0; i < 2; ++i) cok = cok && draw_tex(solid(0x1000, 8, 1), &o);
+    const std::uint64_t ev0 = m.work().textures_evicted, up0 = m.work().tex_uploads;
+    cok = cok && draw_tex(C, &ic);           // C needs room: B goes, mid-frame, before the upload
+    const bool c_evicted_b = m.work().textures_evicted == ev0 + 1 && m.texture_bytes() <= m.texture_budget();
+    cok = cok && draw_tex(A, &ia);           // A still cached: no upload
+    const bool a_kept = m.work().tex_uploads == up0 + 1;
+    const std::uint64_t re0 = m.work().tex_reuploads;
+    cok = cok && draw_tex(B, &ib);           // B uploaded again, with the right texels
+    const bool b_back = m.work().tex_uploads == up0 + 2 && m.work().tex_reuploads == re0 + 1 && ib.px(8, 8)[0] == 100 &&
+                        ic.px(8, 8)[0] == 50;
+    check(cok && c_evicted_b && a_kept && b_back && each > 0, "texture cap + lru",
+          "b evicted " + std::to_string(c_evicted_b) + " a kept " + std::to_string(a_kept) + " b back " + std::to_string(b_back));
+    {   // A frame whose own textures exceed the budget keeps them (soft for that frame); the next frames reclaim.
+        m.set_texture_budget(1);
+        Image x;
+        NvSurface s2;
+        s2.color_offset = 0xC000;
+        s2.w = s2.h = 16;
+        NvDrawState st;
+        st.stages[0].mode = NvTexMode::Project2D;
+        st.stages[0].tex = solid(0xD1, 32, 10);
+        st.stages[1].mode = NvTexMode::Project2D;
+        st.stages[1].tex = solid(0xD2, 32, 20);
+        NvVertex v0;
+        v0.t[0][3] = v0.t[1][3] = 1.0f;
+        NvVertex v1 = v0, v2 = v0;
+        v1.pos[0] = 1;
+        v2.pos[1] = 1;
+        m.draw(s2, st, {v0, v1, v2});
+        const bool both = m.textures() >= 2 && m.texture_bytes() > 1;
+        for (int i = 0; i < 3; ++i) m.read(s2, &x);
+        check(both && m.texture_bytes() == 0 && m.texture_retired_bytes() == 0, "texture cap soft within a frame, freed after");
+    }
+    {   // Dead first: D's decoded texture is gone (Kelvin replaced it), so D goes before A although A is older.
+        m.set_texture_budget(256ull << 20);
+        Image id, ie;
+        bool dok = draw_tex(A, &ia) && draw_tex(solid(0xD0D0, 64, 77), &id);
+        for (int i = 0; i < 2; ++i) dok = dok && draw_tex(solid(0x1000, 8, 1), &o);
+        m.set_texture_budget(m.texture_bytes());
+        const std::uint64_t dead0 = m.work().tex_evicted_dead, ev1 = m.work().textures_evicted;
+        auto E = solid(0xE0E0, 64, 30);
+        dok = dok && draw_tex(E, &ie);
+        const bool d_went = m.work().tex_evicted_dead == dead0 + 1 && m.work().textures_evicted == ev1 + 1;
+        const std::uint64_t up1 = m.work().tex_uploads;
+        dok = dok && draw_tex(A, &ia);
+        const bool a_stays = m.work().tex_uploads == up1 && ia.px(8, 8)[0] == 200 && ie.px(8, 8)[0] == 30;
+        check(dok && d_went && a_stays, "texture eviction dead first", "d evicted " + std::to_string(d_went) + " a kept " + std::to_string(a_stays));
+    }
+    {   // Under the budget, a dead entry goes once idle for 30 frames; a live one (A) stays.
+        m.set_texture_budget(256ull << 20);
+        Image ig;
+        bool gok = true;
+        for (int i = 0; i < 40; ++i) gok = gok && draw_tex(A, &ia);   // older dead entries go first
+        gok = gok && draw_tex(solid(0xF00D, 64, 9), &ig);
+        const std::uint64_t dead1 = m.work().tex_evicted_dead, up2 = m.work().tex_uploads;
+        for (int i = 0; i < 5; ++i) gok = gok && draw_tex(A, &ia);
+        const bool held = m.work().tex_evicted_dead == dead1;
+        for (int i = 0; i < 40; ++i) gok = gok && draw_tex(A, &ia);
+        const bool freed = m.work().tex_evicted_dead == dead1 + 1;
+        check(gok && held && freed && m.work().tex_uploads == up2, "texture dead entry freed once idle",
+              "held " + std::to_string(held) + " freed " + std::to_string(freed));
+    }
+    {   // Freed ranges are reused: many frames of fresh textures under a small budget never grow the pool, and each
+        // frame samples its own texels (a stale range or descriptor would show another colour).
+        m.set_texture_budget(4 * each);
+        Image t;
+        bool rok = true;
+        for (int i = 0; i < 6; ++i) rok = rok && draw_tex(solid(0x5000 + i, 64, static_cast<std::uint8_t>(i)), &t);
+        const std::uint64_t pool0 = m.texture_pool_bytes();
+        for (int i = 6; i < 200 && rok; ++i) rok = draw_tex(solid(0x5000 + i, 64, static_cast<std::uint8_t>(i)), &t) && t.px(8, 8)[0] == i;
+        check(rok && m.texture_pool_bytes() <= pool0 && m.texture_bytes() <= m.texture_budget() + each, "texture pool reuses freed ranges",
+              "pool " + std::to_string(pool0) + " -> " + std::to_string(m.texture_pool_bytes()));
+    }
+    m.set_texture_budget(256ull << 20);
+}
 
 void detector_tests() {
     {   // Image memory reuse: an image initialised over an older one's bytes kills the older one.
@@ -333,6 +460,7 @@ int main() {
     }
 #endif
 
+    eviction_tests(dk);
     const dks::Stats st = dks::stats();
     check(!dk.fatal() && st.errors == 0, "no stand-in errors from the renderer", st.last_error);
     check(st.hazards == 0, "no draw samples a target written since the last image barrier", std::to_string(st.hazards));

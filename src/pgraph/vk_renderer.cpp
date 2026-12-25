@@ -3316,55 +3316,22 @@ void VkNvRenderer::evict_movies(bool all) {
     }
 }
 
-// Evicts textures not used in this or the previous frame until `need` more bytes fit under the budget; at a flip
-// (need 0) also any unused for 1800 frames, and dead ones unused for 30 (so the cache holds about the live set, not
-// the budget's worth of overwritten texels: rc9 fight, two 720x480 A8R8G8B8 images the guest rewrites every few
-// frames were 99 % of the uploads and filled the 768 MiB cap). Dead entries go first (Kelvin replaced their decoded texture: the guest
-// wrote new texels at that address, so these bytes come back only if the old texels do), then least recently used.
-// Which entries stay never changes a frame: a texture evicted and drawn again is uploaded again from the same texels.
-// An evicted image the GPU may still read (its last batch has not completed) is destroyed later (reap_graveyard), so
-// eviction never waits for the GPU. NGB_PGRAPH_TEX_EVICT=lru restores plain LRU for same-binary A/Bs.
+// Evicts textures not used in this or the previous frame until `need` more bytes fit under the budget, and at a flip
+// (need 0) idle and dead ones: the shared policy (pgraph::tex::evict, tex_policy.hpp). An evicted image the GPU may
+// still read (its last batch has not completed) is destroyed later (reap_graveyard), so eviction never waits for the GPU.
 void VkNvRenderer::evict_textures(std::uint64_t need) {
-    static const bool lru_only = [] {
-        const char* e = std::getenv("NGB_PGRAPH_TEX_EVICT");
-        return e && !std::strcmp(e, "lru");
-    }();
-    const std::uint64_t limit = need >= tex_budget_ ? 0 : tex_budget_ - need;
-    struct Cand {
-        bool live;   // sort key: dead entries first (always true for NGB_PGRAPH_TEX_EVICT=lru)
-        std::uint64_t last_use, hash;
-        bool dead;
-        bool operator<(const Cand& o) const {
-            return live != o.live ? !live : last_use != o.last_use ? last_use < o.last_use : hash < o.hash;
-        }
-    };
-    // At a flip: idle long enough to go even under the budget.
-    auto idle = [&](const Img& im, bool dead) {
-        return need == 0 && (im.last_use + 1800 <= flips_ || (dead && !lru_only && im.last_use + 30 <= flips_));
-    };
-    std::vector<Cand> tc;
-    for (const auto& t : textures_) {
-        if (t.second.last_use + 2 > flips_) continue;
-        const bool dead = t.second.src.expired();
-        if (tex_bytes_ <= limit && !idle(t.second, dead)) continue;
-        tc.push_back(Cand{lru_only || !dead, t.second.last_use, t.first, dead});
-    }
-    if (tc.empty()) return;
-    std::sort(tc.begin(), tc.end());
-    for (const auto& c : tc) {
-        auto it = textures_.find(c.hash);
-        if (it == textures_.end()) continue;
-        if (tex_bytes_ <= limit && !idle(it->second, c.dead)) {
-            if (need != 0) break;
-            continue;
-        }
-        tex_bytes_ -= std::min(tex_bytes_, static_cast<std::uint64_t>(it->second.alloc));
-        retire(it->second);
-        textures_.erase(it);
-        ++work_.textures_evicted;
-        if (c.dead) ++work_.tex_evicted_dead;
-        if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(c.hash);
-    }
+    static const bool lru_only = tex::evict_lru_only_from_env();
+    tex::evict(
+        textures_, tex_bytes_, tex::EvictParams{flips_, tex_budget_, need, lru_only},
+        [](const Img& im) { return tex::EvictUse{im.last_use, static_cast<std::uint64_t>(im.alloc), im.src.expired()}; },
+        [&](decltype(textures_)::iterator it, bool dead) {
+            const std::uint64_t hash = it->first;
+            retire(it->second);
+            textures_.erase(it);
+            ++work_.textures_evicted;
+            if (dead) ++work_.tex_evicted_dead;
+            if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(hash);
+        });
 }
 
 // Destroys an image now if no batch that used it can still be running, else when that batch has completed.
