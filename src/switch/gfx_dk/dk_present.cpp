@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 
+#include "../../pgraph/picture_scale.hpp"
 #include "dk_overlay.hpp"
 #include "dk_renderer.hpp"
 #include "dk_shader_load.hpp"
@@ -428,9 +429,11 @@ bool DkCompositor::record(const present::GpuTarget& t, const pgraph::GpuFrameHan
                              static_cast<std::uint32_t>(p.y1 - p.y0), 1};
         // Filter::Fsr on an upscale (no axis larger than the picture, one smaller: compositor.hpp's rule), else the blit.
         const int pw = p.x1 - p.x0, ph = p.y1 - p.y0;
-        const bool upscale = f->w <= pw && f->h <= ph && (f->w < pw || f->h < ph);
-        if (filter == Filter::Fsr && upscale) fsr(cmd, k, dst, *f, p);
-        else dkCmdBufBlitImage(cmd, &sv, &sr, &dv, &dr, filter == Filter::Nearest ? DkBlitFlag_FilterNearest : DkBlitFlag_FilterLinear, 0);
+        // The scale rule shared with Vulkan (picture_scale.hpp): an unscaled frame is copied texel for texel.
+        if (filter == Filter::Fsr && pgraph::picture_scale::upscale(f->w, f->h, pw, ph)) fsr(cmd, k, dst, *f, p);
+        else
+            dkCmdBufBlitImage(cmd, &sv, &sr, &dv, &dr,
+                              pgraph::picture_scale::linear_blit(filter, f->w, f->h, pw, ph) ? DkBlitFlag_FilterLinear : DkBlitFlag_FilterNearest, 0);
     }
     if (!dl.cmds.empty() && !overlay_pass(cmd, k, dst, t.extent.w, t.extent.h, dl)) return false;
     if (out) *out = present::GpuTargetState{};
