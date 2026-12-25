@@ -274,6 +274,28 @@ typedef enum DkPolygonMode { DkPolygonMode_Point = 0, DkPolygonMode_Line, DkPoly
 typedef enum DkFace { DkFace_None = 0, DkFace_Front, DkFace_Back, DkFace_FrontAndBack } DkFace;
 typedef enum DkFrontFace { DkFrontFace_CW = 0, DkFrontFace_CCW } DkFrontFace;
 typedef enum DkProvokingVertex { DkProvokingVertex_First = 0, DkProvokingVertex_Last } DkProvokingVertex;
+enum {
+    DkPolygonFlag_Point = 1u << DkPolygonMode_Point,
+    DkPolygonFlag_Line = 1u << DkPolygonMode_Line,
+    DkPolygonFlag_Fill = 1u << DkPolygonMode_Fill,
+    DkPolygonFlag_All = DkPolygonFlag_Point | DkPolygonFlag_Line | DkPolygonFlag_Fill,
+};
+typedef enum DkCoverageModulation {
+    DkCoverageModulation_None = 0,
+    DkCoverageModulation_Rgb = 1,
+    DkCoverageModulation_Alpha = 2,
+    DkCoverageModulation_Rgba = 3,
+} DkCoverageModulation;
+typedef struct DkMultisampleState {
+    DkMsMode mode;
+    DkMsMode rasterizerMode;
+    uint32_t alphaToCoverageEnable;
+    uint32_t alphaToCoverageDither;
+    uint32_t coverageToColorEnable;
+    uint32_t coverageToColorOutput;
+    DkCoverageModulation coverageModulation;
+    uint32_t sampleLocations[4];
+} DkMultisampleState;
 typedef struct DkRasterizerState {
     uint32_t rasterizerEnable;
     uint32_t depthClampEnable;
@@ -514,6 +536,16 @@ static inline void dkRasterizerStateDefaults(DkRasterizerState* s) {
     s->polygonSmoothEnableMask = 0;
     s->depthBiasEnableMask = 0;
 }
+static inline void dkMultisampleStateDefaults(DkMultisampleState* s) {
+    s->mode = DkMsMode_1x;
+    s->rasterizerMode = DkMsMode_1x;
+    s->alphaToCoverageEnable = 0;
+    s->alphaToCoverageDither = 1;
+    s->coverageToColorEnable = 0;
+    s->coverageToColorOutput = 0;
+    s->coverageModulation = DkCoverageModulation_None;
+    for (int i = 0; i < 4; ++i) s->sampleLocations[i] = 0x88888888u;
+}
 static inline void dkColorStateDefaults(DkColorState* s) {
     s->blendEnableMask = 0;
     s->logicOp = DkLogicOp_Copy;
@@ -603,6 +635,9 @@ void dkCmdBufBindSamplerDescriptorSet(DkCmdBuf obj, DkGpuAddr setAddr, uint32_t 
 void dkCmdBufBindRenderTargets(DkCmdBuf obj, DkImageView const* const colorTargets[], uint32_t numColorTargets, DkImageView const* depthTarget);
 void dkCmdBufBindRasterizerState(DkCmdBuf obj, DkRasterizerState const* state);
 void dkCmdBufBindColorState(DkCmdBuf obj, DkColorState const* state);
+void dkCmdBufBindMultisampleState(DkCmdBuf obj, DkMultisampleState const* state);
+void dkCmdBufSetDepthBias(DkCmdBuf obj, float constantFactor, float clamp, float slopeFactor);
+void dkCmdBufResolveImage(DkCmdBuf obj, DkImageView const* srcView, DkImageView const* dstView);
 void dkCmdBufBindColorWriteState(DkCmdBuf obj, DkColorWriteState const* state);
 void dkCmdBufBindBlendStates(DkCmdBuf obj, uint32_t firstId, DkBlendState const states[], uint32_t numStates);
 void dkCmdBufBindDepthStencilState(DkCmdBuf obj, DkDepthStencilState const* state);
