@@ -1302,6 +1302,42 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
     const ItemView* gfx = find_item(it, Field::Exp12);   // RC13: NGB_GFX_BACKEND, Default / vulkan / deko3d, restart needed
     CHECK(gfx && gfx->label == "Renderer (test override) (NGB_GFX_BACKEND)" && gfx->value == "Default" && gfx->policy == ApplyPolicy::Later);
     CHECK(experiments()[12].choices.size() == 3 && std::string(experiments()[12].choices[2]) == "deko3d" && std::string(experiments()[12].choices[1]) == "vulkan");
+    const ItemView* ryu = find_item(it, Field::Exp13);   // RC13 Ryu A/B: three lines of ngb-env.txt behind one row
+    CHECK(ryu && ryu->label == "Ryu A/B (test) (GUARD_CLIP / CPU_FF+GPU_VP)" && ryu->value == "Off" && ryu->policy == ApplyPolicy::Later);
+    CHECK(experiments()[13].choices.size() == 3 && grouped_sets(experiments()[13]) && grouped_sets(experiments()[13])->size() == 3 && !grouped_sets(experiments()[12]));
+
+    m.set_value(Field::Exp13, 1);   // Guard clip: GUARD_CLIP=8, the control keys removed
+    CHECK(calls.size() >= 3 && calls[calls.size() - 3].key == "NGB_PGRAPH_GUARD_CLIP" && calls[calls.size() - 3].value == "8" &&
+          calls[calls.size() - 2].key == "NGB_PGRAPH_CPU_FF" && calls[calls.size() - 2].value.empty() &&
+          calls[calls.size() - 1].key == "NGB_PGRAPH_GPU_VP" && calls[calls.size() - 1].value.empty());
+    CHECK(m.experiment_value(13) == "Guard clip" && m.experiments_restart_count() == 1 &&
+          find_item(m.items(), Field::Exp13)->value == "Guard clip");
+    m.set_value(Field::Exp13, 2);   // CPU path control: CPU_FF=1 + GPU_VP=0, GUARD_CLIP removed
+    CHECK(calls[calls.size() - 3].key == "NGB_PGRAPH_GUARD_CLIP" && calls[calls.size() - 3].value.empty() &&
+          calls[calls.size() - 2].key == "NGB_PGRAPH_CPU_FF" && calls[calls.size() - 2].value == "1" &&
+          calls[calls.size() - 1].key == "NGB_PGRAPH_GPU_VP" && calls[calls.size() - 1].value == "0");
+    m.set_value(Field::Exp13, 0);   // Off: all three removed, back to the launch value, no restart pending
+    CHECK(calls[calls.size() - 3].value.empty() && calls[calls.size() - 2].value.empty() && calls[calls.size() - 1].value.empty() &&
+          m.experiments_restart_count() == 0);
+    {   // launch values come from the three environment variables
+        const Experiment& e = experiments()[13];
+        auto env = [](std::initializer_list<std::pair<const char*, const char*>> kv) {
+            return [kv](const char* k) -> const char* {
+                for (const auto& p : kv)
+                    if (std::string(p.first) == k) return p.second;
+                return nullptr;
+            };
+        };
+        CHECK(experiment_launch_value(e, env({})).empty());
+        CHECK(experiment_launch_value(e, env({{"NGB_PGRAPH_GUARD_CLIP", "8"}})) == "Guard clip");
+        CHECK(experiment_launch_value(e, env({{"NGB_PGRAPH_CPU_FF", "1"}, {"NGB_PGRAPH_GPU_VP", "0"}})) == "CPU path control");
+        CHECK(experiment_launch_value(e, env({{"NGB_PGRAPH_CPU_FF", "1"}})).empty());   // half of the control is not the control
+        CHECK(experiment_launch_value(e, env({{"NGB_PGRAPH_GUARD_CLIP", "4"}})).empty());   // another G: not this row's value
+        CHECK(experiment_launch_value(experiments()[12], env({{"NGB_GFX_BACKEND", "deko3d"}})) == "deko3d");   // single keys as before
+        CHECK(experiment_writes(experiments()[12], 2).size() == 1 && experiment_writes(experiments()[12], 2)[0].second == "deko3d");
+        CHECK(experiment_writes(e, 3).empty());
+    }
+    calls.clear();   // the rows below count their own calls
 
     m.set_focus(6);   // intro + 5: the shadows row
     CHECK(m.items()[m.focus()].field == Field::Exp5);

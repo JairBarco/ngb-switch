@@ -62,7 +62,7 @@ enum class Field : int {
     ResPreset, ResScale, Aniso, Shadows, Bloom, PostProcessing, Widescreen, FpsMode, VSync, Msaa, Upscaling, MovieUpscaling, Stable30, Even30, LowerDetail,
     // view-only / actions / info
     // Experiments page: one row per entry of experiments() (kMaxExperiments slots), the intro and restart notes, Export logs
-    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, Exp12, ExpIntro, ExpRestart, ActCaptureFrame, ActExportLogs,
+    Exp0, Exp1, Exp2, Exp3, Exp4, Exp5, Exp6, Exp7, Exp8, Exp9, Exp10, Exp11, Exp12, Exp13, ExpIntro, ExpRestart, ActCaptureFrame, ActExportLogs,
     EditProfile, Quality, QualityNote, OcWarn1, OcWarn2, OcDesc, OcNote, Diagram0, Diagram1, Diagram2, ActResetCustom, ActSave, ActApply, ActDiscard, ActResetPage, ActResetAll, ActOverwrite, ActExit, ActRestart, CheatsNote1, CheatsNote2, CheatsNote3, CheatsAck, CheatsNone, Info,
     Count
 };
@@ -77,7 +77,17 @@ struct Experiment {
     std::vector<const char*> choices;
     bool live;
 };
-constexpr int kMaxExperiments = 13;
+// Several keys behind one row (RC13 "Ryu A/B"): the row's `key` is then only the text shown after the label, and grouped_sets()
+// gives, per choice, every (key, value) written when it is picked (an empty value removes the key). Null: a single-key row that
+// writes `key` = the choice.
+using EnvSet = std::vector<std::pair<const char*, const char*>>;
+const std::vector<EnvSet>* grouped_sets(const Experiment& e);
+// The (key, value) lines ngb-env.txt gets when choice `choice` of `e` is picked.
+std::vector<std::pair<std::string, std::string>> experiment_writes(const Experiment& e, int choice);
+// The choice value of `e` that the environment `get` (getenv-like; null = unset) currently shows: for a grouped row the first
+// non-default choice whose non-empty (key, value) lines all match, else "".
+std::string experiment_launch_value(const Experiment& e, const std::function<const char*(const char*)>& get);
+constexpr int kMaxExperiments = 14;
 const std::vector<Experiment>& experiments();
 // One line per Field with its kind, range, English label and help and cost chip (tests pin it: tests/overlay/golden/fields.txt).
 std::string describe_fields();
