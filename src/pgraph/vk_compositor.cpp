@@ -12,6 +12,7 @@
 #include <type_traits>
 
 #include "../overlay/font.hpp"
+#include "picture_scale.hpp"
 #include "../present/overlay_draw.hpp"
 
 namespace ngb::pgraph {
@@ -391,7 +392,7 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
                                    0, nullptr);
         }
         const int pw = px1 - px0, ph = py1 - py0;
-        const bool upscale = src->w <= pw && src->h <= ph && (src->w < pw || src->h < ph);
+        const bool upscale = picture_scale::upscale(src->w, src->h, pw, ph);
         if (filter == Filter::Fsr && upscale && src->view && fsr_prepare(t, pw, ph)) {
             fsr_record(cmd, t, *src, px0, py0, px1, py1);
         } else {
@@ -402,9 +403,8 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
             bl.srcOffsets[1] = {src->w, src->h, 1};
             bl.dstOffsets[0] = {px0, py0, 0};
             bl.dstOffsets[1] = {px1, py1, 1};
-            const bool same = src->w == pw && src->h == ph;
             vk_.CmdBlitImage(cmd, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                             1, &bl, same || filter == Filter::Nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+                             1, &bl, picture_scale::linear_blit(filter, src->w, src->h, pw, ph) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
         }
     } else {
         VkClearColorValue cv{};

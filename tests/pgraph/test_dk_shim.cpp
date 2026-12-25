@@ -14,6 +14,7 @@
 #include "../../src/pgraph/dkshim/dkshim.hpp"
 #include "../../src/pgraph/dkshim/pgraph_programs.hpp"
 #include "../../src/pgraph/vk_loader.hpp"
+#include "../../src/pgraph/picture_scale.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
 #include "../../src/switch/gfx_dk/dk_renderer.hpp"
 #include "../../src/overlay/raster.hpp"
@@ -27,6 +28,8 @@
 // Generated (scripts/gen-dkshim-dksh.py): the source key the renderer checks a pack against.
 #include "pgraph_spec_key.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -375,6 +378,130 @@ void overlay_tests() {
     dkDeviceDestroy(dev);
 }
 
+// The compositor's 2D-engine blit (dk_present.cpp) on the stand-in: at the picture size the rule picks nearest and the
+// copy is exact; a linear upscale and downscale match texel-centre bilinear (the Vulkan blit's convention, which the
+// console's 2D engine must match: [untested] there) within one step.
+void blit_tests() {
+    Errors err;
+    DkDeviceMaker dm;
+    dkDeviceMakerDefaults(&dm);
+    dm.userData = &err;
+    dm.cbDebug = Errors::cb;
+    DkDevice dev = dkDeviceCreate(&dm);
+    if (!dev) return check(false, "blit device");
+    {
+        DkQueueMaker qm;
+        dkQueueMakerDefaults(&qm, dev);
+        qm.flags = DkQueueFlags_Graphics;
+        DkQueue q = dkQueueCreate(&qm);
+        DkMemBlockMaker mm;
+        dkMemBlockMakerDefaults(&mm, dev, 1u << 20);
+        mm.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        DkMemBlock cmem = dkMemBlockCreate(&mm), buf = dkMemBlockCreate(&mm);
+        dkMemBlockMakerDefaults(&mm, dev, 4u << 20);
+        mm.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+        DkMemBlock imem = dkMemBlockCreate(&mm);
+        std::uint32_t used = 0;
+        auto image = [&](int w, int h, DkImage* out) {
+            DkImageLayoutMaker lm;
+            dkImageLayoutMakerDefaults(&lm, dev);
+            lm.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
+            lm.format = DkImageFormat_RGBA8_Unorm;
+            lm.dimensions[0] = static_cast<std::uint32_t>(w);
+            lm.dimensions[1] = static_cast<std::uint32_t>(h);
+            DkImageLayout layout;
+            dkImageLayoutInitialize(&layout, &lm);
+            used = (used + 0xFFFF) & ~0xFFFFu;
+            dkImageInitialize(out, &layout, imem, used);
+            used += static_cast<std::uint32_t>(dkImageLayoutGetSize(&layout));
+        };
+        DkCmdBufMaker cm;
+        dkCmdBufMakerDefaults(&cm, dev);
+        DkCmdBuf cb = dkCmdBufCreate(&cm);
+        const int sw = 24, sh = 16;
+        Image src;
+        src.w = sw;
+        src.h = sh;
+        src.rgba.resize(static_cast<std::size_t>(sw) * sh * 4);
+        for (int y = 0; y < sh; ++y)
+            for (int x = 0; x < sw; ++x) {
+                std::uint8_t* p = &src.rgba[(static_cast<std::size_t>(y) * sw + x) * 4];
+                p[0] = static_cast<std::uint8_t>(x * 10);
+                p[1] = static_cast<std::uint8_t>(y * 15);
+                p[2] = ((x ^ y) & 1) ? 255 : 0;
+                p[3] = 255;
+            }
+        DkImage si;
+        image(sw, sh, &si);
+        // One blit of the source into a dw x dh image, read back.
+        auto run = [&](int dw, int dh, bool linear, Image* out) {
+            DkImage di;
+            image(dw, dh, &di);
+            dkCmdBufClear(cb);
+            dkCmdBufAddMemory(cb, cmem, 0, 1u << 20);
+            std::memcpy(dkMemBlockGetCpuAddr(buf), src.rgba.data(), src.rgba.size());
+            DkImageView sv, dv;
+            dkImageViewDefaults(&sv, &si);
+            dkImageViewDefaults(&dv, &di);
+            const DkImageRect sr{0, 0, 0, static_cast<std::uint32_t>(sw), static_cast<std::uint32_t>(sh), 1};
+            const DkImageRect dr{0, 0, 0, static_cast<std::uint32_t>(dw), static_cast<std::uint32_t>(dh), 1};
+            const DkCopyBuf up{dkMemBlockGetGpuAddr(buf), 0, 0};
+            dkCmdBufCopyBufferToImage(cb, &up, &sv, &sr, 0);
+            dkCmdBufBarrier(cb, DkBarrier_Full, DkInvalidateFlags_Image);
+            dkCmdBufBlitImage(cb, &sv, &sr, &dv, &dr, linear ? DkBlitFlag_FilterLinear : DkBlitFlag_FilterNearest, 0);
+            dkCmdBufBarrier(cb, DkBarrier_Full, 0);
+            const DkCopyBuf down{dkMemBlockGetGpuAddr(buf) + (512u << 10), 0, 0};
+            dkCmdBufCopyImageToBuffer(cb, &dv, &dr, &down, 0);
+            dkQueueSubmitCommands(q, dkCmdBufFinishList(cb));
+            dkQueueWaitIdle(q);
+            const auto* p = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(buf)) + (512u << 10);
+            out->w = dw;
+            out->h = dh;
+            out->rgba.assign(p, p + static_cast<std::size_t>(dw) * dh * 4);
+        };
+        // Texel-centre bilinear with clamped edges (the Vulkan blit's filter).
+        auto bilinear = [&](int dw, int dh) {
+            Image r;
+            r.w = dw;
+            r.h = dh;
+            r.rgba.resize(static_cast<std::size_t>(dw) * dh * 4);
+            for (int y = 0; y < dh; ++y)
+                for (int x = 0; x < dw; ++x) {
+                    const float fx = std::clamp((x + 0.5f) * sw / dw - 0.5f, 0.0f, sw - 1.0f);
+                    const float fy = std::clamp((y + 0.5f) * sh / dh - 0.5f, 0.0f, sh - 1.0f);
+                    const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
+                    const int x1 = std::min(x0 + 1, sw - 1), y1 = std::min(y0 + 1, sh - 1);
+                    const float ax = fx - x0, ay = fy - y0;
+                    for (int c = 0; c < 4; ++c) {
+                        auto t = [&](int xx, int yy) { return static_cast<float>(src.rgba[(static_cast<std::size_t>(yy) * sw + xx) * 4 + c]); };
+                        const float v = (t(x0, y0) * (1 - ax) + t(x1, y0) * ax) * (1 - ay) + (t(x0, y1) * (1 - ax) + t(x1, y1) * ax) * ay;
+                        r.rgba[(static_cast<std::size_t>(y) * dw + x) * 4 + c] = static_cast<std::uint8_t>(std::lround(v));
+                    }
+                }
+            return r;
+        };
+        using F = ngb::pgraph::Compositor::Filter;
+        Image same;
+        run(sw, sh, ngb::pgraph::picture_scale::linear_blit(F::Linear, sw, sh, sw, sh), &same);
+        check(same.rgba == src.rgba && !ngb::pgraph::picture_scale::linear_blit(F::Linear, sw, sh, sw, sh),
+              "compositor blit at the picture size: nearest, texel for texel");
+        for (const auto& d : {std::pair<int, int>{60, 40}, std::pair<int, int>{16, 10}}) {
+            Image got;
+            run(d.first, d.second, ngb::pgraph::picture_scale::linear_blit(F::Linear, sw, sh, d.first, d.second), &got);
+            const CompareResult c = compare_images(got, bilinear(d.first, d.second), nullptr, 1);
+            check(!c.size_mismatch && c.over_tolerance == 0,
+                  ("compositor linear blit " + std::to_string(sw) + "x" + std::to_string(sh) + " -> " + std::to_string(d.first) + "x" +
+                   std::to_string(d.second) + " matches texel-centre bilinear").c_str(),
+                  "max " + std::to_string(c.max_delta) + " over " + std::to_string(c.over_tolerance));
+        }
+        check(err.n == 0, "blit: no stand-in errors", err.last);
+        dkCmdBufDestroy(cb);
+        dkQueueDestroy(q);
+        for (DkMemBlock m : {cmem, buf, imem}) dkMemBlockDestroy(m);
+    }
+    dkDeviceDestroy(dev);
+}
+
 void detector_tests() {
     {   // Image memory reuse: an image initialised over an older one's bytes kills the older one.
         Rig r;
@@ -594,6 +721,7 @@ int main() {
     }
     detector_tests();
     overlay_tests();
+    blit_tests();
     std::printf("dk_shim: %s\n", g_failed ? "FAIL" : "ok");
     return g_failed ? 1 : 0;
 }
