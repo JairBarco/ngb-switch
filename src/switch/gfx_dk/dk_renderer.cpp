@@ -944,6 +944,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     tgt->drawn = submits_ + 1;
     recorded_ = true;
     ++work_.draws;
+    if (st.blend.enable) ++work_.blended_draws;   // GPU_SPIKES attribution, as on Vulkan
     if (ff) ++work_.ff_draws;
     if (vp) ++work_.vp_draws;
 }
