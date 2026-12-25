@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
@@ -238,7 +239,7 @@ bool DkNvRenderer::open() {
     cmd_mem_ = block(kCmdBytes, cpu_gpu);
     data_mem_ = block(kDataBytes, cpu_gpu);
     // The descriptor sets, then two timestamp reports (start and end of the command list in flight).
-    desc_mem_ = block(kTsOffset + 2 * dkts::kReportBytes, cpu_gpu);
+    desc_mem_ = block(kTsOffset + kMaxCtx * 2 * dkts::kReportBytes, cpu_gpu);
     if (!code_mem_ || !cmd_mem_ || !data_mem_ || !desc_mem_ || !ok_) return close(), fail("dkMemBlockCreate");
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev_);
@@ -246,8 +247,13 @@ bool DkNvRenderer::open() {
     cm.cbAddMem = add_mem_cb;
     cmd_ = dkCmdBufCreate(&cm);
     if (!cmd_ || !ok_) return close(), fail("dkCmdBufCreate");
-    dkCmdBufAddMemory(cmd_, cmd_mem_, 0, kCmdSlice);
-    cmd_slices_.reset();
+    if (std::getenv("NGB_DK_WAIT_IDLE")) nctx_ = 1;
+    else nctx_ = nctx_ <= 1 ? 1 : pgraph::submit::contexts_from_env(nctx_);
+    cur_ = 0;
+    completed_ = 0;
+    for (Ctx& c : ctx_) c = Ctx{};
+    dkCmdBufAddMemory(cmd_, cmd_mem_, cmd_slices_[0].base(), kCmdSlice);
+    cmd_slices_[0].reset();
     stamp_start();
     if (!load_shader(kPgraphVertDksh, sizeof kPgraphVertDksh, &vs_) || !load_shader(kPgraphFragDksh, sizeof kPgraphFragDksh, &fs_) ||
         !load_shader(kPgraphFfVertDksh, sizeof kPgraphFfVertDksh, &ff_vs_) ||
@@ -473,7 +479,7 @@ void DkNvRenderer::resolve(std::uint32_t color_offset, int w, int h) {
 }
 
 void DkNvRenderer::drop_targets() {
-    flush();
+    wait_idle();   // nothing in flight may still read what goes
     for (auto* m : {&targets_, &zetas_})
         for (auto& kv : *m) free_desc_.push_back(kv.second.desc);
     targets_.clear();
@@ -497,7 +503,7 @@ void DkNvRenderer::set_quality(const gfx::NvQuality& q) {
 
 // Crude eviction for the first slice: over the budget, everything goes and the frame's textures come back on use.
 void DkNvRenderer::drop_textures() {
-    flush();
+    wait_idle();   // nothing in flight may still read what goes
     for (auto& kv : textures_) free_desc_.push_back(kv.second.desc);
     textures_.clear();
     Chunk first = texture_pool_.empty() ? Chunk{} : texture_pool_.front();   // holds the dummy texture: kept
@@ -601,16 +607,17 @@ std::uint32_t DkNvRenderer::sampler(const gfx::NvTexStage& ts, bool mips, bool c
 }
 
 std::uint8_t* DkNvRenderer::ring(std::uint32_t bytes, std::uint32_t align, DkGpuAddr* addr) {
-    if (!ok_ || bytes > kDataBytes) return nullptr;
+    if (!ok_ || bytes > kDataRegion) return nullptr;
     std::uint32_t at = align_up(data_used_, align);
-    if (at + bytes > kDataBytes) {
+    if (at + bytes > kDataRegion) {
         ++work_.ring_flushes;
         if (!flush()) return nullptr;
         at = 0;
     }
     data_used_ = at + bytes;
-    *addr = dkMemBlockGetGpuAddr(data_mem_) + at;
-    return static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(data_mem_)) + at;
+    const std::uint32_t off = static_cast<std::uint32_t>(cur_) * kDataRegion + at;   // this context's region
+    *addr = dkMemBlockGetGpuAddr(data_mem_) + off;
+    return static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(data_mem_)) + off;
 }
 
 // Submits what was recorded and waits for the GPU, so the command memory and the data ring can be reused from their
@@ -620,36 +627,68 @@ std::uint8_t* DkNvRenderer::ring(std::uint32_t bytes, std::uint32_t align, DkGpu
 void DkNvRenderer::add_mem_cb(void* user, DkCmdBuf cmdbuf, std::size_t min_bytes) {
     auto* self = static_cast<DkNvRenderer*>(user);
     std::uint32_t off = 0;
-    if (min_bytes <= kCmdSlice && self->cmd_slices_.next(static_cast<std::uint32_t>(min_bytes), &off))
+    if (min_bytes <= kCmdSlice && self->cmd_slices_[self->cur_].next(static_cast<std::uint32_t>(min_bytes), &off))
         dkCmdBufAddMemory(cmdbuf, self->cmd_mem_, off, kCmdSlice);
 }
 
 // The start report of the next command list (it is not a recorded draw: an empty list is still never submitted).
-void DkNvRenderer::stamp_start() {
-    dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, dkMemBlockGetGpuAddr(desc_mem_) + kTsOffset);
+void DkNvRenderer::stamp_start() { dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, ts_addr(cur_, 0)); }
+
+DkGpuAddr DkNvRenderer::ts_addr(int ctx, int which) const {
+    return dkMemBlockGetGpuAddr(desc_mem_) + kTsOffset + static_cast<std::uint32_t>(2 * ctx + which) * dkts::kReportBytes;
+}
+
+bool DkNvRenderer::wait_ctx(int i) {
+    Ctx& c = ctx_[i];
+    if (!c.pending) return ok_;
+    if (dkFenceWait(&c.fence, -1) != DkResult_Success || dkQueueIsInErrorState(queue_)) {
+        fatal_ = true;
+        return fail("fence wait / queue in error state");
+    }
+    c.pending = false;
+    completed_ = std::max(completed_, c.serial);
+    // The list's GPU time: both its reports are written once its fence signalled.
+    const auto* ts = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(desc_mem_)) + kTsOffset + 2 * i * dkts::kReportBytes;
+    work_.gpu_ms += dkts::elapsed_ms(dkts::stamp(ts), dkts::stamp(ts + dkts::kReportBytes));
+    ++work_.gpu_submits;
+    work_.gpu_timed = true;
+    return ok_;
+}
+
+bool DkNvRenderer::wait_idle() {
+    if (!flush()) return false;
+    for (int i = 0; i < nctx_; ++i)
+        if (!wait_ctx(i)) return false;
+    ++work_.idle_waits;
+    return ok_;
 }
 
 bool DkNvRenderer::flush() {
     if (!ok_) return false;
     if (recorded_) {
-        dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, dkMemBlockGetGpuAddr(desc_mem_) + kTsOffset + dkts::kReportBytes);
+        dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, ts_addr(cur_, 1));
         dkQueueSubmitCommands(queue_, dkCmdBufFinishList(cmd_));
-        dkQueueWaitIdle(queue_);
+        Ctx& c = ctx_[cur_];
+        dkQueueSignalFence(queue_, &c.fence, true);
         ++submits_;
         ++work_.submits;
+        c.serial = submits_;
+        c.pending = true;
         if (dkQueueIsInErrorState(queue_)) {
             fatal_ = true;
             return fail("queue in error state");
         }
-        // The list's GPU time (every flush waits for the GPU, so both reports are written now).
-        const auto* ts = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(desc_mem_)) + kTsOffset;
-        work_.gpu_ms += dkts::elapsed_ms(dkts::stamp(ts), dkts::stamp(ts + dkts::kReportBytes));
-        ++work_.gpu_submits;
-        work_.gpu_timed = true;
+        // The next context: its command memory, data region and reports are reused once its last submit completed.
+        cur_ = (cur_ + 1) % nctx_;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!wait_ctx(cur_)) return false;
+        const double w = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        work_.ns_fence += static_cast<std::uint64_t>(w * 1e6);
+        work_.fence_wait_max_ms = std::max(work_.fence_wait_max_ms, w);
     }
     dkCmdBufClear(cmd_);
-    dkCmdBufAddMemory(cmd_, cmd_mem_, 0, kCmdSlice);   // the next list starts in slice 0 again
-    cmd_slices_.reset();
+    dkCmdBufAddMemory(cmd_, cmd_mem_, cmd_slices_[cur_].base(), kCmdSlice);   // the context's slice 0
+    cmd_slices_[cur_].reset();
     stamp_start();
     data_used_ = 0;
     memo_.forget();   // the blocks it remembers were in the ring that restarts now
@@ -912,8 +951,8 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     const std::uint32_t ubo_a = align_up(any_bump ? kBumpUboBytes : kUberBytes, DK_UNIFORM_BUF_ALIGNMENT), ubo_b = align_up(sizeof info, DK_UNIFORM_BUF_ALIGNMENT);
     std::uint32_t total = align_up(vbytes, 4) + align_up(ibytes, DK_UNIFORM_BUF_ALIGNMENT) + ubo_a + ubo_b + 2 * DK_UNIFORM_BUF_ALIGNMENT;
     if (rawa) total += raw_bytes(pgraph::raw::ranges(*rawa), ff != nullptr, vp != nullptr);
-    if (nv > 0x1000000u || ni > 0x1000000u || total > kDataBytes) return;
-    if (align_up(data_used_, DK_UNIFORM_BUF_ALIGNMENT) + total > kDataBytes) {
+    if (nv > 0x1000000u || ni > 0x1000000u || total > kDataRegion) return;
+    if (align_up(data_used_, DK_UNIFORM_BUF_ALIGNMENT) + total > kDataRegion) {
         // The uploads recorded above stay valid: flush() submits them before the ring restarts.
         ++work_.ring_flushes;
         if (!flush()) return;
@@ -1057,14 +1096,14 @@ DkNvRenderer::Img* DkNvRenderer::movie_texture(const gfx::NvTexture& t) {
     if (movie_bytes_ + bytes > kMovieCap) drop_movies();   // abandoned slots (size changes) add up: start over
     MovieStream& ms = movies_[t.movie];
     ms.last_use = frames_;
-    // One command context (every flush waits for the GPU): a submit is complete once flush() returned.
-    const std::size_t ring_n = mv::ring_size(1);
+    // A slot is free once the submit that last read it completed (completed_, the fences seen).
+    const std::size_t ring_n = mv::ring_size(nctx_);
     mv::Slot st[mv::kSlots];
     for (std::size_t k = 0; k < ring_n; ++k) {
         const MovieSlot& sl = ms.slot[k];
         st[k] = mv::Slot{sl.live, sl.hash, sl.serial, sl.im.w, sl.im.h};
     }
-    const mv::Pick mp = mv::pick(st, ring_n, t.hash, t.w, t.h, submits_);
+    const mv::Pick mp = mv::pick(st, ring_n, t.hash, t.w, t.h, completed_);
     MovieSlot* sl = &ms.slot[static_cast<std::size_t>(mp.index)];
     if (mp.hit) {
         ++work_.movie_hits;
@@ -1073,9 +1112,9 @@ DkNvRenderer::Img* DkNvRenderer::movie_texture(const gfx::NvTexture& t) {
         return &sl->im;
     }
     if (mp.retire) {
-        // The GPU may still read it (a draw recorded since the last flush names its descriptor): wait first. Then the
-        // same size is rewritten in place; another size gets a new image (these bytes stay until drop_movies).
-        if (!flush()) return nullptr;
+        // The GPU may still read it (a draw recorded or in flight names its descriptor): wait first. Then the same size
+        // is rewritten in place; another size gets a new image (these bytes stay until drop_movies).
+        if (!wait_idle()) return nullptr;
         if (sl->im.w != t.w || sl->im.h != t.h) {
             free_desc_.push_back(sl->im.desc);
             sl->live = false;
@@ -1199,7 +1238,7 @@ DkNvRenderer::Img* DkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
     // A new size: new images (the old bytes stay in the movie pool until drop_movies). Flushed first: a recorded draw
     // may still name the old descriptors.
     if ((sl.up_live && (sl.up.w != ow || sl.up.h != oh)) || (fsr_mid_live_ && (fsr_mid_.w != ow || fsr_mid_.h != oh))) {
-        if (!flush()) return nullptr;
+        if (!wait_idle()) return nullptr;
         if (sl.up_live && (sl.up.w != ow || sl.up.h != oh)) {
             free_desc_.push_back(sl.up.desc);
             sl.up_live = false;
@@ -1220,7 +1259,7 @@ DkNvRenderer::Img* DkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
 }
 
 void DkNvRenderer::drop_movies() {
-    flush();
+    wait_idle();   // nothing in flight may still read what goes
     for (auto& kv : movies_)
         for (MovieSlot& sl : kv.second.slot) {
             if (sl.live) free_desc_.push_back(sl.im.desc);
@@ -1269,7 +1308,7 @@ bool DkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
     dkCmdBufCopyImageToBuffer(cmd_, &v, &r, &dst, 0);
     recorded_ = true;
     const std::uint32_t at = static_cast<std::uint32_t>(a - dkMemBlockGetGpuAddr(data_mem_));
-    if (!flush()) return false;   // waits for the copy; the ring's bytes stay until the next write
+    if (!wait_idle()) return false;   // waits for the copy; the region's bytes stay until the context comes round again
     p = static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(data_mem_)) + at;
     out->w = im.w;
     out->h = im.h;

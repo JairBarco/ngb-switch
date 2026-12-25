@@ -26,6 +26,7 @@
 #include "gpu_pass_prof.hpp"
 #include "raw_draw.hpp"
 #include "stage_info.hpp"
+#include "submit_policy.hpp"
 #include "target_scale.hpp"
 #include "movie_ring.hpp"
 #include "tex_policy.hpp"
@@ -269,7 +270,7 @@ public:
     std::uint64_t sampler_variants() const { return samplers_.size(); }   // distinct VkSamplers made so far (tests: a knob that changes sampler state adds some)
     std::uint64_t descriptor_set_reuses() const { return dset_hits_; }
     // Submit contexts in flight (2 or 3); set before open() (NGB_PGRAPH_CONTEXTS overrides at open).
-    void set_submit_contexts(int n) { contexts_ = n == 2 ? 2 : 3; }
+    void set_submit_contexts(int n) { contexts_ = submit::contexts(n); }
     int submit_contexts() const { return contexts_; }
     std::uint64_t rt_samples() const { return rt_samples_; }   // texture stages served by a render target
     std::uint64_t shadow_samples() const { return shadow_samples_; }   // Shadow stages served by a zeta image
@@ -760,7 +761,7 @@ private:
     // instead of the previous one, so the render thread (and in sync mode the guest's flip wait) no longer waits on
     // the GPU finishing the frame just before. The same commands are recorded; only the CPU wait moves.
     Ctx spare_, spare2_;
-    int contexts_ = 3;
+    int contexts_ = submit::kDefaultContexts;
     void idle_ctx(Ctx& c);     // after its fence: rings, descriptor pool and cache back to empty
     void purge_view(VkImageView v);   // drops cached descriptor sets that name `v` (all contexts)
     std::mutex* qlock_ = nullptr;
