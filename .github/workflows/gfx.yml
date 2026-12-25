@@ -11,6 +11,7 @@ on:
       - "src/switch/gfx_dk/dksh_info.hpp"
       - "src/switch/gfx_dk/dk_timestamp.hpp"
       - "src/switch/gfx_dk/dk_cmd_mem.hpp"
+      - "src/switch/gfx_dk/dk_present_slots.hpp"
       - "src/devices/nv2a.*"
       - ".github/workflows/gfx.yml"
   push:
@@ -23,6 +24,7 @@ on:
       - "src/switch/gfx_dk/dksh_info.hpp"
       - "src/switch/gfx_dk/dk_timestamp.hpp"
       - "src/switch/gfx_dk/dk_cmd_mem.hpp"
+      - "src/switch/gfx_dk/dk_present_slots.hpp"
       - "src/devices/nv2a.*"
       - ".github/workflows/gfx.yml"
   workflow_dispatch:
