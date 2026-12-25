@@ -97,6 +97,7 @@ TEST(capture_next_frame_writes_a_replayable_file) {
                }},
                static_cast<std::uint32_t>(ram.size()));
     const std::string path = "capture-test.ngbcap";   // the test directory; removed below
+    gf.set_capture_context([] { return std::string("context clocks=test\n"); });
     CHECK(gf.arm_capture(path, "test"));
     CHECK(!gf.arm_capture(path, "test"));   // one pending capture at a time
     feed(gf, ngbt_nv::scene_clear());       // its flip starts the capture
@@ -113,6 +114,17 @@ TEST(capture_next_frame_writes_a_replayable_file) {
     std::string err;
     CHECK(ngb::gfx::nv_capture_read(bytes.data(), bytes.size(), &c, &err));
     std::remove(path.c_str());
+    // R5: the captured frame's own reference image and its settings/clock record, next to the capture.
+    std::vector<std::uint8_t> png, txt;
+    CHECK(ngb::gfx::read_file_bytes(path + ".ref.png", &png) && png.size() > 8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G');
+    CHECK(ngb::gfx::read_file_bytes(path + ".settings.txt", &txt));
+    const std::string rec(txt.begin(), txt.end());
+    CHECK(rec.find("capture=" + path) != std::string::npos && rec.find("meta=test") != std::string::npos &&
+          rec.find("renderer=cpu") != std::string::npos && rec.find("quality scale=") != std::string::npos &&
+          rec.find("ref=png") != std::string::npos && rec.find("wall=") != std::string::npos &&
+          rec.find("context clocks=test") != std::string::npos);
+    std::remove((path + ".ref.png").c_str());
+    std::remove((path + ".settings.txt").c_str());
     CHECK(c.meta == "test");
     CHECK(c.ram == ram);
     CHECK_EQ(c.ramin.size(), 0x100000u);
