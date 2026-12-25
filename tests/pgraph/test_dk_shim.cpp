@@ -17,6 +17,11 @@
 #include "../../src/pgraph/vk_renderer.hpp"
 #include "../../src/switch/gfx_dk/dk_renderer.hpp"
 
+// Zero-copy present (DkNvRenderer::snapshot_frame, D-render's stack): tested when the renderer has its present slots.
+#if __has_include("../../src/switch/gfx_dk/dk_present_slots.hpp")
+#define NGB_TEST_DK_PRESENT 1
+#endif
+
 // Generated (scripts/gen-dkshim-dksh.py): the source key the renderer checks a pack against.
 #include "pgraph_spec_key.h"
 
@@ -298,6 +303,35 @@ int main() {
               "loaded " + std::to_string(loaded) + " spec draws " + std::to_string(after.spec_draws - before.spec_draws) + " max " +
                   std::to_string(c.max_delta) + " over " + std::to_string(c.over_tolerance));
     }
+
+#ifdef NGB_TEST_DK_PRESENT
+    {   // Zero-copy present without a presenter taking frames: every snapshot writes a free or replaceable slot (3), the
+        // copies go through the stand-in's lifetime and address checks, and the sequence numbers rise.
+        bool ok = true;
+        dk.set_consumer(true, nullptr);
+        std::set<std::uint64_t> images;
+        std::uint64_t last_seq = 0;
+        for (int i = 0; i < 8 && ok; ++i) {
+            ngbt_nv::Stream s = ngbt_nv::all_scenes()[static_cast<std::size_t>(i) % 4];
+            NvSurface surf;
+            bool flipped = false;
+            {
+                Kelvin k(dk, &s.ram);
+                k.set_present([&](const NvSurface& sf) { surf = sf, flipped = true; });
+                for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
+            }
+            ngb::pgraph::GpuFrameHandle h;
+            if (flipped && dk.snapshot_frame(surf, &h, 0)) {
+                ok = ok && h.seq > last_seq && h.w == surf.w && h.h == surf.h;
+                last_seq = h.seq;
+                images.insert(h.image);
+            }
+        }
+        dk.set_consumer(false, nullptr);
+        check(ok && last_seq > 0 && images.size() <= 3, "zero-copy present: snapshots rotate over the present slots",
+              "slots " + std::to_string(images.size()) + " last seq " + std::to_string(last_seq));
+    }
+#endif
 
     const dks::Stats st = dks::stats();
     check(!dk.fatal() && st.errors == 0, "no stand-in errors from the renderer", st.last_error);
