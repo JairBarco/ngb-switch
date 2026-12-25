@@ -243,7 +243,7 @@ make APP=ngb-switch NGB_GEN_DIR=<gen> NGB_DKSH_DIR=build-dksh [NGB_VULKAN=1 NGB_
 ```
 
 `ngb-dkreplay` (Phase 0 P5, compile-only until a console visit) replays every `<root>/captures/*.ngbcap` through
-DkNvRenderer and judges the first flip against `<capture>.ref.pam` beside it by the rule the Mac's `ngb-dk-replay` uses
+DkNvRenderer and judges the first flip against `<capture>.ngbcap.ref.pam` (as the harness writes it) or `<capture>.ref.pam` beside it by the rule the Mac's `ngb-dk-replay` uses
 (`src/gfx/capture_check.hpp`); `DKREPLAY` lines go to `<root>/logs/dkreplay.log`. Captures hold game data: they never
 leave the SD card.
 

@@ -2,7 +2,7 @@
 // ngb-dkreplay (make APP=ngb-dkreplay NGB_DKSH_DIR=<dir>): replays frame captures on the deko3d backend on the console
 // (RC13 deko3d plan, Phase 0 P5; compile-only until a console visit). Every <root>/captures/*.ngbcap (frames the Vulkan
 // reference mode captured on this console; they hold game data and never leave the SD card) is replayed through
-// sw::DkNvRenderer and its first flip judged against <capture>.ref.pam beside it when there is one, by the same rule as
+// sw::DkNvRenderer and its first flip judged against <capture>.ngbcap.ref.pam (or <capture>.ref.pam) beside it when there is one, by the same rule as
 // the Mac's ngb-dk-replay (src/gfx/capture_check.hpp). Numbers only go to <root>/logs/dkreplay.log:
 //   DKREPLAY open=ok|fail error="..." version=... build=...
 //   DKREPLAY capture=<file> flips=N draws=N ref=pam|none read=ok|fail max_delta=N over=N result=PASS|FAIL
@@ -94,8 +94,9 @@ int main(int argc, char** argv) {
             bytes.shrink_to_fit();
             gfx::Image ref;
             std::vector<std::uint8_t> rb;
-            const std::string ref_path = path.substr(0, path.size() - 7) + ".ref.pam";
-            const bool have_ref = gfx::read_file_bytes(ref_path, &rb) && gfx::decode_pam(rb, &ref);
+            // The harness writes <capture>.ngbcap.ref.pam (NGB_PGRAPH_CAPTURE_OUT + ".ref.pam"); <capture>.ref.pam also works.
+            const bool have_ref = (gfx::read_file_bytes(path + ".ref.pam", &rb) || gfx::read_file_bytes(path.substr(0, path.size() - 7) + ".ref.pam", &rb)) &&
+                                  gfx::decode_pam(rb, &ref);
             const gfx::CaptureCheck k = gfx::check_capture(c, *dk, have_ref ? &ref : nullptr, gfx::CaptureCheckLimits{},
                                                            gfx::Kelvin::shadow_policy_from_env());
             passed += k.pass ? 1 : 0;
