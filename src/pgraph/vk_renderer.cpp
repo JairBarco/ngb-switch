@@ -3224,9 +3224,7 @@ bool VkNvRenderer::mfsr_fb(Img& im) {
 // reuse it. Null: sample the frame as uploaded (off, too small, no upscale, or the objects failed).
 VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& t) {
     const int ow = movie_out_w_, oh = movie_out_h_;
-    if (!quality_.movie_fsr || mfsr_failed_ || t.w < movie_min_w_ || t.h < movie_min_h_ || ow < t.w || oh < t.h ||
-        (ow == t.w && oh == t.h))
-        return nullptr;
+    if (mfsr_failed_ || !movie::fsr_wanted(quality_.movie_fsr, t.w, t.h, movie_min_w_, movie_min_h_, ow, oh)) return nullptr;
     Img& up = sl.up;
     if (up.img && sl.up_hash == sl.hash && up.w == ow && up.h == oh) {
         ++work_.movie_fsr_hits;
@@ -3278,11 +3276,7 @@ VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
     if (!begin_cmd()) return nullptr;
     end_pass();
     gpu_mark(GpuSeg::MovieFsr, &up);
-    struct {
-        float size[4];
-        std::int32_t origin[2];
-        float sharp, pad;
-    } pc{{static_cast<float>(t.w), static_cast<float>(t.h), static_cast<float>(ow), static_cast<float>(oh)}, {0, 0}, 0.25f, 0.0f};
+    const movie::FsrParams pc = movie::fsr_params(t.w, t.h, ow, oh);
     const VkViewport vp{0.0f, 0.0f, static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f};
     const VkRect2D sc{{0, 0}, {static_cast<std::uint32_t>(ow), static_cast<std::uint32_t>(oh)}};
     const std::pair<Img*, VkPipeline> passes[2] = {{&mfsr_mid_, mfsr_easu_}, {&up, mfsr_rcas_}};

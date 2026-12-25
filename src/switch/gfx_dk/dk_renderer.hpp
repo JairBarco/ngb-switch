@@ -78,7 +78,8 @@ public:
     // DXT sampled as BC1-3 blocks (Maxwell samples them natively); NGB_PGRAPH_NO_BC keeps Kelvin's CPU decode.
     bool texture_bc() const override { return bc_allowed_ && ok_; }
     // Movie frames (rc11): BGRA bytes into a small ring of images per stream (movie_ring.hpp, as on Vulkan), outside
-    // the texture cache. NGB_PGRAPH_MOVIE=0 turns it off. No movie upscaling (FSR) yet.
+    // the texture cache. NGB_PGRAPH_MOVIE=0 turns it off. Movie upscaling (NvQuality::movie_fsr): FSR1 EASU + RCAS to
+    // the render target's size, once per movie frame (movie_ring.hpp decides when, as on Vulkan).
     bool texture_movie() const override { return movie_allowed_ && ok_; }
     void set_bc_allowed(bool on) { bc_allowed_ = on; }
     bool gpu_ff() const override { return gpu_ff_ && ok_; }
@@ -224,7 +225,7 @@ private:
     std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
-    DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{}, bump_fs_{};
+    DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{}, bump_fs_{}, fsr_vs_{}, easu_fs_{}, rcas_fs_{};
     bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true;
     // Shadow maps (stage_info.hpp): written on the render thread, read by Kelvin's decoding thread.
     std::atomic<bool> shadow_maps_{false};
@@ -238,7 +239,17 @@ private:
         Img im;
         bool live = false;
         std::uint64_t hash = 0, serial = 0;
+        Img up;                      // the frame upscaled with FSR1 (for up_hash), at the render target's size
+        bool up_live = false;
+        std::uint64_t up_hash = 0;
     };
+    Img fsr_mid_{};                  // EASU output, RCAS input (one, at the size last upscaled to)
+    bool fsr_mid_live_ = false;
+    int movie_out_w_ = 0, movie_out_h_ = 0;   // the size of the target the current draw renders into
+    Img* movie_fsr(MovieSlot& sl, const gfx::NvTexture& t);
+    bool movie_image(int w, int h, Img* im);  // a sampled colour image in the movie pool, with its descriptor
+    // One full-screen pass of fsr.vert + `fs` into `dst`, sampling `src` (linear clamp) with the FSR parameter block.
+    void fsr_pass(Img* dst, const DkShader* fs, const Img* src, const pgraph::movie::FsrParams& p);
     struct MovieStream {
         std::array<MovieSlot, pgraph::movie::kSlots> slot{};
         std::uint64_t last_use = 0;
