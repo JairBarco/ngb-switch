@@ -28,6 +28,8 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "../../pgraph/gpu_backend.hpp"
@@ -130,6 +132,9 @@ public:
     pgraph::StageModuleCounts stage_module_counts() const override { return {1, 1, 1}; }
     // Render targets over this many bytes: those not drawn for kTargetIdleFrames go at the next presented frame.
     void set_target_budget(std::uint64_t bytes) override { target_budget_ = bytes; }
+    // Texture cache (MEM-7): the shared eviction policy (pgraph::tex::evict) when a new texture would go over the
+    // budget and at each presented frame; evicted images free their bytes in the texture pool once the submits that may
+    // read them completed. Soft within a frame, as on Vulkan.
     void set_texture_budget(std::uint64_t bytes) override { tex_budget_ = bytes; }
     std::uint64_t texture_budget() const override { return tex_budget_; }
     std::uint64_t texture_bytes() const override { return tex_bytes_; }
@@ -164,6 +169,9 @@ public:
         return n;
     }
     std::uint64_t textures() const { return textures_.size(); }
+    // Texture bytes retired but not yet freed (their last submit has not completed), and the texture pool's blocks.
+    std::uint64_t texture_retired_bytes() const { return tex_retired_bytes_; }
+    std::uint64_t texture_pool_bytes() const { return tex_pool_bytes_; }
 
 private:
     static constexpr std::uint32_t kCodeBytes = 4u << 20;
@@ -194,10 +202,18 @@ private:
         DkMemBlock own = nullptr;     // targets: their own memory block (freed alone, after the GPU is done with it)
         std::uint64_t last_frame = 0; // targets: the presented-frame count when it was last drawn or sampled
         bool ms_dirty = false;        // MSAA colour images: drawn since the last resolve
+        // Pool images: the chunk (index in its pool, -1: own block or none) and the byte range [at, at + bytes).
+        std::int32_t chunk = -1;
+        std::uint32_t at = 0;
+        // Textures: the decoded texture last seen with this hash; expired once Kelvin replaced it (a dead entry).
+        std::weak_ptr<const gfx::NvTexture> src;
     };
     struct Chunk {
-        DkMemBlock mem = nullptr;
+        DkMemBlock mem = nullptr;     // null: a texture-pool slot whose block was freed (reused by the next chunk)
         std::uint32_t used = 0, size = 0;
+        // Texture pool: freed ranges below `used` (offset, size; sorted, coalesced) and the images living in it.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> holes;
+        std::uint32_t live = 0;
     };
 
     bool fail(const char* step);
@@ -234,6 +250,10 @@ private:
     // A sampler for the stage: `levels` of the image (1: no mip filtering), wraps clamped for render targets.
     std::uint32_t sampler(const gfx::NvTexStage& ts, int levels, bool clamp_only);
     void drop_textures();
+    void evict_textures(std::uint64_t need);   // the shared policy (tex_policy.hpp); `need`: bytes to fit, 0 at a flip
+    // A cached texture goes: its range and descriptor are freed once the submits that may read them completed (reap()).
+    void retire_texture(Img& im);
+    void free_texture_range(std::int32_t chunk, std::uint32_t at, std::uint32_t bytes);
     // Space in the data ring, aligned; flushes (and waits) when it is full. Null when `bytes` can never fit.
     std::uint8_t* ring(std::uint32_t bytes, std::uint32_t align, DkGpuAddr* addr);
     void bind_targets(Img* color, Img* z);
@@ -323,11 +343,15 @@ private:
         std::uint32_t desc = 0;
         bool has_desc = false;
         std::uint64_t serial = 0;   // free once completed_ reaches it
+        std::int32_t tex_chunk = -1;   // textures: the range [tex_at, tex_at + tex_bytes) of texture_pool_[tex_chunk]
+        std::uint32_t tex_at = 0, tex_bytes = 0;
     };
     std::vector<Retired> graveyard_;
     std::uint64_t target_budget_ = 0;   // 0: no budget
     static constexpr std::uint64_t kTargetIdleFrames = 120;
     std::unordered_map<std::uint64_t, Img> textures_;   // key: NvTexture::hash
+    std::unordered_set<std::uint64_t> evicted_hashes_;   // hashes evicted (bounded), to count re-uploads
+    std::uint64_t tex_retired_bytes_ = 0, tex_pool_bytes_ = 0;
     std::map<std::uint64_t, std::uint32_t> samplers_;
     std::vector<std::uint32_t> free_desc_;
     std::uint32_t next_desc_ = 1;   // image descriptor 0: the 1x1 dummy texture

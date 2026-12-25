@@ -326,6 +326,8 @@ void DkNvRenderer::close() {
     scratch_per_warp_ = 0;
     queue_bytes_ = 0;
     tex_bytes_ = target_bytes_ = 0;
+    tex_retired_bytes_ = tex_pool_bytes_ = 0;
+    evicted_hashes_.clear();
     bound_color_ = bound_z_ = nullptr;
     desc_dirty_ = true;
     recorded_ = false;
@@ -349,15 +351,31 @@ bool DkNvRenderer::alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>*
         out->bytes = size;
         return ok_;
     }
-    Chunk* c = nullptr;
-    for (Chunk& k : *pool) {
-        const std::uint32_t at = (k.used + al - 1) / al * al;
-        if (at + size <= k.size) {
-            c = &k;
+    // First fit: a freed range of a chunk (texture pool only), else the chunk's unused tail, else a new chunk.
+    std::int32_t ci = -1;
+    std::uint32_t at = 0;
+    for (std::size_t i = 0; i < pool->size() && ci < 0; ++i) {
+        Chunk& k = (*pool)[i];
+        if (!k.mem) continue;
+        for (std::size_t h = 0; h < k.holes.size(); ++h) {
+            const std::uint32_t o = k.holes[h].first, e = o + k.holes[h].second, a = (o + al - 1) / al * al;
+            if (a + size > e) continue;
+            k.holes.erase(k.holes.begin() + static_cast<std::ptrdiff_t>(h));
+            if (a + size < e) k.holes.insert(k.holes.begin() + static_cast<std::ptrdiff_t>(h), {a + size, e - a - size});
+            if (a > o) k.holes.insert(k.holes.begin() + static_cast<std::ptrdiff_t>(h), {o, a - o});
+            ci = static_cast<std::int32_t>(i);
+            at = a;
             break;
         }
+        if (ci >= 0) break;
+        const std::uint32_t a = (k.used + al - 1) / al * al;
+        if (a + size <= k.size) {
+            ci = static_cast<std::int32_t>(i);
+            at = a;
+            k.used = a + size;
+        }
     }
-    if (!c) {
+    if (ci < 0) {
         DkMemBlockMaker mm;
         dkMemBlockMakerDefaults(&mm, dev_, align_up(std::max(size, kImageChunk), DK_MEMBLOCK_ALIGNMENT));
         mm.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
@@ -365,12 +383,22 @@ bool DkNvRenderer::alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>*
         k.mem = dkMemBlockCreate(&mm);
         if (!k.mem || !ok_) return false;
         k.size = mm.size;
-        pool->push_back(k);
-        c = &pool->back();
+        k.used = size;
+        if (pool == &texture_pool_) tex_pool_bytes_ += k.size;
+        for (std::size_t i = 0; i < pool->size() && ci < 0; ++i)   // a slot whose chunk was freed
+            if (!(*pool)[i].mem) ci = static_cast<std::int32_t>(i);
+        if (ci >= 0) {
+            (*pool)[static_cast<std::size_t>(ci)] = std::move(k);
+        } else {
+            pool->push_back(std::move(k));
+            ci = static_cast<std::int32_t>(pool->size() - 1);
+        }
     }
-    const std::uint32_t at = (c->used + al - 1) / al * al;
-    dkImageInitialize(&out->image, &layout, c->mem, at);
-    c->used = at + size;
+    Chunk& c = (*pool)[static_cast<std::size_t>(ci)];
+    dkImageInitialize(&out->image, &layout, c.mem, at);
+    ++c.live;
+    out->chunk = ci;
+    out->at = at;
     out->bytes = size;
     return ok_;
 }
@@ -543,7 +571,7 @@ std::uint32_t DkNvRenderer::alloc_desc() {
 
 void DkNvRenderer::retire(Img& im, bool has_desc) {
     if (&im == bound_color_ || &im == bound_z_) bound_color_ = bound_z_ = nullptr;
-    graveyard_.push_back(Retired{im.own, im.desc, has_desc, submits_ + 1});
+    graveyard_.push_back(Retired{im.own, im.desc, has_desc, submits_ + 1, -1, 0, 0});
     target_bytes_ -= std::min(target_bytes_, im.bytes);
     im.own = nullptr;
 }
@@ -554,6 +582,10 @@ void DkNvRenderer::reap() {
         if (r.serial <= completed_) {
             if (r.mem) dkMemBlockDestroy(r.mem);
             if (r.has_desc) free_desc_.push_back(r.desc);
+            if (r.tex_chunk >= 0) {
+                free_texture_range(r.tex_chunk, r.tex_at, r.tex_bytes);
+                tex_retired_bytes_ -= std::min<std::uint64_t>(tex_retired_bytes_, r.tex_bytes);
+            }
         } else {
             graveyard_[keep++] = r;
         }
@@ -597,21 +629,83 @@ void DkNvRenderer::set_quality(const gfx::NvQuality& q) {
     shadow_maps_.store(pgraph::stage::shadow_maps_on(shadow_env_, q.shadow_maps), std::memory_order_relaxed);
 }
 
-// Crude eviction for the first slice: over the budget, everything goes and the frame's textures come back on use.
+// Last resort (descriptors exhausted, or the texture pool fragmented past twice the budget): every texture goes after a
+// wait for the GPU, and the pool keeps only the chunk holding the dummy texture.
 void DkNvRenderer::drop_textures() {
     wait_idle();   // nothing in flight may still read what goes
+    reap();
+    for (Retired& r : graveyard_)   // not completed (no submit since): the descriptor waits, the range goes with its chunk
+        r.tex_chunk = -1;
+    tex_retired_bytes_ = 0;
     for (auto& kv : textures_) free_desc_.push_back(kv.second.desc);
+    work_.textures_evicted += textures_.size();
     textures_.clear();
     Chunk first = texture_pool_.empty() ? Chunk{} : texture_pool_.front();   // holds the dummy texture: kept
     for (std::size_t i = 1; i < texture_pool_.size(); ++i)
         if (texture_pool_[i].mem) dkMemBlockDestroy(texture_pool_[i].mem);
     texture_pool_.clear();
+    tex_pool_bytes_ = 0;
     if (first.mem) {
         first.used = static_cast<std::uint32_t>(dummy_.bytes);
+        first.holes.clear();
+        first.live = 1;
+        tex_pool_bytes_ = first.size;
         texture_pool_.push_back(first);
     }
-    work_.textures_evicted += 1;
     tex_bytes_ = 0;
+}
+
+void DkNvRenderer::retire_texture(Img& im) {
+    graveyard_.push_back(Retired{nullptr, im.desc, true, submits_ + 1, im.chunk, im.at, static_cast<std::uint32_t>(im.bytes)});
+    tex_retired_bytes_ += im.bytes;
+    im.chunk = -1;
+}
+
+// A retired texture's range back to its chunk (the GPU is done with it): coalesced with its neighbours, the chunk's
+// tail shrinks when the range ends it, and a chunk left with no image is freed (not chunk 0: the dummy texture).
+void DkNvRenderer::free_texture_range(std::int32_t ci, std::uint32_t at, std::uint32_t bytes) {
+    if (ci < 0 || static_cast<std::size_t>(ci) >= texture_pool_.size()) return;
+    Chunk& k = texture_pool_[static_cast<std::size_t>(ci)];
+    if (!k.mem) return;
+    if (k.live) --k.live;
+    if (k.live == 0 && ci != 0) {
+        dkMemBlockDestroy(k.mem);
+        tex_pool_bytes_ -= std::min<std::uint64_t>(tex_pool_bytes_, k.size);
+        k = Chunk{};
+        return;
+    }
+    auto& hs = k.holes;
+    auto it = std::lower_bound(hs.begin(), hs.end(), std::make_pair(at, 0u));
+    it = hs.insert(it, {at, bytes});
+    if (it + 1 != hs.end() && it->first + it->second == (it + 1)->first) {   // merge the next one
+        it->second += (it + 1)->second;
+        hs.erase(it + 1);
+    }
+    if (it != hs.begin() && (it - 1)->first + (it - 1)->second == it->first) {   // into the previous one
+        (it - 1)->second += it->second;
+        hs.erase(it);
+    }
+    while (!hs.empty() && hs.back().first + hs.back().second == k.used) {
+        k.used = hs.back().first;
+        hs.pop_back();
+    }
+}
+
+// The shared policy (pgraph::tex::evict): over the budget dead entries first, then least recently used; at a flip
+// (need 0) idle and dead ones. Never an entry used in this or the previous frame, so an Img* a draw holds stays valid.
+void DkNvRenderer::evict_textures(std::uint64_t need) {
+    static const bool lru_only = pgraph::tex::evict_lru_only_from_env();
+    pgraph::tex::evict(
+        textures_, tex_bytes_, pgraph::tex::EvictParams{frames_, tex_budget_, need, lru_only},
+        [](const Img& im) { return pgraph::tex::EvictUse{im.last_frame, im.bytes, im.src.expired()}; },
+        [&](decltype(textures_)::iterator it, bool dead) {
+            const std::uint64_t hash = it->first;
+            retire_texture(it->second);
+            textures_.erase(it);
+            ++work_.textures_evicted;
+            if (dead) ++work_.tex_evicted_dead;
+            if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(hash);
+        });
 }
 
 DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvTexture>& tp) {
@@ -622,6 +716,8 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     auto it = textures_.find(t.hash);
     if (it != textures_.end() && it->second.w == t.w && it->second.h == t.h) {
         ++work_.tex_hits;
+        it->second.last_frame = frames_;
+        if (it->second.src.expired()) it->second.src = tp;   // same texels again (another address, or back): alive
         return &it->second;
     }
     if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;   // draw_internal makes room between draws
@@ -634,13 +730,22 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
                             : t.bc == 3 ? DkImageFormat_RGBA_BC3
                             : t.bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm;
     if (!make_image(t.w, t.h, f, 0, levels, &texture_pool_, &im)) return nullptr;
+    if (it != textures_.end()) {   // same hash, another size: the old image goes
+        tex_bytes_ -= std::min(tex_bytes_, it->second.bytes);
+        retire_texture(it->second);
+        textures_.erase(it);
+    }
+    // Over the budget with this one: room now (textures not used in this or the previous frame), so the cap holds
+    // inside a frame too, not only at presented frames.
+    if (tex_bytes_ + im.bytes > tex_budget_) evict_textures(im.bytes);
     if (!free_desc_.empty()) {
         im.desc = free_desc_.back();
         free_desc_.pop_back();
     } else {
         im.desc = next_desc_++;
     }
-    textures_.erase(t.hash);
+    im.last_frame = frames_;
+    im.src = tp;
     Img* p = &textures_.emplace(t.hash, im).first->second;
     for (int l = 0; l < levels; ++l) {
         const std::vector<std::uint8_t>& px = pgraph::tex::level_data(t, l);
@@ -649,7 +754,11 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
         if (px.size() < lbytes) break;
         DkGpuAddr a = 0;
         std::uint8_t* dst = ring(lbytes, 16, &a);   // may flush: the image and its earlier levels are already recorded
-        if (!dst) return nullptr;
+        if (!dst) {   // never fits: the image goes (after the copies recorded so far)
+            retire_texture(*p);
+            textures_.erase(t.hash);
+            return nullptr;
+        }
         std::memcpy(dst, px.data(), lbytes);
         DkImageView v;
         dkImageViewDefaults(&v, &p->image);
@@ -669,6 +778,7 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
     if (t.bc) ++work_.tex_bc;
     ++work_.tex_uploads;
+    if (evicted_hashes_.erase(t.hash)) ++work_.tex_reuploads;
     return p;
 }
 
@@ -983,7 +1093,9 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     movie_out_w_ = tgt->w;   // movie upscaling: the size this draw's movie frame is upscaled to
     movie_out_h_ = tgt->h;
     // Room for this draw's textures, made here and never inside the loop below (it holds pointers into the cache).
-    if (tex_bytes_ > tex_budget_ || (next_desc_ + 4 > kMaxImages && free_desc_.size() < 4)) drop_textures();
+    // The cap itself is kept by evict_textures (texture(), end_frame()); dropping everything is the last resort.
+    if ((next_desc_ + 4 > kMaxImages && free_desc_.size() < 4) || tex_pool_bytes_ > 2 * tex_budget_ + 2ull * kImageChunk)
+        drop_textures();
     // Textures (uploads go into the same command list, before the draw) and the NgbTexInfo block: the layout the
     // Vulkan renderer pushes as constants (pgraph_tex.glsl).
     Img* tex[4] = {&dummy_, &dummy_, &dummy_, &dummy_};
@@ -1378,6 +1490,7 @@ void DkNvRenderer::drop_movies() {
 void DkNvRenderer::end_frame() {
     ++frames_;
     evict_targets();
+    evict_textures(0);
     shadow_pcf_budget_.end_frame(-1.0);   // no GPU timestamps yet: the draw count alone decides (budget off by default)
     work_.shadow_pcf_shed_frames = shadow_pcf_budget_.shed_frames();
     {
