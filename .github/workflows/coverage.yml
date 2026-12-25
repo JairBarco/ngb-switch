@@ -34,8 +34,8 @@ jobs:
       - name: Report
         run: |
           mkdir -p cov-out
-          gcovr -r . --object-directory build-cov --filter 'src/' --exclude 'src/switch/' --gcov-ignore-parse-errors \
-            --json cov-out/coverage.json --html-details cov-out/index.html --txt cov-out/summary.txt || true
+          gcovr -r . --object-directory build-cov --filter 'src/' --exclude 'src/switch/' --gcov-ignore-parse-errors --gcov-ignore-errors all --exclude-directories 'build-cov/CMakeFiles/3\.' \
+            --json cov-out/coverage.json --html-details cov-out/index.html --txt cov-out/summary.txt || echo "gcovr failed: see the log above"
           {
             echo "## Host test line coverage (advisory)"
             echo
