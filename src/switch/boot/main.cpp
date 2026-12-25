@@ -2847,7 +2847,7 @@ int main(int argc, char** argv) {
                 }
                 return recorded;
             });
-            if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
+            if (!presented && !recorded && !display.gpu_fatal()) {
                 // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
                 milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor->error());
                 frames.set_gpu_present(false);
@@ -2868,9 +2868,7 @@ int main(int argc, char** argv) {
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
-#if NGB_HAVE_VULKAN
-        if (!presented && display.vulkan() && display.vulkan()->fatal()) lost = true;
-#endif
+        if (!presented && display.gpu_fatal()) lost = true;
         if (lost && pres->backend_name() != std::string("nwindow-fb")) {
             milestone("RENDERER_FALLBACK", "renderer=" + std::string(boot::GameFrames::kind_name(frames.kind())) +
                                                " reason=" + (frames.gpu_lost() ? frames.lost_reason() : "presenter"));
@@ -2892,10 +2890,8 @@ int main(int argc, char** argv) {
 #endif
             display.release_vulkan();
         }
-#if NGB_HAVE_VULKAN
         // Acquire timeout or OUT_OF_DATE at present: the frame was dropped and the next one recreates the swapchain.
-        if (!presented && !lost && display.vulkan() && display.vulkan()->frame_dropped()) continue;
-#endif
+        if (!presented && !lost && display.frame_dropped()) continue;
         if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;
