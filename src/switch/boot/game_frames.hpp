@@ -50,6 +50,11 @@ public:
     struct Options {
         unsigned ring_log2 = 20;   // PgraphTap ring: 1 Mi method records
         int flip_wait_ms = 50;     // a flip waits this long at most for the render thread
+        // Self-test chain (src/platform/selftest_session.hpp, off unless NGB_SELFTEST=1): called on the thread that owns the
+        // renderer after each presented flip with the flip's number (from 1) and a reader of that frame as RGBA8 (the renderer's
+        // read(): the caller only reads on checkpoint flips, it costs a GPU sync). Empty: nothing is called, nothing changes.
+        using FrameReader = std::function<bool(std::vector<std::uint8_t>* rgba, int* w, int* h)>;
+        std::function<void(std::uint64_t flip, const FrameReader&)> on_flip;
         std::function<void()> on_render_thread;  // runs once on the render thread before its first method (core pinning)
         std::function<void(const std::string&)> log;  // Kelvin's log (unimplemented methods); local only
         // Render-target budget for the Vulkan renderer (VkNvRenderer::set_target_budget), from the memory budget plan
@@ -179,9 +184,15 @@ public:
     // flip goes to `path` (.ngbcap, or .ngbcap.zst). false: not started or a capture is pending. The file holds game
     // data and stays on the SD card. capture_result(): the last finished capture's line ("path=... bytes=..." or
     // "fail=..."), with captures_finished() counting them.
+    // Ground truth for the replay (RC13 plan-gfx s7 R5): at the captured frame's flip the surface as this renderer drew
+    // it goes to <path>.ref.png and a settings/clock record to <path>.settings.txt (renderer, quality, counters, wall and
+    // steady clocks, the capture meta, and the owner's capture_context() text: clock rates, preset, dock state). Only for
+    // an armed capture (Lab "Capture next frame"): nothing else changes. The files hold game data like the capture.
     bool arm_capture(const std::string& path, const std::string& meta);
     std::string capture_result() const;
     std::uint64_t captures_finished() const;
+    // Extra lines for <capture>.settings.txt, asked once per capture on the render thread (keep it cheap, read-only).
+    void set_capture_context(std::function<std::string()> f);
     // ADR 0041: cumulative render-thread phase times and counts (Vulkan renderer; valid false otherwise). The diag log
     // prints per-flip deltas per block (platform::format_render_phases).
     struct RenderPhases {

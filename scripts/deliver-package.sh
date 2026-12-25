@@ -41,7 +41,7 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-if [ "${#args[@]}" -ne 3 ]; then
+if [[ "${#args[@]}" -ne 3 ]]; then
   echo "usage: deliver-package.sh [--dry-run] [--skip-deep] [--min-free-gb N] <package-dir> <iso-folder> <version>" >&2
   exit 2
 fi

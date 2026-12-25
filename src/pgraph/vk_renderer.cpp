@@ -147,19 +147,14 @@ bool VkNvRenderer::fail(const char* step, VkResult r) {
 }
 
 int VkNvRenderer::scaled(int guest) const {
-    const long v = std::lround(guest * quality_.scale);
-    return static_cast<int>(std::max(1L, std::min(4096L, v)));
+    return scale::scaled(guest, quality_.scale);
 }
 
 void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
-    gfx::NvQuality n = q;
-    n.scale = std::max(gfx::kMinCustomScale, std::min(gfx::kMaxCustomScale, q.scale));   // render_scale.hpp: the same clamp effective_state.hpp reports
-    n.anisotropy = std::max(1, std::min(16, q.anisotropy));
-    n.msaa = q.msaa >= 4 ? 4 : q.msaa >= 2 ? 2 : 1;
-    // Texture detail (Q-05): positive bias only (a negative one shimmers), at most two levels. It is applied in the fragment
-    // shader (texture(s, uv, bias)), not in the sampler: a sampler bias needs a feature that portability layers (MoltenVK)
-    // do not offer, the shader bias works everywhere and costs one add.
-    n.lod_bias = std::max(0.0f, std::min(q.lod_bias, 2.0f));
+    // Clamps shared with the other backends (target_scale.hpp). Texture detail (Q-05) is applied in the fragment shader
+    // (texture(s, uv, bias)), not in the sampler: a sampler bias needs a feature that portability layers (MoltenVK) do
+    // not offer, the shader bias works everywhere and costs one add.
+    const gfx::NvQuality n = scale::normalize(q);
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
     // Shadows: zeta buffers become sampleable at their next use (zeta() recreates them), and Kelvin follows from its
     // next draw (shadow_maps()).
@@ -426,7 +421,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
 }
 
 bool VkNvRenderer::init_common() {
-    if (const char* e = std::getenv("NGB_PGRAPH_CONTEXTS")) set_submit_contexts(std::atoi(e));
+    contexts_ = submit::contexts_from_env(contexts_);
 #define NGB_PG_LOAD_D(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(vk_.GetDeviceProcAddr(dev_, "vk" #fn));
     NGB_PG_DEVICE_FNS(NGB_PG_LOAD_D)
 #undef NGB_PG_LOAD_D
@@ -501,7 +496,7 @@ bool VkNvRenderer::init_common() {
     // required only when the driver reports any TRANSFER bit for the format.
     bc_allowed_ = tex::bc_allowed_from_env();
     movie_ok_ = tex::movie_allowed_from_env();
-    if (env_off("NGB_PGRAPH_ANISO_TITLE")) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
+    if (!tex::aniso_title_from_env()) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
     gpu_vp_ = raw::gpu_vp_from_env(gpu_vp_);
@@ -2749,12 +2744,7 @@ VkSampler VkNvRenderer::sampler(const gfx::NvTexStage& st, int levels, int slot)
     // UI, single-level and point-sampled textures keep the game's sampler (SETTINGS_GFX_MATRIX §2.2). Where the title set its own per-texture max (NvTexStage::max_aniso > 1, a linear min
     // filter) that is honoured as on the NV2A: at least that much, the preset may raise it (NGB_PGRAPH_ANISO_TITLE=0:
     // ignored, the earlier rule). Always capped by the device limit.
-    int aniso = 1;
-    if (aniso_ && st.min_linear) {
-        int a = quality_.anisotropy > 1 && st.mip >= 1 && max_lod > 0 ? quality_.anisotropy : 1;
-        if (aniso_title_ && st.max_aniso > 1) a = std::max(a, static_cast<int>(st.max_aniso));
-        aniso = std::max(1, std::min(a, static_cast<int>(max_aniso_)));
-    }
+    const int aniso = tex::anisotropy(st, max_lod, quality_.anisotropy, aniso_title_, aniso_, max_aniso_);
     const std::uint32_t key = (st.mag_linear ? 1u : 0u) | (st.min_linear ? 2u : 0u) | static_cast<std::uint32_t>(aniso) << 24 |
                               static_cast<std::uint32_t>(st.wrap_u) << 4 | static_cast<std::uint32_t>(st.wrap_v) << 8 |
                               static_cast<std::uint32_t>(st.mip) << 12 | static_cast<std::uint32_t>(max_lod) << 16;
@@ -3229,9 +3219,7 @@ bool VkNvRenderer::mfsr_fb(Img& im) {
 // reuse it. Null: sample the frame as uploaded (off, too small, no upscale, or the objects failed).
 VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& t) {
     const int ow = movie_out_w_, oh = movie_out_h_;
-    if (!quality_.movie_fsr || mfsr_failed_ || t.w < movie_min_w_ || t.h < movie_min_h_ || ow < t.w || oh < t.h ||
-        (ow == t.w && oh == t.h))
-        return nullptr;
+    if (mfsr_failed_ || !movie::fsr_wanted(quality_.movie_fsr, t.w, t.h, movie_min_w_, movie_min_h_, ow, oh)) return nullptr;
     Img& up = sl.up;
     if (up.img && sl.up_hash == sl.hash && up.w == ow && up.h == oh) {
         ++work_.movie_fsr_hits;
@@ -3283,11 +3271,7 @@ VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
     if (!begin_cmd()) return nullptr;
     end_pass();
     gpu_mark(GpuSeg::MovieFsr, &up);
-    struct {
-        float size[4];
-        std::int32_t origin[2];
-        float sharp, pad;
-    } pc{{static_cast<float>(t.w), static_cast<float>(t.h), static_cast<float>(ow), static_cast<float>(oh)}, {0, 0}, 0.25f, 0.0f};
+    const movie::FsrParams pc = movie::fsr_params(t.w, t.h, ow, oh);
     const VkViewport vp{0.0f, 0.0f, static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f};
     const VkRect2D sc{{0, 0}, {static_cast<std::uint32_t>(ow), static_cast<std::uint32_t>(oh)}};
     const std::pair<Img*, VkPipeline> passes[2] = {{&mfsr_mid_, mfsr_easu_}, {&up, mfsr_rcas_}};
@@ -3332,55 +3316,22 @@ void VkNvRenderer::evict_movies(bool all) {
     }
 }
 
-// Evicts textures not used in this or the previous frame until `need` more bytes fit under the budget; at a flip
-// (need 0) also any unused for 1800 frames, and dead ones unused for 30 (so the cache holds about the live set, not
-// the budget's worth of overwritten texels: rc9 fight, two 720x480 A8R8G8B8 images the guest rewrites every few
-// frames were 99 % of the uploads and filled the 768 MiB cap). Dead entries go first (Kelvin replaced their decoded texture: the guest
-// wrote new texels at that address, so these bytes come back only if the old texels do), then least recently used.
-// Which entries stay never changes a frame: a texture evicted and drawn again is uploaded again from the same texels.
-// An evicted image the GPU may still read (its last batch has not completed) is destroyed later (reap_graveyard), so
-// eviction never waits for the GPU. NGB_PGRAPH_TEX_EVICT=lru restores plain LRU for same-binary A/Bs.
+// Evicts textures not used in this or the previous frame until `need` more bytes fit under the budget, and at a flip
+// (need 0) idle and dead ones: the shared policy (pgraph::tex::evict, tex_policy.hpp). An evicted image the GPU may
+// still read (its last batch has not completed) is destroyed later (reap_graveyard), so eviction never waits for the GPU.
 void VkNvRenderer::evict_textures(std::uint64_t need) {
-    static const bool lru_only = [] {
-        const char* e = std::getenv("NGB_PGRAPH_TEX_EVICT");
-        return e && !std::strcmp(e, "lru");
-    }();
-    const std::uint64_t limit = need >= tex_budget_ ? 0 : tex_budget_ - need;
-    struct Cand {
-        bool live;   // sort key: dead entries first (always true for NGB_PGRAPH_TEX_EVICT=lru)
-        std::uint64_t last_use, hash;
-        bool dead;
-        bool operator<(const Cand& o) const {
-            return live != o.live ? !live : last_use != o.last_use ? last_use < o.last_use : hash < o.hash;
-        }
-    };
-    // At a flip: idle long enough to go even under the budget.
-    auto idle = [&](const Img& im, bool dead) {
-        return need == 0 && (im.last_use + 1800 <= flips_ || (dead && !lru_only && im.last_use + 30 <= flips_));
-    };
-    std::vector<Cand> tc;
-    for (const auto& t : textures_) {
-        if (t.second.last_use + 2 > flips_) continue;
-        const bool dead = t.second.src.expired();
-        if (tex_bytes_ <= limit && !idle(t.second, dead)) continue;
-        tc.push_back(Cand{lru_only || !dead, t.second.last_use, t.first, dead});
-    }
-    if (tc.empty()) return;
-    std::sort(tc.begin(), tc.end());
-    for (const auto& c : tc) {
-        auto it = textures_.find(c.hash);
-        if (it == textures_.end()) continue;
-        if (tex_bytes_ <= limit && !idle(it->second, c.dead)) {
-            if (need != 0) break;
-            continue;
-        }
-        tex_bytes_ -= std::min(tex_bytes_, static_cast<std::uint64_t>(it->second.alloc));
-        retire(it->second);
-        textures_.erase(it);
-        ++work_.textures_evicted;
-        if (c.dead) ++work_.tex_evicted_dead;
-        if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(c.hash);
-    }
+    static const bool lru_only = tex::evict_lru_only_from_env();
+    tex::evict(
+        textures_, tex_bytes_, tex::EvictParams{flips_, tex_budget_, need, lru_only},
+        [](const Img& im) { return tex::EvictUse{im.last_use, static_cast<std::uint64_t>(im.alloc), im.src.expired()}; },
+        [&](decltype(textures_)::iterator it, bool dead) {
+            const std::uint64_t hash = it->first;
+            retire(it->second);
+            textures_.erase(it);
+            ++work_.textures_evicted;
+            if (dead) ++work_.tex_evicted_dead;
+            if (evicted_hashes_.size() < 65536) evicted_hashes_.insert(hash);
+        });
 }
 
 // Destroys an image now if no batch that used it can still be running, else when that batch has completed.
@@ -3717,9 +3668,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         sc = IRect{0, 0, tgt->w, tgt->h};
     } else if (tgt->w != s.w || tgt->h != s.h) {
         // Guest pixels to target pixels, edge by edge (adjacent rectangles stay adjacent; RENDERER.md §9).
-        const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
-        sc = IRect{static_cast<int>(std::lround(sc.x0 * sx)), static_cast<int>(std::lround(sc.y0 * sy)),
-                   static_cast<int>(std::lround(sc.x1 * sx)), static_cast<int>(std::lround(sc.y1 * sy))};
+        sc = scale::to_target(sc, s.w, s.h, tgt->w, tgt->h);
     }
     sc.x0 = std::max(0, sc.x0);
     sc.y0 = std::max(0, sc.y0);
@@ -3938,7 +3887,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         ++work_.bind_dyn;
     }
     if (zk & (1ull << 46)) {   // polygon offset: guest depth units are steps of the zeta format; slope per target pixel
-        const float db[2] = {st.raster.offset_units, st.raster.offset_factor * static_cast<float>(tgt->w) / s.w};
+        const scale::DepthBias bias = scale::depth_bias(st.raster, zt != nullptr, tgt->w, s.w);
+        const float db[2] = {bias.constant, bias.slope};
         if (!bound_db_ok_ || bound_db_[0] != db[0] || bound_db_[1] != db[1]) {
             vk_.CmdSetDepthBias(cmd_, db[0], 0.0f, db[1]);
             bound_db_[0] = db[0];
@@ -4013,10 +3963,8 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     no_color_ = false;
     Img* zt = tgt ? zeta(s) : nullptr;
     if (!zt || !begin_pass(tgt, zt)) return;
-    const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
-    const int cx0 = static_cast<int>(std::lround(x0 * sx)), cy0 = static_cast<int>(std::lround(y0 * sy));
-    const int cx1 = std::min(tgt->w, static_cast<int>(std::lround(x1 * sx)));
-    const int cy1 = std::min(tgt->h, static_cast<int>(std::lround(y1 * sy)));
+    const IRect cr_t = scale::to_target(IRect{x0, y0, x1, y1}, s.w, s.h, tgt->w, tgt->h);
+    const int cx0 = cr_t.x0, cy0 = cr_t.y0, cx1 = std::min(tgt->w, cr_t.x1), cy1 = std::min(tgt->h, cr_t.y1);
     if (cx0 >= cx1 || cy0 >= cy1) return;
     VkClearAttachment ca{};
     if (depth) ca.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;

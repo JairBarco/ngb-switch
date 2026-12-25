@@ -167,7 +167,7 @@ Layout compute_layout(const Menu& m, int W, int H) {
     const int cw = kGlyphW * S, ch = kGlyphH * S;
     const int lh = ch + 4 * S;           // row and header line height
     const int pad = 6 * S;
-    const int pw = m.large_text() ? W - 2 * cw : std::min(W - 4 * cw, 72 * cw);
+    const int pw = m.large_text() ? W - 2 * cw : std::min(W - 4 * cw, 80 * cw);
     const int ph = H - 4 * cw;
     l.panel = Rect{(W - pw) / 2, (H - ph) / 2, pw, ph};
     const int inner_chars = (pw - 2 * pad) / cw;

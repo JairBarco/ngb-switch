@@ -31,6 +31,7 @@ public:
         bool block = false;                 // menu open: the game sees a neutral pad
         std::uint64_t chord = kOverlayChord;
         std::uint64_t swallow = 0;          // buttons held when the menu closed, hidden until released
+        std::uint64_t kill_chord = 0;       // RC13 cheats: kCheatKillChord while the master switch is on, else 0; stripped while fully held
         InputConfig cfg;
     };
     struct Stats {

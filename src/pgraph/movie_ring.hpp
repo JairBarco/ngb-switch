@@ -57,4 +57,23 @@ inline Pick pick(const Slot* s, std::size_t ring, std::uint64_t hash, int w, int
     return p;
 }
 
+// Movie upscaling (NvQuality::movie_fsr, settings v14): a frame of at least min_w x min_h is upscaled with FSR1
+// (EASU, then RCAS) to the size of the render target it is drawn into, when that is larger in both directions and not
+// equal. One upscale per movie frame; draws of the same frame sample it again.
+inline bool fsr_wanted(bool on, int frame_w, int frame_h, int min_w, int min_h, int out_w, int out_h) {
+    return on && frame_w >= min_w && frame_h >= min_h && out_w >= frame_w && out_h >= frame_h && !(out_w == frame_w && out_h == frame_h);
+}
+// The fsr_*.frag parameter block (std140 / push constants): source size, output size, output origin, RCAS sharpness.
+struct FsrParams {
+    float size[4];
+    std::int32_t origin[2];
+    float sharp, pad;
+};
+constexpr float kMovieFsrSharpness = 0.25f;
+constexpr int kFsrMinW = 320, kFsrMinH = 240;   // smaller rewritten buffers are not movies (tests lower it)
+inline FsrParams fsr_params(int frame_w, int frame_h, int out_w, int out_h) {
+    return FsrParams{{static_cast<float>(frame_w), static_cast<float>(frame_h), static_cast<float>(out_w), static_cast<float>(out_h)},
+                     {0, 0}, kMovieFsrSharpness, 0.0f};
+}
+
 }  // namespace ngb::pgraph::movie

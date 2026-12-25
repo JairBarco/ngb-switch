@@ -1,6 +1,6 @@
 # ngb-switch settings. Edit freely; the in-game menu rewrites this file.
 # Invalid values are ignored with a warning in the log and replaced by defaults.
-config_version = 18
+config_version = 19
 
 [general]
 # language: "auto" follows the console language
@@ -80,6 +80,13 @@ rthumb = "rstick"
 master_volume = 100
 # room_reverb: the room echo the original console adds to 3D sounds (footsteps, enemies, ambience); off by default
 room_reverb = false
+
+[cheats]
+# Cheats are off at every launch (the master switch is never saved). The patch table is your own cheats.toml next to this file.
+# block_saves: while a cheat has been active in a session, the game's save writes are refused so cheats never reach your saves
+block_saves = true
+# rows: the cheats you switched on, by id, comma-separated; they apply when you turn the master switch on
+rows = ""
 
 [overclock]
 # Optional and OFF by default. The game never changes clocks unless you chose a profile and ticked remember. The in-game menu (Performance page) can
