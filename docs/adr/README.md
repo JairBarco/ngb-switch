@@ -58,4 +58,6 @@ Start from [`0000-template.md`](0000-template.md).
 | 0047 | [Room reverb on the I3DL2 send](0047-room-reverb.md) | Accepted (2026-12-21), default off (Settings "Room reverb", `NGB_APU_REVERB`) |
 | 0048 | [Lex Project: layering and boundaries](0048-lex-project-layering-and-boundaries.md) | Proposed (2026-12-24); extraction starts after RC13 and "stable" |
 
+Planned but not yet written decisions are listed in [BACKLOG.md](BACKLOG.md).
+
 Add a row when you add an ADR (rows from parallel PRs are merged by the maintainer).

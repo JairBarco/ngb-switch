@@ -92,3 +92,20 @@ That row records the source URL, the commit, the licence and what was taken.
   and later deko3d.
 - **Never in our tree:** lifted code, hand-modified lifted functions, recompiled XDK bodies, shader seeds, and
   anything from no-licence repos.
+
+## Status refresh (2026-12-24, Lex audit R29)
+
+The rows above are the original plan (rows keep their wording and risk ratings; licence facts are unchanged and legal
+review is not part of this refresh). What changed since:
+
+- **Layers.** Components now also belong to a Lex layer (lex-core, lex-platform-switch, lex-xbox-hw, game-ngb), see
+  [ADR 0048](../adr/0048-lex-project-layering-and-boundaries.md). Reuse decisions stay per component; the layer decides
+  where our own code for it may live and what it may include (checked by `scripts/check_include_direction.py`).
+- **Rewrites that landed in our tree.** The scheduler (`src/sched`), kernel shim (`src/kshim`), device bus and NV2A/APU
+  models (`src/devices`), the Vulkan renderer (`src/pgraph`, `src/gfx`), the overlay and presenters (`src/overlay`,
+  `src/present`, `src/switch`). The deko3d row ("later") is under way in `src/switch/gfx_dk`; its licence note stays
+  unverified until checked at the pinned commit.
+- **Interfaces to copy for new components.** `GpuBackend` (#404), `ISched`, `IVfs`, `AudioSink`, `IPerfBackend`.
+- **Settings.** The settings engine lives in `src/settings` ([ADR 0007](../adr/0007-settings-architecture.md)); the catalogue row above is the origin of the schema idea only.
+- **Open.** Per-row re-verification of licences and pins against today's `deps/recompiler.lock` is not done here;
+  the ADR backlog is in [../adr/BACKLOG.md](../adr/BACKLOG.md).
