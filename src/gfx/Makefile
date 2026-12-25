@@ -19,6 +19,11 @@ TESTS := test_render_scale test_dyn_res test_movie_cap test_stable30 test_gpu_pa
 
 # R4 transform A/B switches (transform_ab.hpp); generic test_% rule.
 TESTS += test_transform_ab
+# Per-draw replay probe (tests/gfx/draw_probe.hpp); generic test_% rule.
+TESTS += test_draw_probe
+
+# G5a shadow PCF by screen size (shadow_pcf_size.hpp); generic test_% rule.
+TESTS += test_shadow_pcf_size
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
@@ -49,7 +54,10 @@ $(BUILD)/test_gpu_mem: $(T)/test_gpu_mem.cpp $(T)/nv_streams.hpp $(BUILD)/libngb
 $(BUILD)/test_%: $(T)/test_%.cpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
-$(BUILD)/ngb-scene-tool: $(T)/scene_tool.cpp $(BUILD)/libngbgfx.a $(LIB_HDR)
+$(BUILD)/test_draw_probe: $(T)/test_draw_probe.cpp $(T)/draw_probe.hpp $(BUILD)/libngbgfx.a $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
+
+$(BUILD)/ngb-scene-tool: $(T)/scene_tool.cpp $(T)/draw_probe.hpp $(BUILD)/libngbgfx.a $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
 test: all
@@ -62,6 +70,8 @@ capture-replay: $(BUILD)/ngb-scene-tool $(BUILD)/test_capture
 	@mkdir -p $(BUILD)/capture-out
 	NGB_CAPTURE_SYNTH_OUT=$(BUILD)/synthetic.ngbcap $(BUILD)/test_capture > /dev/null
 	$(BUILD)/ngb-scene-tool replay --capture $(BUILD)/synthetic.ngbcap --out $(BUILD)/capture-out --passes 2
+	$(BUILD)/ngb-scene-tool replay --capture $(BUILD)/synthetic.ngbcap --out $(BUILD)/capture-out --dump-draw 0-1 > /dev/null
+	grep -q "^draw=0 " $(BUILD)/capture-out/draws.txt && test -s $(BUILD)/capture-out/draw_000000.png
 	test -s $(BUILD)/capture-out/flip_01.png
 	! $(BUILD)/ngb-scene-tool replay --capture Makefile --out $(BUILD)/capture-out 2> /dev/null
 

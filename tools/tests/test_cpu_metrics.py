@@ -141,6 +141,21 @@ class CpuMetrics(unittest.TestCase):
         r = run(["ab", "--a", d, d, d, "--b", d, d, d])
         self.assertIn("ab dev_wait_flip_ms A=800.000", r.stdout)
 
+    def test_report_decode_split_and_cpu_time(self):
+        d = os.path.join(self.tmp, "s2")
+        write_run(d, [40.0] * 500, sample=False)
+        with open(os.path.join(d, "report"), "w") as f:
+            f.write("nv2a: words=10 device_waits=23 device_hold_releases=4 device_wait_ms=1000 idle_jump_ms=5 "
+                    "device_wait_decode_ms=300 device_wait_flip_ms=400 device_wait_uber_ms=20 device_wait_submit_ms=30 "
+                    "device_wait_lock_ms=150 device_wait_reserve_ms=0 device_wait_idle_ms=100\n"
+                    "pusher: mode=async lock_wait_ms=5.0 run_wall_ms=900 run_cpu_ms=640\n")
+        f = fields(run(["run", d]).stdout)
+        self.assertEqual((f["dev_wait_lock_ms"], f["dev_wait_reserve_ms"], f["dev_wait_idle_ms"]), ("150", "0", "100"))
+        self.assertEqual((f["pusher_run_wall_ms"], f["pusher_run_cpu_ms"]), ("900", "640"))
+        self.assertEqual(f["lock_wait_ms"], "5")   # run_wall_ms does not shadow lock_wait_ms
+        r = run(["ab", "--a", d, d, d, "--b", d, d, d])
+        self.assertIn("ab dev_wait_lock_ms A=150.000", r.stdout)
+
     def test_bad_inputs_exit_2(self):
         d = os.path.join(self.tmp, "r")
         os.makedirs(d)

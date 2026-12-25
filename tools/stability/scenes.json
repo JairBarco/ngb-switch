@@ -18,7 +18,14 @@
    "start_s": 38,
    "dur_s": 16,
    "est_wall_s": 60,
-   "provisional": true
+   "provisional": true,
+   "fuzz_exclude": [
+    "a",
+    "b",
+    "x",
+    "y",
+    "start"
+   ]
   },
   {
    "id": "menu-title",
@@ -28,7 +35,12 @@
    "start_s": 62,
    "dur_s": 20,
    "est_wall_s": 60,
-   "provisional": true
+   "provisional": true,
+   "fuzz_exclude": [
+    "a",
+    "b",
+    "start"
+   ]
   },
   {
    "id": "chapter1-walk",

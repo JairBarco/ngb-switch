@@ -255,7 +255,7 @@ ZpackVfs::ZpackVfs(IVfs& inner, std::vector<std::string> prefixes, size_t cache_
 
 ZpackVfs::ZpackVfs(IVfs& inner, std::vector<std::string> prefixes, const ZpackOptions& opt, Diag* diag)
     : inner_(inner), prefixes_(std::move(prefixes)), opt_(opt), diag_(diag), cache_(opt.cache_bytes, opt.hot_bytes) {
-    if (opt_.request_states) req_.reset(new io::RequestTable(opt_.req_cfg));
+    if (opt_.request_states) req_ = std::make_unique<io::RequestTable>(opt_.req_cfg);
 }
 
 ZpackVfs::~ZpackVfs() {

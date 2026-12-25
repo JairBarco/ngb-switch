@@ -285,7 +285,7 @@ std::string end_name(sched::RunResult r) {
 // sched::Config::device_wait_kind for the async NV2A pusher (RC13 C2, counters only).
 int device_wait_kind(const dev::Nv2a& n) {
     return device_wait_kind_of(n.in_flip_wait(), prof::g_render.load(std::memory_order_relaxed),
-                               prof::g_record.load(std::memory_order_relaxed));
+                               prof::g_record.load(std::memory_order_relaxed), n.pusher_phase());
 }
 }  // namespace
 
@@ -627,6 +627,8 @@ int run(const BootOptions& opt, BootReport& rep) {
     }
     // NGB_PUSHER_PARK=1 (off by default): adaptive spin-then-park for the device lock and the idle pusher (async only).
     if (const char* pk = std::getenv("NGB_PUSHER_PARK"); pk && pk[0] == '1' && pk[1] == '\0') pusher.park = true;
+    // NGB_PUSHER_CPU_TIME=1 (off by default, counters only): thread CPU vs wall time of the pusher's chunks (C2 decode split).
+    if (const char* ct = std::getenv("NGB_PUSHER_CPU_TIME"); ct && ct[0] == '1' && ct[1] == '\0') rt->devices.nv2a.set_cpu_time(true);
     // NGB_PUSHER_FAST (RC13 C1): "1" pulls runs of plain methods in one go, "0" keeps the per-word path; both modes.
     // On by default (identity routes + CPU A/B passed, docs/perf/CPU_METRICS.md); NGB_PUSHER_FAST=0 turns it off.
     {
@@ -1166,7 +1168,11 @@ std::string pusher_live_summary() {
                   (unsigned long long)l.parks, l.wakes ? l.wake_ns / 1e3 / double(l.wakes) : 0.0, l.max_wake_ns / 1e3,
                   unsigned(l.spin_bound), (unsigned long long)i.spins, (unsigned long long)i.parks,
                   i.wakes ? i.wake_ns / 1e3 / double(i.wakes) : 0.0, i.max_wake_ns / 1e3, unsigned(i.spin_bound));
-    return b;
+    std::string out = b;
+    // NGB_PUSHER_CPU_TIME=1 (counters only): wall vs thread CPU time of the chunks run under the device lock.
+    if (n.cpu_time())
+        out += " run_wall_ms=" + std::to_string(n.run_wall_ns() / 1000000) + " run_cpu_ms=" + std::to_string(n.run_cpu_ns() / 1000000);
+    return out;
 }
 
 LiveCounters live_counters() {
@@ -1192,15 +1198,23 @@ LiveCounters live_counters() {
 
 static_assert(int{kDevWaitKinds} == sched::Config::kDeviceWaitKinds, "the C2 split has one Stats bucket per kind");
 
-int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase) {
-    if (!pusher_in_flip_wait) return kDevWaitDecode;
+int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase,
+                        std::uint8_t pusher_phase) {
+    if (!pusher_in_flip_wait) {
+        switch (pusher_phase) {
+            case dev::Nv2a::kPhaseLockWait: return kDevWaitLock;
+            case dev::Nv2a::kPhaseReserve: return kDevWaitReserve;
+            case dev::Nv2a::kPhaseOther: return kDevWaitIdle;
+            default: return kDevWaitDecode;
+        }
+    }
     if (render_phase == prof::kPipeWait || record_phase == prof::kPipeWait) return kDevWaitUber;
     if (render_phase == prof::kSubmit || record_phase == prof::kSubmit) return kDevWaitSubmit;
     return kDevWaitFlip;
 }
 
 const char* device_wait_kind_name(int kind) {
-    static const char* const n[kDevWaitKinds] = {"decode", "flip", "uber", "submit"};
+    static const char* const n[kDevWaitKinds] = {"decode", "flip", "uber", "submit", "lock", "reserve", "idle"};
     return kind >= 0 && kind < kDevWaitKinds ? n[kind] : "?";
 }
 

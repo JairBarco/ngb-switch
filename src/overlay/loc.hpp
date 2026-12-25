@@ -203,6 +203,12 @@ namespace ngb::overlay {
     X(HelpExpSrc, "Audio resampler quality: sinc, cubic or linear. Restart.", "Calidad del remuestreo: sinc, cubic o linear. Reinicia.") \
     X(HelpExpPaceGrace, "Frame pacing grace window, 2 to 8 ms. Restart.", "Margen del ritmo de cuadros, de 2 a 8 ms. Reinicia.") \
     X(HelpExpGfxBackend, "Test override of the renderer: vulkan or deko3d. Restart.", "Fuerza el renderizador de prueba: vulkan o deko3d. Reinicia.") \
+    X(HelpExpRyuAb, "Ryu test: guard clip, or CPU path control. Restart.", "Prueba de Ryu: guard clip o control en CPU. Reinicia.") \
+    X(HelpExpSelfTest, "Runs the built-in self-test chain on the next starts. Restart.", "Ejecuta la autoprueba integrada en los proximos inicios. Reinicia.") \
+    X(HelpExpDkFail, "Next start: deko3d forced to fail, must fall back. Restart.", "Proximo inicio: deko3d falla a proposito y vuelve. Reinicia.") \
+    X(HelpActReplayCheck, "Replays the saved frames on deko3d. Log to SD.", "Reproduce los cuadros guardados en deko3d. Registro en la SD.") \
+    X(HelpActProbeCheck, "Runs the deko3d probe checks. Log to SD.", "Ejecuta las pruebas de deko3d. Registro en la SD.") \
+    X(HelpExpShadowPcf, "Small shadow draws use one compare, not PCF. Restart.", "Sombras pequenas: una comparacion, sin PCF. Reinicia.") \
     X(HelpExpPusherPark, "Idle pusher spins, then parks. Restart.", "El pusher inactivo espera activo y luego duerme. Reinicia.") \
     X(HelpActCapture, "Saves the next frame to the SD card. Developer use.", "Guarda el siguiente cuadro en la SD. Uso de desarrollo.") \
     X(HelpActExport, "Bundles the logs into one file you can send.", "Reúne los registros en un archivo para enviar.") \
@@ -282,12 +288,20 @@ namespace ngb::overlay {
     X(ExpSrc, "Audio resampler", "Remuestreo de audio") \
     X(ExpPaceGrace, "Pacing grace (ms)", "Margen de ritmo (ms)") \
     X(ExpGfxBackend, "Renderer (test override)", "Renderizador (prueba)") \
+    X(ExpRyuAb, "Ryu A/B (test)", "Ryu A/B (prueba)") \
+    X(ExpSelfTest, "Run self-test chain (test)", "Cadena de autoprueba (prueba)") \
+    X(ExpDkFail, "deko3d forced fallback test", "Prueba de retorno forzado de deko3d") \
+    X(ActReplayCheck, "Replay check (deko3d)", "Comprobar reproduccion (deko3d)") \
+    X(ActProbeCheck, "Probe check (deko3d)", "Comprobar sonda (deko3d)") \
+    X(ExpShadowPcf, "Shadow PCF test", "Prueba de PCF de sombras") \
     X(ExpPusherPark, "Pusher spin-then-park", "Pusher: espera adaptativa") \
     X(ActCaptureFrame, "Capture next frame (developer, stays on SD)", "Capturar el siguiente fotograma (desarrollo, queda en la SD)") \
     X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \
     X(StatusExpLive, "Applied now, saved to ngb-env.txt", "Aplicado ya, guardado en ngb-env.txt") \
     X(StatusExpLater, "Saved to ngb-env.txt: restart needed", "Guardado en ngb-env.txt: hay que reiniciar") \
     X(StatusExpFailed, "Could not write ngb-env.txt: {0}", "No se pudo escribir ngb-env.txt: {0}") \
+    X(StatusCheckPass, "{0}: PASS", "{0}: CORRECTO") \
+    X(StatusCheckFail, "{0}: FAIL", "{0}: ERROR") \
     X(StatusExported, "Logs saved: {0}", "Registros guardados: {0}") \
     X(StatusExportFailed, "Export failed: {0}", "Error al exportar: {0}") \
     X(StatusCaptureArmed, "Close the menu: the next frame goes to {0}", "Cierra el menú: el siguiente fotograma va a {0}") \

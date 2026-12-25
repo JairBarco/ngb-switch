@@ -93,6 +93,7 @@ TEST(export_writes_one_file_from_the_root) {
     write(root + "/selftest/selftest.log", "SELFTEST mode=M0 result=pass\n");
     write(root + "/selftest/state.txt", "ngb-selftest 1\nnext=1\nM0=pass\n");
     write(root + "/selftest/route.txt", "not bundled either\n");
+    write(root + "/logs/dkreplay.log", "DKREPLAY result=PASS captures=8\n");
     PosixFileOps fs;
     std::string path, err;
     CHECK(export_logs(fs, root, "20261222-041500", "ngb-switch test", &path, &err));
@@ -106,10 +107,12 @@ TEST(export_writes_one_file_from_the_root) {
     CHECK(t.find("NGB_RENDER_SPLIT=0") != std::string::npos);
     CHECK(t.find("not bundled") == std::string::npos);
     CHECK(t.find("===== selftest/selftest.log =====\nSELFTEST mode=M0 result=pass\n") != std::string::npos);
+    CHECK(t.find("===== logs/dkreplay.log =====\nDKREPLAY result=PASS captures=8\n") != std::string::npos);
+    CHECK(t.find("===== logs/dkprobe.log (not found) =====") != std::string::npos);   // absent: named, not an error
     CHECK(t.find("===== selftest/state.txt =====\nngb-selftest 1\nnext=1\nM0=pass\n") != std::string::npos);
     struct stat sb;
     CHECK(stat((path + ".tmp").c_str(), &sb) != 0);   // atomic: no temp file left
-    for (const char* n : {"/logs/diag-001.txt", "/logs/diag-002.txt", "/boot-ui.log", "/boot.log", "/ngb-env.txt", "/settings.toml", "/selftest/selftest.log", "/selftest/state.txt", "/selftest/route.txt"})
+    for (const char* n : {"/logs/diag-001.txt", "/logs/diag-002.txt", "/boot-ui.log", "/boot.log", "/ngb-env.txt", "/settings.toml", "/selftest/selftest.log", "/selftest/state.txt", "/selftest/route.txt", "/logs/dkreplay.log"})
         std::remove((root + n).c_str());
     std::remove(path.c_str());
     rmdir((root + "/selftest").c_str());

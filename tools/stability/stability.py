@@ -82,13 +82,18 @@ def run_order(picked):
 
 
 def fuzz_script(rng, scene, start_s, end_s):
-    """Seeded random presses over the scene's window: one every 0.4 to 1.5 s, held 100 to 600 ms."""
-    pool = list(FUZZ_PRESS) + list(scene.get("fuzz_extra", []))
+    """Seeded random presses over the scene's window: one every 0.4 to 1.5 s, held 100 to 600 ms.
+    fuzz_exclude drops controls from the pool: a menu or movie window must not confirm, skip or start a new game
+    by chance, or the frames it judges depend on the seed rather than on the build (rc13: any face button skips the
+    intro movie, and A or start on the title opens the first-boot "Unable to load game settings" notice on an empty
+    save, then New Game's black caption screens; all of them read as solid frames)."""
+    drop = set(scene.get("fuzz_exclude", []))
+    pool = [c for c in list(FUZZ_PRESS) + list(scene.get("fuzz_extra", [])) if c not in drop]
     lines, t = [], start_s * 1000 + rng.randint(0, 400)
     while t < end_s * 1000:
         c = rng.choice(pool)
         if rng.random() < 0.25:
-            c += "+" + rng.choice(FUZZ_PRESS)
+            c += "+" + rng.choice([b for b in FUZZ_PRESS if b not in drop])
         lines.append("%d %d %s" % (t, rng.randint(100, 600), c))
         t += rng.randint(400, 1500)
     return "\n".join(lines) + "\n"
@@ -117,6 +122,14 @@ def find_binary(explicit=None):
         if best is None or os.path.getmtime(p) > os.path.getmtime(best):
             best = p
     return best
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(checked_path(path), "rb") as f:  # NOSONAR validated by checked_path
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
 
 
 def find_root(explicit=None):
@@ -661,7 +674,10 @@ def main(argv):
     o.binary, o.scale, o.mem_budget, o.goldens, o.update_goldens = binary, a.a57_scale, a.mem_budget_mib, gold, a.update_goldens
     o.dur = lambda s: s["dur_s"]
     started = time.time()
-    rows, notes = [], ["harness: `%s`, root: `%s`" % (os.path.basename(os.path.dirname(binary)), os.path.basename(os.path.dirname(base)))]
+    rows, notes = [], ["harness: `%s` (`%s`, sha256 %s), root: `%s`" % (
+        os.path.basename(os.path.dirname(binary)), binary, file_sha256(binary)[:16], os.path.basename(os.path.dirname(base)))]
+    if not a.bin:
+        notes.append("harness picked as the newest ~/ngb-local/host-boot*/ngb-host-boot: pass --bin to test a given build")
     if not vk_layer_available():
         notes.append("Vulkan validation layer not installed: VK errors are counted from stderr only, not validated.")
     order = run_order(picked)

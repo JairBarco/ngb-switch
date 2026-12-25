@@ -57,6 +57,7 @@
 #include "../../pgraph/pgraph_tap.hpp"
 #if NGB_HAVE_DEKO3D
 #include "../gfx_dk/dk_renderer.hpp"
+#include "../dktest/dk_selftest.hpp"
 #endif
 #include "../../pgraph/render_split.hpp"
 #include "apu.hpp"
@@ -692,6 +693,12 @@ u64 used_memory() {
 // The self-test chain's session (selftest_session.hpp) when ngb-env.txt has NGB_SELFTEST=1 and a mode runs, else null. Read on the
 // render thread by the on_flip hook below.
 platform::selftest::Session* g_selftest = nullptr;
+// Removes keys from <root>/ngb-env.txt (Lab one-shot rows and the self-test chain clean up after themselves); best effort.
+void env_file_clear(const std::string& path, std::initializer_list<const char*> keys) {
+    platform::PosixFileOps fs;
+    std::string err;
+    for (const char* k : keys) platform::env_file_set(fs, path, k, "", &err);
+}
 
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
                                  uint64_t target_budget, uint64_t texture_budget, const std::string& root,
@@ -1149,7 +1156,12 @@ int main(int argc, char** argv) {
     bool st_on = false;
     {
         ::mkdir((root + "/selftest").c_str(), 0777);
+        st_session.set_route_fallback("romfs:/ngb/test/route.txt");   // the package's own route when the card has none
         st_on = st_session.begin(static_cast<std::int64_t>(now_ms()));
+        if (!st_on && st_session.chain_done()) {   // every mode ran: the next start is a normal one, no hand clean-up
+            env_file_clear(root + "/ngb-env.txt", {"NGB_SELFTEST", "NGB_SELFTEST_MODES", "NGB_SELFTEST_FLIPS", "NGB_SELFTEST_MODE_MS"});
+            milestone("SELFTEST", "chain=done env=cleared");
+        }
         if (st_on) {
             setenv("NGB_PUSHER", "sync", 0);   // deterministic pusher unless the file chose one (ADR 0033)
             g_selftest = &st_session;
@@ -1199,6 +1211,8 @@ int main(int argc, char** argv) {
             pgraph::choose_gpu_backend(rd.deko3d ? "deko3d" : (backend_forced && !rd.env_ignored && !rd.fell_back) ? env_backend : nullptr, dk_built);
         if (rd.guarded && choice.kind == pgraph::GpuBackendKind::Deko3d) renderer_guard.arm();
         const char* ff = std::getenv("NGB_GFX_DEKO3D_FAIL");
+        // Lab "deko3d forced fallback test" is one launch: its two lines leave ngb-env.txt as soon as this start has read them.
+        if (ff && ff[0] == '1' && !st_on) env_file_clear(root + "/ngb-env.txt", {"NGB_GFX_DEKO3D_FAIL", "NGB_GFX_BACKEND"});
         std::string line;
         native_gpu = pgraph::open_native_backend(choice, ff && ff[0] == '1', [&](std::string* err) -> std::unique_ptr<pgraph::GpuBackend> {
 #if NGB_HAVE_DEKO3D
@@ -1462,8 +1476,7 @@ int main(int argc, char** argv) {
     {   // Settings > Experiments (Lab tab): the A/B switches of ngb-env.txt and Export logs (src/platform/env_edit.hpp, log_bundle.hpp).
         std::vector<std::string> launch;
         for (const overlay::Experiment& e : overlay::experiments()) {
-            const char* v = std::getenv(e.key);
-            launch.emplace_back(v ? v : "");
+            launch.emplace_back(overlay::experiment_launch_value(e, [](const char* k) { return std::getenv(k); }));
         }
         session.menu().set_experiment_values(launch);
         const std::string env_path = root + "/ngb-env.txt";
@@ -1472,6 +1485,10 @@ int main(int argc, char** argv) {
             if (!platform::env_file_set(fs, env_path, key, value, err)) {
                 diag_note("EXPERIMENT_FAIL key=" + key + " reason=" + (err ? *err : std::string()));
                 return false;
+            }
+            if (key == "NGB_SELFTEST") {   // a new or cancelled chain starts from a clean state file
+                platform::PosixFileOps sfs;
+                platform::save_atomic(sfs, root + "/selftest/state.txt", reinterpret_cast<const std::uint8_t*>(""), 0);
             }
             if (live && key == "NGB_APU_REVERB") {
                 audio.reverb_ab_set = true;
@@ -1497,6 +1514,44 @@ int main(int argc, char** argv) {
             diag_note(ok ? "LOGS_EXPORTED path=" + path : "LOGS_EXPORT_FAIL reason=" + err);
             return ok;
         };
+#if NGB_HAVE_DEKO3D
+        {   // Lab "Replay check" / "Probe check" (RC13 console visit, src/switch/dktest/dk_selftest.hpp): each opens its own offscreen deko3d
+            // device, writes its log under <root>/logs and blocks until done, with the Lab menu open (the game is paused).
+            // Captures: the card's <root>/captures when it exists, else the package's romfs:/ngb/test/captures; the combiner pack likewise.
+            auto exists = [](const std::string& p) { struct stat sb; return ::stat(p.c_str(), &sb) == 0; };
+            session.menu().hooks.replay_check = [&, exists](std::string* d) {
+                ::mkdir((root + "/logs").c_str(), 0777);
+                const std::string caps = exists(root + "/captures") ? root + "/captures" : std::string("romfs:/ngb/test/captures");
+                const std::string pack = exists(root + "/cache/combiner-pack-dk.bin") ? root + "/cache/combiner-pack-dk.bin"
+                                                                                       : std::string("romfs:/ngb/combiner-pack-dk.bin");
+                const sw::dktest::ReplaySummary r = sw::dktest::run_replay(caps, root + "/logs/dkreplay.log", pack);
+                *d = r.opened ? std::to_string(r.passed) + "/" + std::to_string(r.captures) + " frames" + (r.fatal ? ", device error" : "")
+                              : "deko3d did not open: " + r.error;
+                diag_note("DKREPLAY_CHECK pass=" + std::to_string(r.pass ? 1 : 0) + " captures=" + std::to_string(r.captures) +
+                          " passed=" + std::to_string(r.passed) + " programs=" + std::to_string(r.combiner_programs) +
+                          " fatal=" + std::to_string(r.fatal ? 1 : 0));
+                return r.pass;
+            };
+            session.menu().hooks.probe_check = [&](std::string* d) {
+                ::mkdir((root + "/logs").c_str(), 0777);
+                const sw::dktest::ProbeSummary r = sw::dktest::run_probe(root + "/logs/dkprobe.log");
+                if (!r.opened) *d = "deko3d did not open: " + r.error;
+                else if (r.pass) *d = "winding, depth, no-vb, ts_unit ok";
+                else {
+                    *d = "failed:";
+                    if (!r.winding) *d += " winding";
+                    if (!r.depth_tex) *d += " depth_tex";
+                    if (!r.no_vb) *d += " no_vb";
+                    if (!r.ts_unit) *d += " ts_unit";
+                    if (r.fatal) *d += " (device error)";
+                }
+                diag_note("DKPROBE_CHECK pass=" + std::to_string(r.pass ? 1 : 0) + " winding=" + std::to_string(r.winding ? 1 : 0) +
+                          " depth_tex=" + std::to_string(r.depth_tex ? 1 : 0) + " no_vb=" + std::to_string(r.no_vb ? 1 : 0) +
+                          " ts_unit=" + std::to_string(r.ts_unit ? 1 : 0) + " fatal=" + std::to_string(r.fatal ? 1 : 0));
+                return r.pass;
+            };
+        }
+#endif
         // Lab "Capture next frame" (RENDERER.md 16.4): the frame after the menu closes goes to
         // <root>/capture/frame-<stamp>.ngbcap.zst. The file holds game data (guest RAM): it stays on the SD card.
         session.menu().hooks.capture_frame = [&](std::string* r) {

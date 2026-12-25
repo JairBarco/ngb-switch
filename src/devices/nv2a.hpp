@@ -380,6 +380,17 @@ public:
     // True while the async pusher waits for the renderer to take a flip (MethodTap::after_flip, outside the device
     // lock), runnable_ still set. Counters only (RC13 C2: what a device wait is waiting on); always false in sync mode.
     bool in_flip_wait() const { return in_flip_wait_.load(std::memory_order_relaxed); }
+    // What the async pusher thread is doing right now (racy, any thread, counters only; RC13 C2 decode split): Other =
+    // idle, between chunks or waking; Reserve = waiting in the tap's reserve() for ring room; LockWait = waiting for the
+    // device lock; Run = inside run_pusher_l holding the lock. Flip waits are in_flip_wait() (phase Other then).
+    enum PusherPhase : uint8_t { kPhaseOther = 0, kPhaseReserve = 1, kPhaseLockWait = 2, kPhaseRun = 3 };
+    uint8_t pusher_phase() const { return phase_.load(std::memory_order_relaxed); }
+    // Thread CPU time vs wall time of the chunks run under the device lock (off by default: two clock reads per chunk).
+    // run_cpu_ns < run_wall_ns means the pusher was descheduled or spinning inside a chunk. Counters only.
+    void set_cpu_time(bool on) { cpu_time_ = on; }
+    bool cpu_time() const { return cpu_time_; }
+    uint64_t run_wall_ns() const { return run_wall_ns_.load(std::memory_order_relaxed); }
+    uint64_t run_cpu_ns() const { return run_cpu_ns_.load(std::memory_order_relaxed); }
     // Waits up to max_wall_ns of wall time for quiescent(); acquire ordering on success (every sink call and RAM store
     // of the work done happens-before the return). max_wall_ns <= 0 only probes.
     bool wait_quiescent(int64_t max_wall_ns);
@@ -515,6 +526,9 @@ private:
     std::atomic<bool> gpu_gate_passed_{false};
     std::atomic<MethodTap*> attached_tap_{nullptr};   // the tap attach() was last called on
     std::atomic<bool> in_flip_wait_{false};  // see in_flip_wait()
+    std::atomic<uint8_t> phase_{kPhaseOther};  // see pusher_phase()
+    bool cpu_time_ = false;                    // set before the pusher starts (set_cpu_time)
+    std::atomic<uint64_t> run_wall_ns_{0}, run_cpu_ns_{0};
     std::atomic<bool> async_{false};     // the pusher thread owns the parse (set by set_pusher, cleared by stop_pusher)
     std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
     std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_
