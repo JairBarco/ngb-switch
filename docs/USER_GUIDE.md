@@ -225,19 +225,81 @@ applied if you left Overclock Off, or picked a profile without ticking Remember.
 
 Stock clocks stay the target: the quality presets are tuned for them. Not tested on a console yet.
 
-## deko3d renderer (experimental, untested on console)
+## Renderer: Vulkan or deko3d (RC13)
 
-The game renders with Vulkan (NXVK). A second, Switch-native renderer on deko3d exists as an experiment. **It has never
-run on a console**: expect it to be slow, to draw some things wrong (no shadow maps, no MSAA or resolution scale, no
-bump mapping), or not to start. It is off unless you ask for it twice:
+Settings > Graphics has a **Renderer** row (tagged EXP). The game renders with **Vulkan (NXVK) by default**: it is the
+proven renderer. **deko3d (experimental)** is a second, Switch-native renderer. **It has never run on a console**: expect
+it to be slow, to draw some things wrong, or not to start. Nothing about it is a measured improvement
+(`docs/research/DEKO3D_PARITY.md` (arriving with PR #491) lists what is done and what is untested).
 
-1. Build the package with it: `NGB_DEKO3D=1 tools/ngb install ...` (without this the renderer is not in the NRO;
-   release packages from RC12 on are built with it).
-2. On the SD card, add the line `NGB_GFX_BACKEND=deko3d` to `ngb-env.txt` in the game's folder.
+- **A change needs a restart.** The renderer opens once, at launch. Pick it, save, and restart the game (the menu offers
+  "Restart" when the choice differs from the one the game started with; otherwise close the game and open it again).
+- **It is only in packages built with it.** If the package was built without deko3d, the row has nothing to offer and the
+  game stays on Vulkan.
+- **Automatic fallback.** If deko3d cannot start, the game opens on Vulkan as usual, writes Vulkan back into
+  `settings.toml` (the previous file is kept as `settings.toml.bak`) and shows a notice in the menu: "deko3d did not start
+  last time: using Vulkan". The diagnostics log has a `GFX_BACKEND` line with the reason.
+- **Crash-loop guard.** While deko3d is open, a marker file (`settings.toml.renderer-active`, next to `settings.toml`)
+  exists from just before it opens until the first game picture is on screen. If the next launch finds the marker still
+  there, the last deko3d launch ended early (crash, kill, power loss): that launch uses Vulkan and puts Vulkan in the
+  settings, so the game cannot crash on every start. Choose deko3d again if you want to retry.
+- **Test override.** A line `NGB_GFX_BACKEND=deko3d` (or `vulkan`) in `ngb-env.txt` beats the setting and does not rewrite
+  `settings.toml`. The crash-loop guard still covers it, but a stale marker is not cleared by an override: while the line
+  is there, every launch after an early end ignores it and uses Vulkan, until you remove the line (or set Lab > Renderer
+  to Default).
 
-If deko3d does not start, the game starts on Vulkan as usual; the diagnostics log has a `GFX_BACKEND` line that says
-which one ran and why. Remove the line to go back. Nothing about it is a measured improvement; see
-`docs/research/DEKO3D.md` for its state.
+The Vulkan default has not changed for RC13. Making deko3d the default is a separate decision, gated on console results
+(draft PR #490); nothing in this guide assumes it.
+
+## Cheats tab (RC13)
+
+The **Cheats** page (after General) lets you apply patches to the running game, for your own use. The port ships the
+mechanism and an empty example only: no cheat is included. Every patch in a real table is yours, found on your own copy
+of the game ([architecture/CHEATS.md](architecture/CHEATS.md)).
+
+- **Your table: `cheats.toml`**, next to `settings.toml`. The format is in
+  [examples/cheats.example.toml](examples/cheats.example.toml): one `[cheat_<disc hash>_<row id>]` table per row with a
+  `label`, a `help` line and `patchN = "ADDRESS=bytes"` entries. The page lists only the rows made for the disc version it
+  detected ("No cheats for this disc version" otherwise).
+- **First open:** a one-time notice. Cheats change the running game only, are never written to your saves by the port, and
+  are **off every time the game starts**: "Enable cheats" is a master switch that is always off at launch. Each row has its
+  own switch; the rows you last used are remembered, but only apply once the master is on.
+- **The CHEAT ON badge:** a yellow "CHEAT ON" plate in the top-right corner while at least one cheat is applied.
+- **Saves are blocked while cheats are active.** "Block game saves while cheats are on" is on by default. Once any cheat
+  has been applied in a session, the game's save folders become read-only until you quit the game: the game gets the same
+  refusal it would get from a full or removed memory card, so a save attempt shows its error screen and writes nothing.
+  Turning the cheats off again does not lift the block for that session. Untick the option to allow saving (your risk).
+- **Kill chord: ZL + ZR + Minus held for 1 second** turns every cheat off at once, with the menu open or not. It is armed
+  only while the master switch is on, and the game and the menu do not see those buttons while you hold them.
+- **A row that cannot be applied** (address not mapped, or not all patches fit) stays off and changes nothing. A crash or a
+  safe start also leaves everything off.
+
+Not tested on a console yet.
+
+## Lab: test switches (RC13)
+
+Settings > **Lab** holds A/B switches for test runs; most write a line in `ngb-env.txt` and apply at the next start.
+New in RC13:
+
+- **Renderer (test override).** Default / Vulkan / deko3d, written as `NGB_GFX_BACKEND` in `ngb-env.txt`. "Default" removes
+  the line, so the Renderer setting in Graphics decides again. See the override rules above.
+- **Ryu A/B row** (Off / Guard clip / CPU path control). Coming: the row is a separate change that has not merged yet.
+  It drives `NGB_PGRAPH_GUARD_CLIP` for the console A/B of the Ryu broken-look investigation; its effect on a console is
+  untested.
+- **Capture next frame** (developer): writes a capture of the next game frame to the SD card. Since RC13 it also writes
+  two files next to it: `<capture>.ref.png`, the captured frame as the renderer drew it, and `<capture>.settings.txt`, a
+  text record of the renderer and present path, the requested quality (scale, MSAA, anisotropy, LOD bias, shadows), the
+  surface and flip count, the wall clock and, when the front end supplies it, the preset, dock state and clocks.
+  **These files are like the capture: they hold game pictures, stay on the SD card, and must never be shared publicly or
+  committed.** Share the `.settings.txt` only after reading it.
+
+## Faster push-buffer reading: NGB_PUSHER_FAST (RC13)
+
+The part of the port that reads the game's graphics command stream can take runs of plain commands in one go instead of
+word by word. It uses less CPU on the console's CPU thread and is meant to give the same picture and sound bit for bit
+(checked on the Mac harness by comparing frames and audio). **It is on by default in RC13.** If you suspect it (a visual
+glitch or a hang that older builds did not have), switch it off with the line `NGB_PUSHER_FAST=0` in `ngb-env.txt`
+(`switch/ngb-switch/` on the SD card); `=1` forces it on. Its CPU benefit on a console has not been measured yet.
 
 ## Troubleshooting
 

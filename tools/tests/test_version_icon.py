@@ -119,5 +119,51 @@ class IconTests(unittest.TestCase):
                 switchbuild.stage_tree(ROOT, tree, bad)
 
 
+def _put(root, rel, text):
+    p = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w") as fh:
+        fh.write(text)
+
+
+class StageTestHeaders(unittest.TestCase):
+    """RC13: the staged build tree carries the tests/ headers that src/ includes by a relative path (#514's probe checks
+    include tests/gfx/nv_streams.hpp); a relative include that leaves src/ and tests/ is refused."""
+
+    def _repo(self, d):
+        r = os.path.join(d, "repo")
+        _put(r, "Makefile", "all:\n")
+        _put(r, "src/c.hpp", "#pragma once\n")
+        _put(r, "src/a/b.cpp", '#include "../../tests/gfx/x.hpp"\n#include "gen/made_at_build.h"\n#include "../c.hpp"\n')
+        _put(r, "tests/gfx/x.hpp", '#include "../../src/c.hpp"\n#include "y.hpp"\n#include "../util/z.hpp"\n')
+        _put(r, "tests/gfx/y.hpp", "// not reached: not a ../ include\n")
+        _put(r, "tests/util/z.hpp", "#pragma once\n")
+        return r
+
+    def test_stages_reached_test_headers(self):
+        with tempfile.TemporaryDirectory() as d:
+            r, tree = self._repo(d), os.path.join(d, "tree")
+            switchbuild.stage_tree(r, tree)
+            self.assertTrue(os.path.isfile(os.path.join(tree, "tests", "gfx", "x.hpp")))
+            self.assertTrue(os.path.isfile(os.path.join(tree, "tests", "util", "z.hpp")))   # followed from x.hpp
+            self.assertFalse(os.path.exists(os.path.join(tree, "tests", "gfx", "y.hpp")))
+            self.assertEqual(switchbuild.stage_test_headers(r, tree), ["tests/gfx/x.hpp", "tests/util/z.hpp"])
+
+    def test_refuses_an_include_outside_the_staged_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self._repo(d)
+            _put(r, "tools/secret.hpp", "#pragma once\n")
+            _put(r, "src/a/bad.cpp", '#include "../../tools/secret.hpp"\n')
+            with self.assertRaisesRegex(switchbuild.BuildFailed, "outside the staged tree"):
+                switchbuild.stage_tree(r, os.path.join(d, "tree"))
+
+    def test_real_repo_stages_what_src_needs(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree = os.path.join(d, "tree")
+            switchbuild.stage_tree(ROOT, tree)
+            for rel in switchbuild.stage_test_headers(ROOT, tree):
+                self.assertTrue(rel.startswith("tests/") and os.path.isfile(os.path.join(tree, rel)))
+
+
 if __name__ == "__main__":
     unittest.main()
