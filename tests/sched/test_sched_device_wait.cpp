@@ -316,6 +316,8 @@ TEST(device_waits_are_split_by_kind) {
         CHECK(sum == s.live_clock().device_wait_ns);
         CHECK(st.device_wait_kind_ns[1] >= 5'000'000 && st.device_wait_kind_ns[2] >= 5'000'000);
         CHECK(st.device_wait_kind_ns[0] > 0 && st.device_wait_kind_ns[3] == 0);
+        const Scheduler::LiveClock lc = s.live_clock();   // the console DEV_WAIT line reads these relaxed copies
+        for (int k = 0; k < Config::kDeviceWaitKinds; ++k) CHECK(lc.device_wait_kind_ns[k] == st.device_wait_kind_ns[k]);
     }
     FOR_EACH_BACKEND(b) {   // no hook: the split stays empty
         FakeDevice d;

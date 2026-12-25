@@ -120,6 +120,11 @@ int ngb_boot_game_image_hash(char* out, unsigned cap);
 // before the boot. Returns 1 while a boot runs.
 enum { NGB_BOOT_GUEST_CLOCK = 6 };
 int ngb_boot_guest_clock(long long* out);
+// DEV_WAIT (RC13 C2): out[9] = device-wait wall ms by what the pusher was doing (decode, flip, uber, submit, lock, reserve,
+// idle: boot/rt_boot.hpp DeviceWaitKind order), then the pusher's chunk wall ms and thread CPU ms (-1 both unless
+// NGB_PUSHER_CPU_TIME=1). Cumulative; zeros before the boot.
+enum { NGB_BOOT_DEV_WAIT = 9 };
+int ngb_boot_dev_wait(long long* out);
 // NGB_ENTRY_GAPS=1 only: the "ENTRY_GAPS ..." diag line (rt_boot.hpp entry_gaps_summary). 0 (empty) when off.
 int ngb_boot_entry_gaps(char* out, size_t size);
 // The guest scheduler's state for a stall report (threads, which one runs, what each waits on; spin loops; NV2A and

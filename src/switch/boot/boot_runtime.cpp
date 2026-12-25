@@ -304,6 +304,14 @@ int ngb_boot_guest_clock(long long* out) {
     return ngb::boot::live_counters().running ? 1 : 0;
 }
 
+int ngb_boot_dev_wait(long long* out) {
+    const ngb::boot::DevWaitSplit d = ngb::boot::dev_wait_split();
+    for (int k = 0; k < ngb::boot::kDevWaitKinds; ++k) out[k] = d.kind_ns[k] / 1000000;
+    out[7] = d.cpu_time ? static_cast<long long>(d.run_wall_ns / 1000000) : -1;
+    out[8] = d.cpu_time ? static_cast<long long>(d.run_cpu_ns / 1000000) : -1;
+    return ngb::boot::live_counters().running ? 1 : 0;
+}
+
 int ngb_boot_entry_gaps(char* out, size_t size) {
     if (!out || !size) return 0;
     const std::string s = ngb::boot::entry_gaps_summary();

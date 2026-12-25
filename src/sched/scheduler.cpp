@@ -1697,7 +1697,11 @@ bool Scheduler::device_wait_step() {
     }
     const int64_t waited = host_now_ns() - now;
     live_device_wait_ns_.fetch_add(waited, std::memory_order_relaxed);
-    if (kind >= 0) stats_.device_wait_kind_ns[kind < Config::kDeviceWaitKinds ? kind : 0] += waited;
+    if (kind >= 0) {
+        const int k = kind < Config::kDeviceWaitKinds ? kind : 0;
+        stats_.device_wait_kind_ns[k] += waited;
+        live_device_wait_kind_ns_[k].fetch_add(waited, std::memory_order_relaxed);
+    }
     const bool still_busy = cfg_.device_busy(cfg_.device_user);
     const uint64_t after = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
                                                 : stats_.isrs + stats_.dpcs + stats_.timers_fired;
@@ -1716,6 +1720,8 @@ Scheduler::LiveClock Scheduler::live_clock() const {
     c.device_waits = live_device_waits_.load(std::memory_order_relaxed);
     c.device_wait_timeouts = live_device_timeouts_.load(std::memory_order_relaxed);
     c.device_hold_releases = live_device_holds_.load(std::memory_order_relaxed);
+    for (int k = 0; k < Config::kDeviceWaitKinds; ++k)
+        c.device_wait_kind_ns[k] = live_device_wait_kind_ns_[k].load(std::memory_order_relaxed);
     return c;
 }
 

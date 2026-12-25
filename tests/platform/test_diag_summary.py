@@ -147,6 +147,14 @@ def main():
         r = run([gc])
         check("guest clock block: guest +7000 ms | guest-thread cpu +25000 ms | idle jumps +1000 ms | device waits +40180 "
               "(40000 ms wall, guest time still) | hold releases +2" in r.stdout, "GUEST_CLOCK deltas")
+        dw = os.path.join(d, "diag-006b.txt")   # RC13 C2: DEV_WAIT per block (cumulative), deltas printed
+        open(dw, "w").write("BUILD x\nDEV_WAIT decode_ms=100 lock_ms=10 reserve_ms=0 idle_ms=20 flip_ms=400 uber_ms=5 submit_ms=15 "
+                            "run_wall_ms=-1 run_cpu_ms=-1\n"
+                            "DEV_WAIT decode_ms=700 lock_ms=60 reserve_ms=0 idle_ms=120 flip_ms=900 uber_ms=25 submit_ms=45 "
+                            "run_wall_ms=900 run_cpu_ms=640\n")
+        r = run([dw])
+        check("dev wait block: decode +600 | lock +50 | reserve +0 | idle +100 | flip +500 | uber +20 | submit +30 ms | "
+              "pusher chunks wall +900 ms, cpu +640 ms" in r.stdout, "DEV_WAIT deltas")
         st = os.path.join(d, "diag-007.txt")   # RC12 stall watchdog (docs/perf/EVENT_TRACE.md)
         open(st, "w").write("BUILD x\nSTALL_CFG v=1 stall_ms=100\n"
                             "STALL_EVENT n=1 t_s=12.5 dur_ms=150 trigger=guest+present cause=storage share=0.90 mix=storage:90,execution:10 "
