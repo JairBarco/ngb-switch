@@ -112,3 +112,38 @@ TEST(layout_change_applies_to_the_next_publish_without_restart) {
     b.publish(0, sp, true, false, input_config_from(in));                    // same held button, new layout, next frame
     CHECK(b.read(0).pad.analog[XA_A] == 255 && b.read(0).pad.analog[XA_B] == 0);
 }
+
+// The generalised inject (the self-test chain's route): off by default, merged into the real pad when set, never while the menu
+// is open or without a pad.
+namespace {
+XboxPad g_inj;
+XboxPad inject_state(void*, int port) { return port == 0 ? g_inj : XboxPad(); }
+}  // namespace
+
+TEST(pad_inject_is_invisible_when_unset_and_merges_when_set) {
+    InputConfig c;
+    SwitchPadState neutral;
+    XboxPadBridge plain, injected;
+    injected.set_pad_inject(&inject_state, nullptr);
+    g_inj = XboxPad();   // a neutral route changes nothing
+    plain.publish(0, neutral, true, false, c);
+    injected.publish(0, neutral, true, false, c);
+    CHECK(plain.read(0).pad == injected.read(0).pad);
+    g_inj.buttons = XB_START | XB_BACK;
+    g_inj.analog[XA_RT] = 200;
+    g_inj.ly = -20000;
+    injected.publish(0, neutral, true, false, c);
+    const XboxPad got = injected.read(0).pad;
+    CHECK((got.buttons & (XB_START | XB_BACK)) == (XB_START | XB_BACK) && got.analog[XA_RT] == 200 && got.ly == -20000);
+    injected.publish(1, neutral, true, false, c);   // another port: the route says nothing
+    CHECK(injected.read(1).pad == XboxPad());
+    injected.publish(0, neutral, true, true, c);    // menu open: neutral
+    CHECK(injected.read(0).pad == XboxPad());
+    injected.publish(0, neutral, false, false, c);  // no pad connected: neutral
+    CHECK(injected.read(0).pad == XboxPad());
+    // merging keeps the larger magnitude of what the player holds
+    XboxPad a, b;
+    a.lx = 12000; b.lx = -3000; a.analog[XA_LT] = 90; b.analog[XA_LT] = 40;
+    merge_pad(a, b);
+    CHECK(a.lx == 12000 && a.analog[XA_LT] == 90);
+}
