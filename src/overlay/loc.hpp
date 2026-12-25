@@ -209,6 +209,7 @@ namespace ngb::overlay {
     X(HelpActReplayCheck, "Replays the saved frames on deko3d. Log to SD.", "Reproduce los cuadros guardados en deko3d. Registro en la SD.") \
     X(HelpActProbeCheck, "Runs the deko3d probe checks. Log to SD.", "Ejecuta las pruebas de deko3d. Registro en la SD.") \
     X(HelpExpShadowPcf, "Small shadow draws use one compare, not PCF. Restart.", "Sombras pequenas: una comparacion, sin PCF. Reinicia.") \
+    X(HelpExpDeviceHold, "Device hold cap in ms: 2 or 0 (none). Restart.", "Tope de espera del dispositivo: 2 o 0 ms. Reinicia.") \
     X(HelpExpPusherPark, "Idle pusher spins, then parks. Restart.", "El pusher inactivo espera activo y luego duerme. Reinicia.") \
     X(HelpActCapture, "Saves the next frame to the SD card. Developer use.", "Guarda el siguiente cuadro en la SD. Uso de desarrollo.") \
     X(HelpActExport, "Bundles the logs into one file you can send.", "Reúne los registros en un archivo para enviar.") \
@@ -294,6 +295,7 @@ namespace ngb::overlay {
     X(ActReplayCheck, "Replay check (deko3d)", "Comprobar reproduccion (deko3d)") \
     X(ActProbeCheck, "Probe check (deko3d)", "Comprobar sonda (deko3d)") \
     X(ExpShadowPcf, "Shadow PCF test", "Prueba de PCF de sombras") \
+    X(ExpDeviceHold, "Device hold cap (test)", "Tope de espera de dispositivo (prueba)") \
     X(ExpPusherPark, "Pusher spin-then-park", "Pusher: espera adaptativa") \
     X(ActCaptureFrame, "Capture next frame (developer, stays on SD)", "Capturar el siguiente fotograma (desarrollo, queda en la SD)") \
     X(ActExportLogs, "Export logs (one file to send)", "Exportar registros (un archivo)") \
