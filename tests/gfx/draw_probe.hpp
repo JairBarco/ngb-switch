@@ -44,6 +44,9 @@ struct DrawRecord {
     bool has_clip = false;     // clip-space statistics below are valid (false too when no vertex has a finite w)
     float min_abs_w = 0, max_ndc_x = 0, max_ndc_y = 0;
     std::uint32_t nan_inf = 0, denorm = 0;
+    // Triangles crossing the eye plane (some w > 0, some not), and those of them with a behind-the-eye vertex beyond the
+    // guard band (a renderer's near clip turns it into a flung vertex at w ~ near: NGB_PGRAPH_GUARD_CLIP handles both).
+    std::uint32_t crossing = 0, crossing_far = 0;
     bool small_w = false, outside = false;
     std::uint64_t vp_hash = 0;
     bool blend = false;
@@ -68,9 +71,9 @@ inline std::string report_line(const DrawRecord& d) {
     }
     std::snprintf(b, sizeof b,
                   "draw=%llu kind=%c surf=0x%x %dx%d verts=%u tris=%u idx=%u..%u clip=%d min_abs_w=%s max_ndc_x=%s "
-                  "max_ndc_y=%s nan_inf=%u denorm=%u vp=%016llx path=%s blend=%d:%x/%x/%x depth=%d:%u:%d shadow=%d flags=%s%s%s",
+                  "max_ndc_y=%s nan_inf=%u denorm=%u cross=%u cross_far=%u vp=%016llx path=%s blend=%d:%x/%x/%x depth=%d:%u:%d shadow=%d flags=%s%s%s",
                   static_cast<unsigned long long>(d.index), d.kind, d.surface, d.sw, d.sh, d.vertices, d.triangles, d.idx_min,
-                  d.idx_max, d.has_clip ? 1 : 0, w, nx, ny, d.nan_inf, d.denorm,
+                  d.idx_max, d.has_clip ? 1 : 0, w, nx, ny, d.nan_inf, d.denorm, d.crossing, d.crossing_far,
                   static_cast<unsigned long long>(d.vp_hash), d.path.empty() ? "-" : d.path.c_str(), d.blend ? 1 : 0, d.sfactor,
                   d.dfactor, d.equation, d.depth_test ? 1 : 0, d.depth_func, d.depth_write ? 1 : 0, d.shadow_stages,
                   d.small_w ? "small_w," : "", d.outside ? "guardband," : "", d.nan_inf ? "nan," : "");
@@ -144,7 +147,7 @@ public:
         r.vertices = static_cast<std::uint32_t>(tris.size());
         r.triangles = r.vertices / 3;
         r.idx_max = r.vertices ? r.vertices - 1 : 0;
-        clip_stats(tris, nullptr, &r);
+        clip_stats(tris, nullptr, &r, o_.guardband);
         if (t_) t_->draw(s, st, tris);
         finish(r, s, &tris, nullptr);
     }
@@ -154,7 +157,7 @@ public:
         r.vertices = static_cast<std::uint32_t>(verts.size());
         r.triangles = static_cast<std::uint32_t>(idx.size() / 3);
         index_range(idx, &r);
-        clip_stats(verts, &idx, &r);
+        clip_stats(verts, &idx, &r, o_.guardband);
         if (t_) t_->draw_indexed(s, st, verts, idx);
         finish(r, s, &verts, &idx);
     }
@@ -181,7 +184,7 @@ public:
     }
 
     // Clip-space statistics of the vertices `idx` names (all of them when null).
-    static void clip_stats(const std::vector<NvVertex>& v, const std::vector<std::uint32_t>* idx, DrawRecord* r) {
+    static void clip_stats(const std::vector<NvVertex>& v, const std::vector<std::uint32_t>* idx, DrawRecord* r, float guardband = 8.0f) {
         r->min_abs_w = std::numeric_limits<float>::infinity();
         std::uint32_t finite_w = 0;
         auto one = [&](const NvVertex& x) {
@@ -203,6 +206,24 @@ public:
                 if (i < v.size()) one(v[i]);
         } else {
             for (const NvVertex& x : v) one(x);
+        }
+        // Eye-plane-crossing triangles (vertex k of triangle t: idx[3t + k], or 3t + k without idx).
+        const std::size_t nt = (idx ? idx->size() : v.size()) / 3;
+        for (std::size_t t = 0; t < nt; ++t) {
+            int front = 0;
+            bool far_behind = false;
+            for (int k = 0; k < 3; ++k) {
+                const std::size_t i = idx ? (*idx)[3 * t + static_cast<std::size_t>(k)] : 3 * t + static_cast<std::size_t>(k);
+                if (i >= v.size()) continue;
+                const float* p = v[i].pos;
+                if (p[3] > 0) ++front;
+                else if (std::isfinite(p[3]) && (std::fabs(p[0]) > guardband * std::fabs(p[3]) || std::fabs(p[1]) > guardband * std::fabs(p[3])))
+                    far_behind = true;
+            }
+            if (front > 0 && front < 3) {
+                ++r->crossing;
+                if (far_behind) ++r->crossing_far;
+            }
         }
         // No vertex (an empty draw) or none with a finite w: no clip statistics, so nothing is flagged small_w.
         r->has_clip = finite_w > 0;

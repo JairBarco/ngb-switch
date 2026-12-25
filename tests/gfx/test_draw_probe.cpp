@@ -54,6 +54,15 @@ int main() {
     check(r[3].nan_inf == 1 && r[3].denorm == 1 && r[3].flagged(), "NaN and denormal components counted");
     check(report_line(r[1]).find("small_w,") != std::string::npos && report_line(r[0]).back() == '-', "report line flags");
 
+    {   // Eye-plane-crossing triangles, and those with a behind-the-eye vertex beyond the band.
+        DrawProbe q(nullptr, DrawProbe::Options{false, 8.0f});
+        q.draw(s, NvDrawState(), {v(0, 0, 1), v(1, 0, 1), v(0, 1, -1),          // crossing, behind vertex in band
+                                  v(0, 0, 1), v(1, 0, 1), v(900, 0, -0.01f),    // crossing, behind vertex far
+                                  v(0, 0, 1), v(1, 0, 1), v(0, 1, 1)});         // in front
+        check(q.records().size() == 1 && q.records()[0].crossing == 2 && q.records()[0].crossing_far == 1 &&
+                  report_line(q.records()[0]).find("cross=2 cross_far=1") != std::string::npos,
+              "crossing and crossing_far counts");
+    }
     // Record-only raw pass: draw_vp records the program hash without a target; merge copies kind and hash.
     DrawProbe ids(nullptr, DrawProbe::Options{true, 8.0f});
     check(ids.gpu_ff() && ids.gpu_vp() && !p.gpu_vp(), "raw record-only probe takes raw draws; the stats probe declines them");
