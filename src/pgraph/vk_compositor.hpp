@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../overlay/drawlist.hpp"
+#include "../present/overlay_draw.hpp"
 #include "../present/presenter.hpp"
 #include "compositor.hpp"
 #include "vk_renderer.hpp"
@@ -67,10 +68,7 @@ public:
     bool fsr_ready() const override { return easu_pipe_ != VK_NULL_HANDLE && rcas_pipe_ != VK_NULL_HANDLE; }
 
 private:
-    struct Vtx {
-        float x, y, u, v;
-        std::uint32_t rgba;
-    };
+    using Vtx = present::OverlayVertex;   // the same layout the pipeline's vertex input describes
     struct Buf {
         VkBuffer buf = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -88,7 +86,6 @@ private:
     bool make_pipeline(VkFormat fmt);
     void drop_targets();
     Target* target_for(const present::GpuTarget& t);
-    int glyph_slot(std::uint32_t cp, std::vector<std::uint32_t>* uploads);
     std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags want) const;
     bool fsr_open();
     void fsr_close();
@@ -97,7 +94,6 @@ private:
     bool fsr_mid(int w, int h);
     bool fsr_prepare(const present::GpuTarget& t, int w, int h);
     void fsr_record(VkCommandBuffer cmd, const present::GpuTarget& t, const GpuFrame& src, int px0, int py0, int px1, int py1);
-    void build(const overlay::DrawList& dl, std::vector<Vtx>* v, std::vector<std::uint32_t>* uploads);
 
 #define NGB_CO_INSTANCE_FNS(X) X(GetPhysicalDeviceMemoryProperties) X(GetDeviceProcAddr)
 #define NGB_CO_DEVICE_FNS(X)                                                                                           \
@@ -127,8 +123,7 @@ private:
     VkDeviceMemory atlas_mem_ = VK_NULL_HANDLE;
     VkImageView atlas_view_ = VK_NULL_HANDLE;
     VkImageLayout atlas_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
-    std::unordered_map<std::uint32_t, int> glyphs_;   // code point -> cell (cell 0 = solid)
-    int next_cell_ = 1;
+    present::OverlayBatch batch_;   // which cell holds which glyph, and the quads (src/present/overlay_draw.hpp)
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
