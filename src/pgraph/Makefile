@@ -21,10 +21,10 @@ GFX_SRC := $(addprefix $(G)/,hash.cpp combiner.cpp combiner_glsl.cpp image.cpp r
 HDR := $(wildcard *.hpp) $(wildcard $(G)/*.hpp) $(D)/nv2a.hpp $(T)/../gfx/nv_streams.hpp
 
 O := ../overlay
-PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp $(O)/drawlist.cpp $(O)/font.cpp \
+PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp ../present/overlay_draw.cpp $(O)/drawlist.cpp $(O)/font.cpp \
                $(O)/raster.cpp $(O)/png.cpp
 
-all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
+all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
 
 $(BUILD)/gen/pgraph.frag: shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
 	@mkdir -p $(BUILD)/gen
@@ -85,6 +85,16 @@ $(BUILD)/test_raw_draw: $(T)/test_raw_draw.cpp raw_draw.hpp $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_raw_draw.cpp -o $@
 
+# Shared texture decisions (tex_policy.hpp).
+$(BUILD)/test_tex_policy: $(T)/test_tex_policy.cpp tex_policy.hpp $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_tex_policy.cpp -o $@
+
+# Movie-frame slot policy (movie_ring.hpp).
+$(BUILD)/test_movie_ring: $(T)/test_movie_ring.cpp movie_ring.hpp $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_movie_ring.cpp -o $@
+
 # DKSH header reading for the deko3d backend's queue scratch size (src/switch/gfx_dk/dksh_info.hpp; no deko3d needed).
 $(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp
 	@mkdir -p $(BUILD)
@@ -139,9 +149,10 @@ $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 
-test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw
+test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap" && "$(CURDIR)/$(BUILD)/test_render_split" && "$(CURDIR)/$(BUILD)/test_frame_stats" && "$(CURDIR)/$(BUILD)/test_gpu_backend" && \
-	  "$(CURDIR)/$(BUILD)/test_dksh_info" && "$(CURDIR)/$(BUILD)/test_raw_draw"
+	  "$(CURDIR)/$(BUILD)/test_dksh_info" && "$(CURDIR)/$(BUILD)/test_raw_draw" && \
+	  "$(CURDIR)/$(BUILD)/test_tex_policy" && "$(CURDIR)/$(BUILD)/test_movie_ring"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
 	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present $(BUILD)/test_dk_shim && cd $(T) && \
 	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present" && "$(CURDIR)/$(BUILD)/test_dk_shim"; \

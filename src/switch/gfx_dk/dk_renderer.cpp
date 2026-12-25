@@ -241,6 +241,9 @@ bool DkNvRenderer::open() {
         !load_shader(kPgraphVpVertDksh, sizeof kPgraphVpVertDksh, &vp_vs_) || !ok_)
         return close(), fail("shader (DKSH) load");
     gpu_ff_ = pgraph::raw::gpu_ff_from_env(gpu_ff_);
+    bc_allowed_ = bc_allowed_ && pgraph::tex::bc_allowed_from_env();
+    movie_allowed_ = movie_allowed_ && pgraph::tex::movie_allowed_from_env();
+    bc_status_ = bc_allowed_ ? "bc=1" : "bc=0 reason=NGB_PGRAPH_NO_BC";
     gpu_vp_ = pgraph::raw::gpu_vp_from_env(gpu_vp_);
     // Image descriptor 0: a 1x1 opaque black texture for stages without one (the shader does not sample it).
     if (!make_image(1, 1, DkImageFormat_RGBA8_Unorm, 0, 1, &texture_pool_, &dummy_)) return close(), fail("dummy texture");
@@ -272,7 +275,9 @@ void DkNvRenderer::close() {
     cmd_ = nullptr;
     if (queue_) dkQueueDestroy(queue_);
     queue_ = nullptr;
-    for (auto* pool : {&target_pool_, &texture_pool_}) {
+    movies_.clear();
+    movie_bytes_ = 0;
+    for (auto* pool : {&target_pool_, &texture_pool_, &movie_pool_}) {
         for (Chunk& c : *pool)
             if (c.mem) dkMemBlockDestroy(c.mem);
         pool->clear();
@@ -400,7 +405,9 @@ void DkNvRenderer::drop_textures() {
 
 DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvTexture>& tp) {
     const gfx::NvTexture& t = *tp;
-    if (t.w <= 0 || t.h <= 0 || t.bc != 0 || t.rgba.size() < static_cast<std::size_t>(t.w) * t.h * 4) return nullptr;
+    if (t.movie) return texture_movie() ? movie_texture(t) : nullptr;
+    if (t.w <= 0 || t.h <= 0 || t.levels() < 1 || t.bc > 3 || (t.bc && !texture_bc())) return nullptr;
+    if (pgraph::tex::level_data(t, 0).size() < pgraph::tex::level_bytes(t, 0)) return nullptr;
     auto it = textures_.find(t.hash);
     if (it != textures_.end() && it->second.w == t.w && it->second.h == t.h) {
         ++work_.tex_hits;
@@ -409,7 +416,12 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;   // draw_internal makes room between draws
     Img im;
     const int levels = t.levels();
-    const DkImageFormat f = t.snorm ? DkImageFormat_RGBA8_Snorm : t.bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm;
+    // The Vulkan renderer's choice: signed bytes first, then BC1-3 blocks, then BGRA (movie frames), else RGBA8.
+    const DkImageFormat f = t.snorm ? DkImageFormat_RGBA8_Snorm
+                            : t.bc == 1 ? DkImageFormat_RGBA_BC1
+                            : t.bc == 2 ? DkImageFormat_RGBA_BC2
+                            : t.bc == 3 ? DkImageFormat_RGBA_BC3
+                            : t.bgra ? DkImageFormat_BGRA8_Unorm : DkImageFormat_RGBA8_Unorm;
     if (!make_image(t.w, t.h, f, 0, levels, &texture_pool_, &im)) return nullptr;
     if (!free_desc_.empty()) {
         im.desc = free_desc_.back();
@@ -420,22 +432,23 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     textures_.erase(t.hash);
     Img* p = &textures_.emplace(t.hash, im).first->second;
     for (int l = 0; l < levels; ++l) {
-        const std::vector<std::uint8_t>& px = t.level(l);
+        const std::vector<std::uint8_t>& px = pgraph::tex::level_data(t, l);
         const std::uint32_t lw = static_cast<std::uint32_t>(t.level_w(l)), lh = static_cast<std::uint32_t>(t.level_h(l));
-        if (px.size() < static_cast<std::size_t>(lw) * lh * 4) break;
+        const std::uint32_t lbytes = static_cast<std::uint32_t>(pgraph::tex::level_bytes(t, l));
+        if (px.size() < lbytes) break;
         DkGpuAddr a = 0;
-        std::uint8_t* dst = ring(lw * lh * 4, 4, &a);   // may flush: the image and its earlier levels are already recorded
+        std::uint8_t* dst = ring(lbytes, 16, &a);   // may flush: the image and its earlier levels are already recorded
         if (!dst) return nullptr;
-        std::memcpy(dst, px.data(), static_cast<std::size_t>(lw) * lh * 4);
+        std::memcpy(dst, px.data(), lbytes);
         DkImageView v;
         dkImageViewDefaults(&v, &p->image);
         v.mipLevelOffset = static_cast<std::uint8_t>(l);
         v.mipLevelCount = 1;
         const DkCopyBuf src{a, 0, 0};
-        const DkImageRect r{0, 0, 0, lw, lh, 1};
+        const DkImageRect r{0, 0, 0, lw, lh, 1};   // texels; deko3d converts to blocks for BC formats
         dkCmdBufCopyBufferToImage(cmd_, &src, &v, &r, 0);
         recorded_ = true;
-        work_.upload_bytes += static_cast<std::uint64_t>(lw) * lh * 4;
+        work_.upload_bytes += lbytes;
     }
     DkImageView v;
     dkImageViewDefaults(&v, &p->image);
@@ -443,6 +456,7 @@ DkNvRenderer::Img* DkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
     desc_dirty_ = true;
     tex_bytes_ += p->bytes;
     work_.tex_peak_bytes = std::max(work_.tex_peak_bytes, tex_bytes_);
+    if (t.bc) ++work_.tex_bc;
     ++work_.tex_uploads;
     return p;
 }
@@ -871,7 +885,95 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     if (vp) ++work_.vp_draws;
 }
 
+DkNvRenderer::Img* DkNvRenderer::movie_texture(const gfx::NvTexture& t) {
+    namespace mv = pgraph::movie;
+    if (!mv::accepts(t)) return nullptr;
+    const std::uint32_t bytes = static_cast<std::uint32_t>(t.w) * static_cast<std::uint32_t>(t.h) * 4;
+    if (movie_bytes_ + bytes > kMovieCap) drop_movies();   // abandoned slots (size changes) add up: start over
+    MovieStream& ms = movies_[t.movie];
+    ms.last_use = frames_;
+    // One command context (every flush waits for the GPU): a submit is complete once flush() returned.
+    const std::size_t ring_n = mv::ring_size(1);
+    mv::Slot st[mv::kSlots];
+    for (std::size_t k = 0; k < ring_n; ++k) {
+        const MovieSlot& sl = ms.slot[k];
+        st[k] = mv::Slot{sl.live, sl.hash, sl.serial, sl.im.w, sl.im.h};
+    }
+    const mv::Pick mp = mv::pick(st, ring_n, t.hash, t.w, t.h, submits_);
+    MovieSlot* sl = &ms.slot[static_cast<std::size_t>(mp.index)];
+    if (mp.hit) {
+        ++work_.movie_hits;
+        sl->serial = submits_ + 1;
+        return &sl->im;
+    }
+    if (mp.retire) {
+        // The GPU may still read it (a draw recorded since the last flush names its descriptor): wait first. Then the
+        // same size is rewritten in place; another size gets a new image (these bytes stay until drop_movies).
+        if (!flush()) return nullptr;
+        if (sl->im.w != t.w || sl->im.h != t.h) {
+            free_desc_.push_back(sl->im.desc);
+            sl->live = false;
+        }
+    }
+    if (!sl->live) {
+        sl->hash = 0;
+        if (next_desc_ >= kMaxImages && free_desc_.empty()) return nullptr;
+        if (!make_image(t.w, t.h, DkImageFormat_BGRA8_Unorm, 0, 1, &movie_pool_, &sl->im)) return nullptr;
+        if (!free_desc_.empty()) {
+            sl->im.desc = free_desc_.back();
+            free_desc_.pop_back();
+        } else {
+            sl->im.desc = next_desc_++;
+        }
+        DkImageView v;
+        dkImageViewDefaults(&v, &sl->im.image);
+        dkImageDescriptorInitialize(&static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(desc_mem_))[sl->im.desc], &v, false, false);
+        desc_dirty_ = true;
+        sl->live = true;
+        movie_bytes_ += sl->im.bytes;
+        ++work_.movie_images;
+    }
+    DkGpuAddr a = 0;
+    std::uint8_t* dst = ring(bytes, 16, &a);
+    if (!dst) return nullptr;
+    std::memcpy(dst, t.rgba.data(), bytes);
+    DkImageView v;
+    dkImageViewDefaults(&v, &sl->im.image);
+    const DkCopyBuf src{a, 0, 0};
+    const DkImageRect r{0, 0, 0, static_cast<std::uint32_t>(t.w), static_cast<std::uint32_t>(t.h), 1};
+    dkCmdBufCopyBufferToImage(cmd_, &src, &v, &r, 0);
+    recorded_ = true;
+    work_.upload_bytes += bytes;
+    ++work_.movie_uploads;
+    sl->hash = t.hash;
+    sl->serial = submits_ + 1;
+    return &sl->im;
+}
+
+void DkNvRenderer::drop_movies() {
+    flush();
+    for (auto& kv : movies_)
+        for (MovieSlot& sl : kv.second.slot)
+            if (sl.live) free_desc_.push_back(sl.im.desc);
+    movies_.clear();
+    for (Chunk& c : movie_pool_)
+        if (c.mem) dkMemBlockDestroy(c.mem);
+    movie_pool_.clear();
+    movie_bytes_ = 0;
+}
+
+// Streams retire together, once every one is idle (pgraph::movie::idle): drop_movies() flushes before it frees their
+// descriptors, so no recorded draw can read a descriptor a texture reuses.
+void DkNvRenderer::end_frame() {
+    ++frames_;
+    if (movies_.empty()) return;
+    for (const auto& kv : movies_)
+        if (!pgraph::movie::idle(kv.second.last_use, frames_)) return;
+    drop_movies();
+}
+
 bool DkNvRenderer::read(const NvSurface& s, gfx::Image* out) {
+    end_frame();
     if (!ok_ || !out) return false;
     auto it = targets_.find(surface_key(s.color_offset, s.w, s.h));
     if (it == targets_.end() || it->second.drawn == 0) return false;
@@ -915,6 +1017,7 @@ bool DkNvRenderer::open_swapchain(void* native_window, int w, int h) {
 }
 
 bool DkNvRenderer::present_surface(const NvSurface& s) {
+    end_frame();
     if (!ok_ || !swap_) return false;
     auto it = targets_.find(surface_key(s.color_offset, s.w, s.h));
     if (it == targets_.end() || it->second.drawn == 0) return false;
