@@ -57,7 +57,7 @@ def _host_uam(env: Dict[str, str], which) -> Optional[str]:
 
 # Docker Desktop (macOS) shares only some host folders with containers; checkouts and build trees under /private/tmp
 # (agent scratch space) or the system temp folder cannot be mounted, so the pack's inputs are staged under $HOME.
-UNMOUNTABLE = ("/private/tmp", "/tmp", "/private/var/folders", "/var/folders")
+UNMOUNTABLE = ("/private/tmp", "/tmp", "/private/var/folders", "/var/folders")  # NOSONAR a denylist of folders, nothing is written there
 
 
 def docker_mountable(path: str, env: Dict[str, str]) -> Optional[str]:
