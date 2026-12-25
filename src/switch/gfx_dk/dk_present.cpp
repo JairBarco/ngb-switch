@@ -4,8 +4,9 @@
 // DkBackend: a DkSwapchain of two RGBA8 images on the renderer's device, its own queue and command buffer, two frame
 // slots (command memory, staging, a fence each). Only the presenter thread calls it.
 // DkCompositor: records into the backend's command buffer: the clear, the renderer's frame blitted into the picture
-// rectangle (2D engine, nearest or linear; FSR is the linear blit for now), and the overlay draw list rasterised on the
-// CPU by overlay::render (the shared reference rasteriser) into a premultiplied layer drawn on top with blending.
+// rectangle (2D engine, nearest or linear; FSR1 for Filter::Fsr upscales), and the overlay draw list as GPU quads
+// (DkOverlayPass, dk_overlay.hpp). NGB_DK_OVERLAY=cpu (A/B), or a pass that fails to open, rasterises it on the CPU
+// instead (overlay::render, the shared reference) into a premultiplied layer drawn on top with blending.
 // The renderer's frame is held (PresentSlots) from the frame that first shows it until the GPU work of every frame that
 // sampled it completed; the queue waits on the frame's copy fence before the blit.
 #include "dk_present.hpp"
@@ -14,9 +15,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <map>
+#include <memory>
 #include <mutex>
 
+#include "dk_overlay.hpp"
 #include "dk_renderer.hpp"
 #include "dk_shader_load.hpp"
 
@@ -146,6 +150,7 @@ public:
 
 private:
     bool overlay_pass(DkCmdBuf cmd, int k, const DkImage* dst, int w, int h, const overlay::DrawList& dl);
+    bool overlay_cpu(DkCmdBuf cmd, int k, const DkImage* dst, int w, int h, const overlay::DrawList& dl);
     void hold_ref(int slot);
     void drop_ref(int slot);
 
@@ -169,6 +174,7 @@ private:
     DkMemBlock staging_[kFrames] = {nullptr, nullptr};
     std::uint32_t staging_bytes_[kFrames] = {0, 0};
     overlay::Image cpu_layer_;
+    std::unique_ptr<DkOverlayPass> gpu_overlay_;   // null: the CPU layer
     int frame_slot_[kFrames] = {-1, -1};   // renderer present slot each frame slot sampled (-1: none)
     int refs_[PresentSlots::kSlots] = {0, 0, 0};
     pgraph::GpuFrameHandle last_{};
@@ -341,6 +347,13 @@ bool DkCompositor::open() {
     auto* d = static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(desc_));
     dkSamplerDescriptorInitialize(reinterpret_cast<DkSamplerDescriptor*>(d + kNumDesc * sizeof(DkImageDescriptor)), &sm);
     b_.set_frame_done([this](int k) { frame_done(k); });
+    // The overlay on the GPU unless NGB_DK_OVERLAY=cpu; a pass deko3d refuses falls back to the CPU layer.
+    const char* oe = std::getenv("NGB_DK_OVERLAY");
+    if (!(oe && !std::strcmp(oe, "cpu"))) {
+        static_assert(DkOverlayPass::kSlots == kFrames, "one overlay buffer set per frame slot");
+        gpu_overlay_ = std::make_unique<DkOverlayPass>(dev);
+        if (!gpu_overlay_->open()) gpu_overlay_.reset();
+    }
     open_ = true;
     return true;
 }
@@ -348,6 +361,7 @@ bool DkCompositor::open() {
 void DkCompositor::close() {
     open_ = false;
     b_.set_frame_done(nullptr);
+    gpu_overlay_.reset();
     for (Image2D& im : layer_) free_image(&im);
     free_image(&mid_);
     for (DkMemBlock* m : {&code_, &data_, &desc_, &staging_[0], &staging_[1]}) {
@@ -423,9 +437,15 @@ bool DkCompositor::record(const present::GpuTarget& t, const pgraph::GpuFrameHan
     return true;
 }
 
-// The overlay: overlay::render (the CPU reference) onto a transparent layer, which is premultiplied by construction
-// (blend_pixel over 0,0,0,0), uploaded and drawn over the frame with One / OneMinusSrcAlpha.
+// The overlay: GPU quads over the frame (DkOverlayPass; frame slot k completed in begin(), so its buffers are free).
 bool DkCompositor::overlay_pass(DkCmdBuf cmd, int k, const DkImage* dst, int w, int h, const overlay::DrawList& dl) {
+    if (gpu_overlay_) return gpu_overlay_->record(cmd, k, dst, w, h, dl);
+    return overlay_cpu(cmd, k, dst, w, h, dl);
+}
+
+// The CPU fallback: overlay::render (the reference) onto a transparent layer, which is premultiplied by construction
+// (blend_pixel over 0,0,0,0), uploaded and drawn over the frame with One / OneMinusSrcAlpha.
+bool DkCompositor::overlay_cpu(DkCmdBuf cmd, int k, const DkImage* dst, int w, int h, const overlay::DrawList& dl) {
     Image2D& layer = layer_[k];
     if (layer.w != w || layer.h != h) {
         free_image(&layer);
