@@ -54,7 +54,7 @@ Meta meta_of(Field f) {
         case Field::FpsMode: return {ItemKind::Choice, 0, 2, 1};
         case Field::EditProfile: return {ItemKind::Choice, 0, 1, 1};
         case Field::ActSave: case Field::ActApply: case Field::ActDiscard: case Field::ActResetPage:
-        case Field::ActResetAll: case Field::ActOverwrite: case Field::ActExit: return {ItemKind::Action, 0, 0, 1};
+        case Field::ActResetAll: case Field::ActOverwrite: case Field::ActExit: case Field::ActRestart: return {ItemKind::Action, 0, 0, 1};
         default: return {ItemKind::Info, 0, 0, 1};
     }
 }
@@ -118,6 +118,7 @@ Str label_of(Field f) {
         case Field::ActResetAll: return Str::ResetAll;
         case Field::ActOverwrite: return Str::OverwriteNewer;
         case Field::ActExit: return Str::ExitHomebrew;
+        case Field::ActRestart: return Str::RestartNow;
         case Field::ActExportLogs: return Str::ActExportLogs;
         case Field::ActCaptureFrame: return Str::ActCaptureFrame;
         default: return Str::Title;
@@ -170,6 +171,7 @@ Str help_of(Field f) {
         case Field::ActResetAll: return Str::HelpResetAll;
         case Field::ActOverwrite: return Str::HelpOverwrite;
         case Field::ActExit: return Str::HelpExit;
+        case Field::ActRestart: return Str::HelpRestart;
         default: return Str::Count;
     }
 }
@@ -247,6 +249,7 @@ const std::vector<Menu::Slot>& Menu::slots() {
 Menu::Menu(const Settings& loaded, OperationMode mode, Lang sys)
     : saved_(loaded), working_(loaded), applied_(loaded), mode_(mode), system_lang_(sys) {
     editing_ = active_profile();
+    launch_renderer_ = loaded.general.renderer;
 }
 
 int Menu::active_profile() const { return &profile_for(applied_, mode_) == &applied_.docked ? 0 : 1; }
@@ -635,6 +638,8 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
                             Field::Hud})
                 v.push_back(f);
             if (caps.renderer_choice) v.push_back(Field::Renderer);
+            // the row that applies it: only while the choice differs from what this launch opened
+            if (caps.renderer_choice && hooks.restart_request && working_.general.renderer != launch_renderer_) v.push_back(Field::ActRestart);
             return v;
         }
         case Page::Performance: {
@@ -1066,6 +1071,14 @@ void Menu::do_action(Field f) {
             } else {
                 say(Str::StatusExportFailed, r);
             }
+            break;
+        }
+        case Field::ActRestart: {
+            if (!hooks.restart_request) break;
+            do_save(false);
+            if (saved_.general.renderer != working_.general.renderer) break;   // the save failed: stay (the status says why)
+            const bool chained = hooks.restart_request();
+            say(chained ? Str::StatusRestarting : Str::StatusReopenGame);
             break;
         }
         case Field::ActExit:
