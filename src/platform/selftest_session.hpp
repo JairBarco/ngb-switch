@@ -42,7 +42,13 @@ class Session {
 public:
     Session(Config cfg, std::vector<ModeSpec> modes, const SelfTestHost& host, SessionIo& io, std::string dir);
 
+    // Where the route is read from when <dir>/route.txt is absent (the package's romfs:/ngb/test/route.txt, so the NSP carries
+    // its own test); an sdmc route still overrides it. Empty: no fallback.
+    void set_route_fallback(std::string path) { route_fallback_ = std::move(path); }
     bool begin(std::int64_t now_ms);
+    // True when the chain was enabled but every mode has run (begin() returned false for that reason): the front end clears
+    // the NGB_SELFTEST* lines of ngb-env.txt then, so the next start is a normal one.
+    bool chain_done() const { return done_; }
     bool active() const { return mode_ >= 0; }
     const std::string& mode_id() const { return id_; }
 
@@ -64,6 +70,8 @@ private:
     const SelfTestHost& host_;
     SessionIo& io_;
     std::string dir_;
+    std::string route_fallback_;
+    bool done_ = false;
     ChainState state_;
     int mode_ = -1;
     std::string id_;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Settings > Experiments > "Export logs": one text file to send after a test run, <root>/ngb-logs-<stamp>.txt, holding
 // the newest logs/diag-NNN.txt, boot-ui.log, boot-stage.txt, boot.log, ngb-env.txt and the self-test chain's selftest/selftest.log
-// and selftest/state.txt (numbers and results only; "(not found)" when no chain has run), each under its own header.
+// and selftest/state.txt, and the Lab checks' logs/dkreplay.log and logs/dkprobe.log (numbers and results only; "(not found)" when no chain has run), each under its own header.
 // Only those files: they hold our own counters and log text (no game data). As a second guard every run of 32 or more
 // hex digits (the length of a console key) is replaced by "[hex removed]", NUL bytes are dropped, and the bundle is
 // size-capped: each file keeps its newest part (the tail, cut at a line start) within kLogPartCap, the whole file stays
@@ -118,7 +118,7 @@ inline bool export_logs(IFileOps& fs, const std::string& root, const std::string
     };
     const std::string diag = newest_diag(list_dir_names(root + "/logs"));
     add(diag.empty() ? std::string("logs/diag-NNN.txt") : "logs/" + diag, diag.empty() ? std::string() : root + "/logs/" + diag);
-    for (const char* n : {"boot-ui.log", "boot-stage.txt", "boot.log", "ngb-env.txt", "selftest/selftest.log", "selftest/state.txt"}) add(n, root + "/" + n);
+    for (const char* n : {"boot-ui.log", "boot-stage.txt", "boot.log", "ngb-env.txt", "selftest/selftest.log", "selftest/state.txt", "logs/dkreplay.log", "logs/dkprobe.log"}) add(n, root + "/" + n);
     const std::string text = bundle_logs_text(title, parts);
     const std::string path = root + "/ngb-logs-" + stamp + ".txt";
     const SaveResult r = save_atomic(fs, path, reinterpret_cast<const std::uint8_t*>(text.data()), text.size());

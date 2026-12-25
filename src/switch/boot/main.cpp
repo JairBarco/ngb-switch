@@ -692,6 +692,12 @@ u64 used_memory() {
 // The self-test chain's session (selftest_session.hpp) when ngb-env.txt has NGB_SELFTEST=1 and a mode runs, else null. Read on the
 // render thread by the on_flip hook below.
 platform::selftest::Session* g_selftest = nullptr;
+// Removes keys from <root>/ngb-env.txt (Lab one-shot rows and the self-test chain clean up after themselves); best effort.
+void env_file_clear(const std::string& path, std::initializer_list<const char*> keys) {
+    platform::PosixFileOps fs;
+    std::string err;
+    for (const char* k : keys) platform::env_file_set(fs, path, k, "", &err);
+}
 
 boot::GameFrames* start_renderer(sw::DisplayStack& display, const std::function<void(const char*, const std::string&)>& ms,
                                  uint64_t target_budget, uint64_t texture_budget, const std::string& root,
@@ -1149,7 +1155,12 @@ int main(int argc, char** argv) {
     bool st_on = false;
     {
         ::mkdir((root + "/selftest").c_str(), 0777);
+        st_session.set_route_fallback("romfs:/ngb/test/route.txt");   // the package's own route when the card has none
         st_on = st_session.begin(static_cast<std::int64_t>(now_ms()));
+        if (!st_on && st_session.chain_done()) {   // every mode ran: the next start is a normal one, no hand clean-up
+            env_file_clear(root + "/ngb-env.txt", {"NGB_SELFTEST", "NGB_SELFTEST_MODES", "NGB_SELFTEST_FLIPS", "NGB_SELFTEST_MODE_MS"});
+            milestone("SELFTEST", "chain=done env=cleared");
+        }
         if (st_on) {
             setenv("NGB_PUSHER", "sync", 0);   // deterministic pusher unless the file chose one (ADR 0033)
             g_selftest = &st_session;
@@ -1199,6 +1210,8 @@ int main(int argc, char** argv) {
             pgraph::choose_gpu_backend(rd.deko3d ? "deko3d" : (backend_forced && !rd.env_ignored && !rd.fell_back) ? env_backend : nullptr, dk_built);
         if (rd.guarded && choice.kind == pgraph::GpuBackendKind::Deko3d) renderer_guard.arm();
         const char* ff = std::getenv("NGB_GFX_DEKO3D_FAIL");
+        // Lab "deko3d forced fallback test" is one launch: its two lines leave ngb-env.txt as soon as this start has read them.
+        if (ff && ff[0] == '1' && !st_on) env_file_clear(root + "/ngb-env.txt", {"NGB_GFX_DEKO3D_FAIL", "NGB_GFX_BACKEND"});
         std::string line;
         native_gpu = pgraph::open_native_backend(choice, ff && ff[0] == '1', [&](std::string* err) -> std::unique_ptr<pgraph::GpuBackend> {
 #if NGB_HAVE_DEKO3D
@@ -1471,6 +1484,10 @@ int main(int argc, char** argv) {
             if (!platform::env_file_set(fs, env_path, key, value, err)) {
                 diag_note("EXPERIMENT_FAIL key=" + key + " reason=" + (err ? *err : std::string()));
                 return false;
+            }
+            if (key == "NGB_SELFTEST") {   // a new or cancelled chain starts from a clean state file
+                platform::PosixFileOps sfs;
+                platform::save_atomic(sfs, root + "/selftest/state.txt", reinterpret_cast<const std::uint8_t*>(""), 0);
             }
             if (live && key == "NGB_APU_REVERB") {
                 audio.reverb_ab_set = true;
