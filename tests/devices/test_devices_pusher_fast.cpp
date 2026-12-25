@@ -284,6 +284,45 @@ TEST(random_streams_match_the_per_word_path_async_small_chunks) {
     }
 }
 
+// MethodRecorder::methods (one update per run) against method() on each in turn: every accessor and the whole ring.
+TEST(recorder_bulk_update_equals_per_method) {
+    std::mt19937 rng(0x5EED);
+    MethodRecorder bulk, one;
+    auto same = [&] {
+        CHECK(bulk.total() == one.total());
+        CHECK(bulk.kelvin() == one.kelvin());
+        for (unsigned s = 0; s < 8; ++s) CHECK(bulk.subchannel(s) == one.subchannel(s));
+        CHECK(bulk.distinct_methods() == one.distinct_methods());
+        const uint64_t k = one.total() < MethodRecorder::kRing ? one.total() : MethodRecorder::kRing;
+        for (unsigned i = 0; i < k; ++i) {
+            const Nv2aMethod &a = bulk.recent(i), &b = one.recent(i);
+            CHECK(a.subchannel == b.subchannel && a.grclass == b.grclass && a.method == b.method && a.param == b.param &&
+                  a.non_inc == b.non_inc);
+        }
+    };
+    same();
+    bulk.methods(nullptr, 0);   // an empty run changes nothing
+    same();
+    const std::size_t sizes[] = {1, 2, 7, 63, 64, 255, 256, 257, 300, 1000, 5};
+    for (int round = 0; round < 60; ++round) {
+        const std::size_t n = round < 11 ? sizes[round] : 1 + rng() % 700;
+        std::vector<Nv2aMethod> run(n);
+        const bool mixed = rng() & 1;
+        const uint32_t sub = rng() & 7, cls = (rng() & 1) ? 0x97 : 0x62;
+        for (std::size_t i = 0; i < n; ++i)
+            run[i] = Nv2aMethod{mixed ? uint32_t(rng() & 7) : sub, mixed ? ((rng() & 1) ? 0x97u : 0x44u) : cls,
+                                uint32_t(rng() & 0x1FFC), uint32_t(rng()), bool(rng() & 1)};
+        bulk.methods(run.data(), n);
+        for (const Nv2aMethod& m : run) one.method(m);
+        same();
+        if (round % 7 == 3) {   // interleave single methods with runs
+            bulk.method(run[0]);
+            one.method(run[0]);
+            same();
+        }
+    }
+}
+
 // The flag is off unless set.
 TEST(fast_pull_is_off_by_default) {
     Nv2a n;
