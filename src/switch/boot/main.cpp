@@ -1137,15 +1137,22 @@ int main(int argc, char** argv) {
         milestone("GFX_BACKEND", "requested=deko3d fallback=vulkan reason=\"" + why + "\" source=settings");
     };
     {
-        bool settings_deko3d = !backend_forced &&
+        const bool settings_deko3d =
             settings::load_from_file(root + "/settings.toml").settings.general.renderer == settings::RendererBackend::Deko3d;
-        if (settings_deko3d && renderer_guard.previous_launch_crashed()) {
-            renderer_fall_back("the last deko3d launch ended before the first game frame");
-            settings_deko3d = false;
+        // The crash-loop guard covers deko3d however it was asked for (setting or the NGB_GFX_BACKEND override): see decide_renderer.
+        const platform::RendererDecision rd = platform::decide_renderer(env_backend, settings_deko3d, renderer_guard.marker_present());
+        if (rd.consume_marker) renderer_guard.previous_launch_crashed();
+        if (rd.fell_back) {
+            if (rd.env_ignored) {
+                renderer_fell_back = true;   // the menu notice too
+                milestone("GFX_BACKEND", "requested=deko3d fallback=vulkan reason=\"the last deko3d launch ended before the first game frame\" "
+                                         "source=env NGB_GFX_BACKEND ignored for this boot (remove the line or set Lab > Renderer to Default)");
+            } else
+                renderer_fall_back("the last deko3d launch ended before the first game frame");
         }
         const pgraph::GpuBackendChoice choice =
-            pgraph::choose_gpu_backend(backend_forced ? env_backend : settings_deko3d ? "deko3d" : nullptr, dk_built);
-        if (settings_deko3d && choice.kind == pgraph::GpuBackendKind::Deko3d) renderer_guard.arm();
+            pgraph::choose_gpu_backend(rd.deko3d ? "deko3d" : (backend_forced && !rd.env_ignored && !rd.fell_back) ? env_backend : nullptr, dk_built);
+        if (rd.guarded && choice.kind == pgraph::GpuBackendKind::Deko3d) renderer_guard.arm();
         const char* ff = std::getenv("NGB_GFX_DEKO3D_FAIL");
         std::string line;
         native_gpu = pgraph::open_native_backend(choice, ff && ff[0] == '1', [&](std::string* err) -> std::unique_ptr<pgraph::GpuBackend> {
@@ -1168,7 +1175,7 @@ int main(int argc, char** argv) {
 #endif
         }, &line);
         if (!line.empty()) milestone("GFX_BACKEND", line);
-        if (settings_deko3d && !native_gpu) {   // not built in, or the open failed (open_native_backend already fell back at runtime)
+        if (rd.guarded && !native_gpu) {   // not built in, or the open failed (open_native_backend already fell back at runtime)
             renderer_guard.disarm();
             renderer_fall_back("deko3d did not start");
         }

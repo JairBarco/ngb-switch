@@ -14,6 +14,14 @@ bool RendererGuard::previous_launch_crashed() {
     return false;
 }
 
+bool RendererGuard::marker_present() const {
+    if (std::FILE* f = std::fopen(path_.c_str(), "rb")) {
+        std::fclose(f);
+        return true;
+    }
+    return false;
+}
+
 bool RendererGuard::arm() {
     std::FILE* f = std::fopen(path_.c_str(), "wb");
     if (!f) return false;
