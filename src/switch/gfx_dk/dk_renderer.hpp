@@ -102,6 +102,12 @@ public:
     bool fatal() const override { return fatal_; }
     std::uint64_t gpu_next() const override { return submits_ + 1; }
     std::uint64_t gpu_done() const override { return completed_; }   // the last submit whose fence was seen
+    // Upload ring (gfx::NvUploadRing, the Vulkan renderer's rc9 contract): one CPU-visible block the render split's parse
+    // thread fills; a raw draw whose attribute bytes are there binds them in place as its attribute storage buffer
+    // instead of copying them into the context's data ring. Handed again: waits for the GPU first. NGB_SPLIT_RING=0
+    // (RenderSplit) keeps the copy path.
+    gfx::NvUploadRing upload_ring(std::size_t bytes) override;
+    std::uint64_t upload_ring_draws() const { return ring_draws_; }   // raw draws that bound their attributes in place
     // Submit contexts in flight (submit_policy.hpp: 3, NGB_PGRAPH_CONTEXTS=2 for two; NGB_DK_WAIT_IDLE=1 for one, every
     // flush waiting for the GPU as the first slice did). Set before open().
     void set_submit_contexts(int n) { nctx_ = n <= 1 ? 1 : pgraph::submit::contexts(n); }
@@ -269,9 +275,15 @@ private:
     // The raw draw's vertex stage: attribute ranges into the ring (storage buffer 5), the attribute block (UBO 6), the
     // FF state or the VP program (7) and the VP state (8), each written once per distinct block per flush. False when
     // the ring has no room (nothing is bound then).
-    bool bind_raw(const std::array<gfx::NvFfAttr, 16>& attr, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp);
+    // in_ring: every attribute range lies in the upload ring (bound there, nothing copied).
+    bool bind_raw(const std::array<gfx::NvFfAttr, 16>& attr, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp, bool in_ring);
+    // The draw's attribute ranges all lie inside the upload ring.
+    bool in_upload_ring(const pgraph::raw::Ranges& rr) const;
+    DkMemBlock upload_mem_ = nullptr;
+    std::uint32_t upload_bytes_ = 0;
+    std::uint64_t ring_draws_ = 0;
     // Ring bytes bind_raw() needs at most for this draw.
-    static std::uint32_t raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bool vp);
+    static std::uint32_t raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bool vp, bool in_ring);
     bool flush();
     void stamp_start();
 
