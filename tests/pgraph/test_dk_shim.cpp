@@ -16,6 +16,8 @@
 #include "../../src/pgraph/vk_loader.hpp"
 #include "../../src/pgraph/vk_renderer.hpp"
 #include "../../src/switch/gfx_dk/dk_renderer.hpp"
+#include "../../src/overlay/raster.hpp"
+#include "../../src/switch/gfx_dk/dk_overlay.hpp"
 
 // Zero-copy present (DkNvRenderer::snapshot_frame, D-render's stack): tested when the renderer has its present slots.
 #if __has_include("../../src/switch/gfx_dk/dk_present_slots.hpp")
@@ -289,6 +291,90 @@ void eviction_tests(ngb::sw::DkNvRenderer& m) {
     m.set_texture_budget(256ull << 20);
 }
 
+// The overlay draw list as GPU quads (dk_overlay.hpp) against overlay::render, the CPU reference, on a cleared target:
+// rectangles (one translucent), text at scale 1 and 2, two frames on both frame slots (the second needs new glyphs).
+void overlay_tests() {
+    Errors err;
+    DkDeviceMaker dm;
+    dkDeviceMakerDefaults(&dm);
+    dm.userData = &err;
+    dm.cbDebug = Errors::cb;
+    DkDevice dev = dkDeviceCreate(&dm);
+    if (!dev) return check(false, "overlay device");
+    {
+        DkQueueMaker qm;
+        dkQueueMakerDefaults(&qm, dev);
+        qm.flags = DkQueueFlags_Graphics;
+        DkQueue q = dkQueueCreate(&qm);
+        DkMemBlockMaker mm;
+        dkMemBlockMakerDefaults(&mm, dev, 1u << 20);
+        mm.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        DkMemBlock cmem = dkMemBlockCreate(&mm), rb = dkMemBlockCreate(&mm);
+        const int w = 96, h = 64;
+        DkImageLayoutMaker lm;
+        dkImageLayoutMakerDefaults(&lm, dev);
+        lm.flags = DkImageFlags_UsageRender;
+        lm.format = DkImageFormat_RGBA8_Unorm;
+        lm.dimensions[0] = w;
+        lm.dimensions[1] = h;
+        DkImageLayout layout;
+        dkImageLayoutInitialize(&layout, &lm);
+        dkMemBlockMakerDefaults(&mm, dev, (static_cast<std::uint32_t>(dkImageLayoutGetSize(&layout)) + 0xFFFF) & ~0xFFFFu);
+        mm.flags = DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image;
+        DkMemBlock imem = dkMemBlockCreate(&mm);
+        DkImage target;
+        dkImageInitialize(&target, &layout, imem, 0);
+        DkCmdBufMaker cm;
+        dkCmdBufMakerDefaults(&cm, dev);
+        DkCmdBuf cb = dkCmdBufCreate(&cm);
+        ngb::sw::DkOverlayPass pass(dev);
+        bool ok = pass.open();
+        const ngb::overlay::Color bg{20, 40, 60, 255};
+        for (int frame = 0; frame < 2 && ok; ++frame) {
+            ngb::overlay::DrawList dl;
+            dl.rect(4, 4, 40, 20, ngb::overlay::Color{200, 30, 30, 255});
+            dl.rect(30, 10, 50, 30, ngb::overlay::Color{30, 220, 90, 128});
+            dl.text(6, 30, 1, ngb::overlay::Color{255, 255, 255, 255}, frame ? "Lex 13" : "NGB ok");
+            dl.text(40, 40, frame ? 2 : 1, ngb::overlay::Color{250, 210, 0, 200}, frame ? "Zq" : "x");
+            dkCmdBufClear(cb);
+            dkCmdBufAddMemory(cb, cmem, 0, 1u << 20);
+            DkImageView tv;
+            dkImageViewDefaults(&tv, &target);
+            dkCmdBufBindRenderTarget(cb, &tv, nullptr);
+            const DkScissor all{0, 0, w, h};
+            dkCmdBufSetScissors(cb, 0, &all, 1);
+            dkCmdBufClearColorFloat(cb, 0, DkColorMask_RGBA, bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f);
+            ok = pass.record(cb, frame, &target, w, h, dl);
+            dkCmdBufBarrier(cb, DkBarrier_Full, 0);
+            const DkImageRect r{0, 0, 0, w, h, 1};
+            const DkCopyBuf dst{dkMemBlockGetGpuAddr(rb), 0, 0};
+            dkCmdBufCopyImageToBuffer(cb, &tv, &r, &dst, 0);
+            dkQueueSubmitCommands(q, dkCmdBufFinishList(cb));
+            dkQueueWaitIdle(q);
+            ngb::overlay::Image ref(w, h, bg);
+            ngb::overlay::render(dl, ref);
+            Image got, want;
+            got.w = want.w = w;
+            got.h = want.h = h;
+            const auto* p = static_cast<const std::uint8_t*>(dkMemBlockGetCpuAddr(rb));
+            got.rgba.assign(p, p + static_cast<std::size_t>(w) * h * 4);
+            want.rgba = ref.rgba;
+            for (std::size_t i = 3; i < got.rgba.size(); i += 4) got.rgba[i] = want.rgba[i] = 255;   // colour only
+            const CompareResult c = compare_images(got, want, nullptr, 2);
+            if (c.over_tolerance) write_file_bytes("dk-overlay-diff-" + std::to_string(frame) + ".png", encode_png(diff_image(got, want, nullptr, 2)));
+            check(ok && !c.size_mismatch && c.over_tolerance == 0, ("overlay on the GPU matches overlay::render, frame " + std::to_string(frame)).c_str(),
+                  "max " + std::to_string(c.max_delta) + " over " + std::to_string(c.over_tolerance) + " quads " + std::to_string(pass.quads()) +
+                      " glyph uploads " + std::to_string(pass.glyph_uploads()) + (pass.error().empty() ? "" : " " + pass.error()));
+        }
+        check(err.n == 0, "overlay: no stand-in errors", err.last);
+        pass.close();
+        dkCmdBufDestroy(cb);
+        dkQueueDestroy(q);
+        for (DkMemBlock m : {cmem, rb, imem}) dkMemBlockDestroy(m);
+    }
+    dkDeviceDestroy(dev);
+}
+
 void detector_tests() {
     {   // Image memory reuse: an image initialised over an older one's bytes kills the older one.
         Rig r;
@@ -507,6 +593,7 @@ int main() {
         off.close();
     }
     detector_tests();
+    overlay_tests();
     std::printf("dk_shim: %s\n", g_failed ? "FAIL" : "ok");
     return g_failed ? 1 : 0;
 }
