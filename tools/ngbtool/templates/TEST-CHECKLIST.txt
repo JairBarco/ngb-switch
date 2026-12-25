@@ -75,6 +75,10 @@ Check these in addition to the list above when an RC13 build is handed over:
                         back to Vulkan. Note missing or wrong effects with a photo. Set it back to Default afterwards.
 [ ] F. Capture extras   Settings > Lab > Capture next frame, close the menu: capture/ gets frame-<stamp>.ngbcap.zst, .ref.png and
                         .settings.txt (preset, dock, overclock lines present). Send the .png and .txt; keep the .zst unless asked.
+[ ] G. Ryu A/B (the plank or sliver)  At the spot where the stray plank or sliver shows (Ryu's scene), take two runs: one with
+                        NGB_PGRAPH_GUARD_CLIP unset (the default) and one with NGB_PGRAPH_GUARD_CLIP=1 in ngb-env.txt (restart
+                        between). Each run: a photo of the screen at that spot, and Settings > Lab > Capture next frame there
+                        (send the .ref.png and .settings.txt of each; keep the .ngbcap.zst). Name the files unset / set.
 
 What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
 --------------------------------------------------------------------
