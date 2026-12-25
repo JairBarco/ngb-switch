@@ -123,6 +123,7 @@ const FieldRow kFieldRows[] = {
     {Field::Exp13, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::Exp14, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::Exp15, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp16, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::ActCaptureFrame, ItemKind::Action, 0, 0, 1, Str::ActCaptureFrame, Str::HelpActCapture, ""},
     {Field::ActExportLogs, ItemKind::Action, 0, 0, 1, Str::ActExportLogs, Str::HelpActExport, ""},
     {Field::ActReplayCheck, ItemKind::Action, 0, 0, 1, Str::ActReplayCheck, Str::HelpActReplayCheck, ""},
@@ -165,7 +166,7 @@ const char* const kXboxLabel[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xb
 const char* const kSwitchLabel[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L stick", "R stick"};
 
 bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
-int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp15 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
+int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp16 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
 int choice_index(const Experiment& e, const std::string& v) {
     for (std::size_t i = 0; i < e.choices.size(); ++i)
         if (v == e.choices[i]) return static_cast<int>(i);
@@ -225,6 +226,9 @@ const std::vector<Experiment>& experiments() {
         // The forced deko3d fallback test: deko3d requested and its open forced to fail, so the next start must come up on Vulkan.
         // One launch only: main.cpp removes both lines once the open was attempted.
         {"NGB_GFX_DEKO3D_FAIL", Str::ExpDkFail, Str::HelpExpDkFail, {"", "One launch"}, false},
+        // G5a shadow PCF shed (opt-in, read once at launch): a shadow draw smaller than 4096 pixels goes out with one compare instead of
+        // the 2x2 PCF. Shown as Off / 4096 (the row is "grouped" only for that wording: one key).
+        {"NGB_PGRAPH_SHADOW_PCF_MIN_PX", Str::ExpShadowPcf, Str::HelpExpShadowPcf, {"", "4096"}, false},
     };
     return v;
 }
@@ -241,7 +245,9 @@ const std::vector<EnvSet>* grouped_sets(const Experiment& e) {
     static const std::vector<EnvSet> dkfail = {
         {{"NGB_GFX_DEKO3D_FAIL", ""}},   // Off clears only the fail switch: a renderer override of the user's own stays
         {{"NGB_GFX_BACKEND", "deko3d"}, {"NGB_GFX_DEKO3D_FAIL", "1"}}};
+    static const std::vector<EnvSet> pcf = {{{"NGB_PGRAPH_SHADOW_PCF_MIN_PX", ""}}, {{"NGB_PGRAPH_SHADOW_PCF_MIN_PX", "4096"}}};
     const std::string k = e.key;
+    if (k == "NGB_PGRAPH_SHADOW_PCF_MIN_PX") return &pcf;
     if (k == "GUARD_CLIP / CPU_FF+GPU_VP") return &ryu;
     if (k == "NGB_SELFTEST") return &selftest;
     if (k == "NGB_GFX_DEKO3D_FAIL") return &dkfail;
@@ -958,7 +964,7 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
                 break;
             case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
-            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: case Field::Exp12: case Field::Exp13: case Field::Exp14: case Field::Exp15: {
+            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: case Field::Exp12: case Field::Exp13: case Field::Exp14: case Field::Exp15: case Field::Exp16: {
                 const Experiment& e = experiments()[static_cast<std::size_t>(exp_index(f))];
                 const std::string& val = experiment_value(exp_index(f));
                 v.label = std::string(tr(L, e.label)) + " (" + e.key + ")";
