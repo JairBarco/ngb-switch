@@ -40,8 +40,26 @@ public:
     present::Presenter* presenter() const { return active_; }
     const std::string& gpu_status() const { return gpu_status_; }
     int backend_rc() const;   // last backend result code, for FAIL milestones
+    // What the front end asks of whichever GPU backend presents (the present loop never touches a Vulkan type for these):
+    // the device is lost or out of memory for good (switch to the framebuffer, R-06), and the last frame was dropped
+    // (acquire timeout or out-of-date swapchain; the next frame recreates it). Both false for the framebuffer backend.
+    bool gpu_fatal() {
 #if NGB_HAVE_VULKAN
-    // The Vulkan backend when it is the active one (its device is shared with the game NRO's renderer), else nullptr.
+        return active_ == &vk_p_ && vk_.fatal();
+#else
+        return false;
+#endif
+    }
+    bool frame_dropped() {
+#if NGB_HAVE_VULKAN
+        return active_ == &vk_p_ && vk_.frame_dropped();
+#else
+        return false;
+#endif
+    }
+#if NGB_HAVE_VULKAN
+    // The Vulkan backend when it is the active one (its device is shared with the game NRO's renderer), else nullptr. Only for
+    // building the renderer's shared device handles at start-up (VkShared); the present loop uses gpu_fatal()/frame_dropped().
     VkBackend* vulkan() { return active_ == &vk_p_ ? &vk_ : nullptr; }
 #endif
     // R-06: Vulkan failed mid-run (device lost, out of memory). Releases the swapchain and surface (the NWindow is
