@@ -107,7 +107,7 @@ endif
 ifneq ($(strip $(NGB_DKSH_DIR)),)
 NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
 export NGB_DKSH_ABS
-SOURCE_FILES += src/switch/gfx_dk/dk_renderer.cpp
+SOURCE_FILES += src/switch/gfx_dk/dk_renderer.cpp src/switch/gfx_dk/dk_present.cpp
 BUILD       := $(BUILD)-dk
 endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.

@@ -213,6 +213,8 @@ const char* to_string(QualityPreset q) {
     return i >= 0 && i < kQualityPresetCount ? n[i] : "custom";
 }
 
+const char* to_string(RendererBackend b) { return b == RendererBackend::Deko3d ? "deko3d" : "vulkan"; }
+
 const char* to_string(GameLanguage l) {
     static const char* const names[] = {"auto", "english", "japanese", "german", "french",
                                         "spanish", "italian", "korean", "chinese_trad", "portuguese"};
@@ -383,6 +385,7 @@ const SwitchButton kSwitchButtons[] = {SwitchButton::A, SwitchButton::B, SwitchB
 const GameLanguage kGameLanguages[] = {GameLanguage::Auto, GameLanguage::English, GameLanguage::Japanese, GameLanguage::German,
                                        GameLanguage::French, GameLanguage::Spanish, GameLanguage::Italian, GameLanguage::Korean,
                                        GameLanguage::ChineseTrad, GameLanguage::Portuguese};
+const RendererBackend kRenderers[] = {RendererBackend::Vulkan, RendererBackend::Deko3d};
 const ProfileSelect kSelects[] = {ProfileSelect::Auto, ProfileSelect::Handheld, ProfileSelect::Docked};
 const MsaaMode kMsaaModes[] = {MsaaMode::Off, MsaaMode::X2, MsaaMode::X4};
 const TextureDetail kTextureDetails[] = {TextureDetail::Standard, TextureDetail::Reduced, TextureDetail::Low};
@@ -608,6 +611,8 @@ void migrate_14_to_15(Document&, Diagnostics&) {}
 void migrate_15_to_16(Document&, Diagnostics&) {}
 // v17 adds the per-profile key even30 (default false: the presentation scheduler, EXPERIMENTAL); nothing to rewrite.
 void migrate_16_to_17(Document&, Diagnostics&) {}
+// v18 adds [general] renderer (default "vulkan", RC13 Renderer row); nothing to rewrite.
+void migrate_17_to_18(Document&, Diagnostics&) {}
 
 // The anisotropic value each preset had before v15 [preset][docked], where it differs from kBundles (0: unchanged).
 constexpr int kAnisoBeforeV15[kQualityPresetCount - 1][2] = {{0, 0}, {2, 0}, {0, 0}, {0, 0}};
@@ -630,7 +635,7 @@ void presets_v15_aniso(GraphicsProfile& p, bool docked) {
 }
 
 using Migration = std::function<void(Document&, Diagnostics&)>;
-const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/};
+const Migration kMigrations[] = {nullptr /*0*/, migrate_1_to_2 /*1->2*/, migrate_2_to_3 /*2->3*/, migrate_3_to_4 /*3->4*/, migrate_4_to_5 /*4->5*/, migrate_5_to_6 /*5->6*/, migrate_6_to_7 /*6->7*/, migrate_7_to_8 /*7->8*/, migrate_8_to_9 /*8->9*/, migrate_9_to_10 /*9->10*/, migrate_10_to_11 /*10->11*/, migrate_11_to_12 /*11->12*/, migrate_12_to_13 /*12->13*/, migrate_13_to_14 /*13->14*/, migrate_14_to_15 /*14->15*/, migrate_15_to_16 /*15->16*/, migrate_16_to_17 /*16->17*/, migrate_17_to_18 /*17->18*/};
 static_assert(sizeof(kMigrations) / sizeof(kMigrations[0]) == kConfigVersion, "one migration per version step");
 
 const char* kKnownTables[] = {"", "general", "input", "controls", "audio", "overclock", "docked", "handheld"};
@@ -679,6 +684,7 @@ LoadResult load_from_string(const std::string& text) {
     Settings& s = res.settings;
     r.string("general", "language", s.general.language);
     r.enumeration("general", "game_language", s.general.game_language, kGameLanguages);
+    r.enumeration("general", "renderer", s.general.renderer, kRenderers);
     r.enumeration("general", "profile_select", s.general.profile_select, kSelects);
     r.boolean("general", "performance_overlay", s.general.performance_overlay);
     r.boolean("general", "overlay_large_text", s.general.overlay_large_text);
@@ -895,6 +901,9 @@ std::string to_toml(const Settings& s) {
       << "# spanish, italian, korean, chinese_trad, portuguese. Applies after a restart. If the disc lacks the language the\n"
       << "# game uses its own default.\n"
       << "game_language = " << toml_lite::quote(to_string(s.general.game_language)) << "\n"
+      << "# renderer: vulkan (default) or deko3d (native Switch backend, EXPERIMENTAL). Applies after a restart; falls back to\n"
+      << "# vulkan by itself if deko3d fails to start or crashes before the first game frame. NGB_GFX_BACKEND overrides it.\n"
+      << "renderer = " << toml_lite::quote(to_string(s.general.renderer)) << "\n"
       << "# profile_select: auto (follow docked/handheld), handheld or docked (force one profile)\n"
       << "profile_select = " << toml_lite::quote(to_string(s.general.profile_select)) << "\n"
       << "# performance_overlay: show fps / frame time on screen\n"
@@ -987,6 +996,18 @@ bool save_to_file(const std::string& path, const Settings& s, std::string* err) 
         return fail("rename to '" + path + "' failed");
     }
     return true;
+}
+
+bool fall_back_to_vulkan(const std::string& path, std::string* err) {
+    if (!file_exists(path)) return true;
+    LoadResult lr = load_from_file(path);
+    if (!lr.diag.ok()) {
+        if (err) *err = "settings file is not readable";
+        return false;
+    }
+    if (lr.settings.general.renderer == RendererBackend::Vulkan) return true;
+    lr.settings.general.renderer = RendererBackend::Vulkan;
+    return save_to_file(path, lr.settings, err);
 }
 
 // ---- profile resolution --------------------------------------------------------------------------

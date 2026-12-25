@@ -131,6 +131,7 @@ Session::Session(const SessionConfig& cfg) : allow_exit_(cfg.allow_exit), sw_(cf
     ctl_->menu.set_build_id(cfg.build_id);
     ctl_->menu.set_diagnostics(diag_);
     if (safe_boot_) ctl_->menu.notice(Str::NoticeSafeBoot);
+    else if (cfg.renderer_fell_back) ctl_->menu.notice(Str::NoticeRendererFallback);
     ctl_->set_surface(cfg.surface_w, cfg.surface_h);
     ctl_->menu.hooks.apply = [this](const Settings& s) {
         if (on_apply) on_apply(s, ngb::settings::resolve(s, mode_));

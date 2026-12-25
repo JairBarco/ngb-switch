@@ -29,6 +29,9 @@
 #include <vector>
 
 #include "../../pgraph/gpu_backend.hpp"
+#include "../../pgraph/movie_ring.hpp"
+#include "../../pgraph/raw_draw.hpp"
+#include "../../pgraph/tex_policy.hpp"
 
 namespace ngb::sw {
 
@@ -51,6 +54,11 @@ public:
     // loaded (0: no file, another source key, or a damaged file; the uber combiner then draws everything). After open().
     std::size_t load_combiner_pack(const char* path);
     std::size_t combiner_programs() const { return spec_.size(); }
+    // The queue's scratch (local memory) per warp, bytes: the most a built-in program needs (dksh_info.hpp). 0: closed.
+    std::uint32_t scratch_per_warp() const { return scratch_per_warp_; }
+    // Device memory deko3d allocated for the queue when it was made (measured by the allocator below), and in all now.
+    std::uint64_t queue_bytes() const { return queue_bytes_; }
+    std::uint64_t device_bytes() const { return device_bytes_; }
 
     // gfx::NvRenderer
     void clear(const gfx::NvSurface& s, const gfx::IRect& rect, const gfx::Vec4& rgba, unsigned channel_mask) override;
@@ -59,6 +67,21 @@ public:
     void draw_indexed(const gfx::NvSurface& s, const gfx::NvDrawState& st, const std::vector<gfx::NvVertex>& verts,
                       const std::vector<std::uint32_t>& idx) override;
     bool read(const gfx::NvSurface& s, gfx::Image* out) override;
+    // GPU transform (ADR 0028 and amendment 4): Kelvin hands raw guest attributes, and pgraph_ff.vert / pgraph_vp.vert
+    // transform them here, as on Vulkan. NGB_PGRAPH_CPU_FF=1 / NGB_PGRAPH_GPU_VP=0 (read at open, raw_draw.hpp) keep
+    // the CPU transform (self-test mode M2).
+    // DXT sampled as BC1-3 blocks (Maxwell samples them natively); NGB_PGRAPH_NO_BC keeps Kelvin's CPU decode.
+    bool texture_bc() const override { return bc_allowed_ && ok_; }
+    // Movie frames (rc11): BGRA bytes into a small ring of images per stream (movie_ring.hpp, as on Vulkan), outside
+    // the texture cache. NGB_PGRAPH_MOVIE=0 turns it off. No movie upscaling (FSR) yet.
+    bool texture_movie() const override { return movie_allowed_ && ok_; }
+    void set_bc_allowed(bool on) { bc_allowed_ = on; }
+    bool gpu_ff() const override { return gpu_ff_ && ok_; }
+    bool gpu_vp() const override { return gpu_vp_ && ok_; }
+    void set_gpu_ff(bool on) { gpu_ff_ = on; }
+    void set_gpu_vp(bool on) { gpu_vp_ = on; }
+    void draw_ff(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvFfDraw& d) override;
+    void draw_vp(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVpDraw& d) override;
     void set_quality(const gfx::NvQuality& q) override { quality_ = q; }   // scale and MSAA are not applied yet
     bool fatal() const override { return fatal_; }
     std::uint64_t gpu_next() const override { return submits_ + 1; }
@@ -123,6 +146,8 @@ private:
 
     bool fail(const char* step);
     static void debug_cb(void* user, const char* context, DkResult result, const char* message);
+    static DkResult alloc_cb(void* user, std::size_t alignment, std::size_t size, void** out);
+    static void free_cb(void* user, void* mem);
     bool load_shader(const unsigned char* dksh, std::size_t size, DkShader* out);
     bool alloc_image(const DkImageLayoutMaker& lm, std::vector<Chunk>* pool, Img* out);
     bool make_image(int w, int h, DkImageFormat fmt, std::uint32_t flags, int levels, std::vector<Chunk>* pool, Img* out);
@@ -134,18 +159,50 @@ private:
     // Space in the data ring, aligned; flushes (and waits) when it is full. Null when `bytes` can never fit.
     std::uint8_t* ring(std::uint32_t bytes, std::uint32_t align, DkGpuAddr* addr);
     void bind_targets(Img* color, Img* z);
+    // Pre-transformed vertices (v, nv), or the raw attributes of `ff` / `vp` (v null); idx/ni: a triangle list, or
+    // none (pre-transformed: a plain list; raw: the draw's index description).
     void draw_internal(const gfx::NvSurface& s, const gfx::NvDrawState& st, const gfx::NvVertex* v, std::size_t nv,
-                       const std::uint32_t* idx, std::size_t ni);
+                       const std::uint32_t* idx, std::size_t ni, const gfx::NvFfDraw* ff = nullptr,
+                       const gfx::NvVpDraw* vp = nullptr);
+    // The raw draw's vertex stage: attribute ranges into the ring (storage buffer 5), the attribute block (UBO 6), the
+    // FF state or the VP program (7) and the VP state (8), each written once per distinct block per flush. False when
+    // the ring has no room (nothing is bound then).
+    bool bind_raw(const std::array<gfx::NvFfAttr, 16>& attr, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp);
+    // Ring bytes bind_raw() needs at most for this draw.
+    static std::uint32_t raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bool vp);
     bool flush();
 
     bool ok_ = false, fatal_ = false;
-    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=deko3d-first-slice", ts_status_ = "ts=off";
+    std::string err_, dev_name_ = "deko3d", bc_status_ = "bc=0 reason=closed", ts_status_ = "ts=off";
     DkDevice dev_ = nullptr;
     DkQueue queue_ = nullptr;
     DkCmdBuf cmd_ = nullptr;
     DkMemBlock code_mem_ = nullptr, cmd_mem_ = nullptr, data_mem_ = nullptr, desc_mem_ = nullptr;
-    std::uint32_t code_used_ = 0, data_used_ = 0;
-    DkShader vs_{}, fs_{};
+    std::uint32_t code_used_ = 0, data_used_ = 0, scratch_per_warp_ = 0;
+    std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
+    std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
+    DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{};
+    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true;
+    // Movie streams: per NvTexture::movie, slots chosen by pgraph::movie::pick. Images live in movie_pool_ (bump
+    // allocated, freed whole by drop_movies: when every stream went idle, or over kMovieCap).
+    static constexpr std::uint64_t kMovieCap = 64ull << 20;
+    struct MovieSlot {
+        Img im;
+        bool live = false;
+        std::uint64_t hash = 0, serial = 0;
+    };
+    struct MovieStream {
+        std::array<MovieSlot, pgraph::movie::kSlots> slot{};
+        std::uint64_t last_use = 0;
+    };
+    std::unordered_map<std::uint32_t, MovieStream> movies_;
+    std::vector<Chunk> movie_pool_;
+    std::uint64_t frames_ = 0, movie_bytes_ = 0;   // frames: presented (read() / present_surface())
+    Img* movie_texture(const gfx::NvTexture& t);
+    void drop_movies();
+    void end_frame();   // a presented frame: idle movie streams retire
+    pgraph::raw::BlockMemo memo_;   // blocks written in this flush's ring, at the addresses below (0: none)
+    DkGpuAddr ff_addr_ = 0, vpprog_addr_ = 0, vpst_addr_ = 0;
     std::unordered_map<std::string, DkShader> spec_;   // key: the 138 constants as bytes
     std::string spec_key_;
     std::vector<Chunk> target_pool_, texture_pool_;

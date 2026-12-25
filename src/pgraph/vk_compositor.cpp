@@ -12,14 +12,14 @@
 #include <type_traits>
 
 #include "../overlay/font.hpp"
+#include "../present/overlay_draw.hpp"
 
 namespace ngb::pgraph {
 
 namespace {
-constexpr int kAtlasCols = 128, kAtlasRows = 16;
-constexpr int kCells = kAtlasCols * kAtlasRows;   // 2048 glyphs of 8x16
-constexpr int kAtlasW = kAtlasCols * overlay::kGlyphW, kAtlasH = kAtlasRows * overlay::kGlyphH;
-constexpr VkDeviceSize kCellBytes = overlay::kGlyphW * overlay::kGlyphH;
+constexpr int kAtlasCols = present::kOverlayAtlasCols;   // the atlas geometry lives in src/present/overlay_draw.hpp
+constexpr int kAtlasW = present::kOverlayAtlasW, kAtlasH = present::kOverlayAtlasH;
+constexpr VkDeviceSize kCellBytes = present::kOverlayCellBytes;
 const VkImageSubresourceRange kColor = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
 
 template <class T>
@@ -28,10 +28,6 @@ T handle(std::uint64_t v) {
     else return static_cast<T>(v);
 }
 
-std::uint32_t pack(overlay::Color c) {
-    return static_cast<std::uint32_t>(c.r) | static_cast<std::uint32_t>(c.g) << 8 | static_cast<std::uint32_t>(c.b) << 16 |
-           static_cast<std::uint32_t>(c.a) << 24;
-}
 }  // namespace
 
 bool VkCompositor::fail(const char* step, VkResult r) {
@@ -129,7 +125,7 @@ bool VkCompositor::open(const VkShared& d) {
     smi.pCode = kOverlayFragSpv;
     if ((r = vk_.CreateShaderModule(dev_, &smi, nullptr, &fs_)) != VK_SUCCESS) return fail("overlay fragment shader", r);
     for (Buf& g : glyph_staging_)
-        if (!make_buffer(kCells * kCellBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g)) return false;
+        if (!make_buffer(present::kOverlayAtlasCells * kCellBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &g)) return false;
     return true;
 }
 
@@ -168,8 +164,7 @@ void VkCompositor::close() {
     atlas_ = VK_NULL_HANDLE;
     atlas_mem_ = VK_NULL_HANDLE;
     atlas_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
-    glyphs_.clear();
-    next_cell_ = 1;
+    batch_.reset();
     fmt_ = VK_FORMAT_UNDEFINED;
     dev_ = VK_NULL_HANDLE;
     qlock_ = nullptr;
@@ -347,58 +342,6 @@ VkCompositor::Target* VkCompositor::target_for(const present::GpuTarget& t) {
     return &targets_.emplace(img, tg).first->second;
 }
 
-// Atlas cell of a code point; queues its upload the first time. -1 when the glyph is empty (a space) or the atlas
-// has no free cell this frame (the glyph is skipped once; record() recycles the atlas before the next frame).
-int VkCompositor::glyph_slot(std::uint32_t cp, std::vector<std::uint32_t>* uploads) {
-    auto it = glyphs_.find(cp);
-    if (it != glyphs_.end()) return it->second;
-    std::uint8_t rows[overlay::kGlyphH];
-    overlay::glyph_rows(cp, rows);
-    bool any = false;
-    for (std::uint8_t r : rows) any = any || r != 0;
-    if (!any) {
-        glyphs_.emplace(cp, -1);
-        return -1;
-    }
-    if (next_cell_ >= kCells) return -1;
-    const int cell = next_cell_++;
-    glyphs_.emplace(cp, cell);
-    uploads->push_back(static_cast<std::uint32_t>(cell) << 21 | (cp & 0x1FFFFFu));
-    return cell;
-}
-
-void VkCompositor::build(const overlay::DrawList& dl, std::vector<Vtx>* v, std::vector<std::uint32_t>* uploads) {
-    auto quad = [&](float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, std::uint32_t c) {
-        const Vtx a{x0, y0, u0, v0, c}, b{x1, y0, u1, v0, c}, cc{x1, y1, u1, v1, c}, d{x0, y1, u0, v1, c};
-        v->insert(v->end(), {a, b, cc, a, cc, d});
-    };
-    std::string tmp;
-    for (const overlay::DrawCmd& c : dl.cmds) {
-        const std::uint32_t col = pack(c.color);
-        if (c.color.a == 0) continue;
-        if (c.type == overlay::CmdType::Rect) {
-            if (c.w <= 0 || c.h <= 0) continue;
-            quad(float(c.x), float(c.y), float(c.x + c.w), float(c.y + c.h), 0.5f, 0.5f, 0.5f, 0.5f, col);   // solid cell 0
-            continue;
-        }
-        const std::string& s = dl.string_of(c, &tmp);
-        const char* p = s.c_str();
-        const char* end = p + s.size();
-        int pen = c.x;
-        const int gw = overlay::kGlyphW * c.scale, gh = overlay::kGlyphH * c.scale;
-        while (p < end) {
-            const std::uint32_t cp = overlay::next_codepoint(&p, end);
-            const int cell = glyph_slot(cp, uploads);
-            if (cell > 0) {
-                const float u0 = float((cell % kAtlasCols) * overlay::kGlyphW), v0 = float((cell / kAtlasCols) * overlay::kGlyphH);
-                quad(float(pen), float(c.y), float(pen + gw), float(c.y + gh), u0, v0, u0 + overlay::kGlyphW,
-                     v0 + overlay::kGlyphH, col);
-            }
-            pen += gw;
-        }
-    }
-}
-
 bool VkCompositor::record(const present::GpuTarget& t, const GpuFrameHandle* src, const overlay::DrawList& dl,
                           overlay::Color clear, Filter filter, present::GpuTargetState* out, const Picture* picture) {
     if (!src) return record(t, static_cast<const GpuFrame*>(nullptr), dl, clear, filter, out, picture);
@@ -478,16 +421,13 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
 
     // 2. The overlay. Recycle the atlas when it is nearly full (cells are rewritten after the barrier below, which
     // orders the copy after every earlier frame's reads on this queue).
-    if (next_cell_ > kCells - 256) {
-        glyphs_.clear();
-        next_cell_ = 1;
-    }
+    batch_.recycle_if_nearly_full();
     std::vector<Vtx> verts;
     std::vector<std::uint32_t> uploads;
     verts.reserve(dl.cmds.size() * 6);
     const bool first = atlas_layout_ == VK_IMAGE_LAYOUT_UNDEFINED;
     if (first) uploads.push_back(0);   // cell 0: solid
-    build(dl, &verts, &uploads);
+    batch_.build(dl, &verts, &uploads);
     if (verts.empty() && uploads.empty()) return true;
     if (!make_pipeline(static_cast<VkFormat>(t.format))) return false;
     Target* tg = target_for(t);
@@ -501,11 +441,7 @@ bool VkCompositor::record(const present::GpuTarget& t, const GpuFrame* src, cons
         for (std::uint32_t u : uploads) {
             const int cell = static_cast<int>(u >> 21);
             std::uint8_t* px = static_cast<std::uint8_t*>(sb.map) + off;
-            std::uint8_t rows[overlay::kGlyphH];
-            if (cell == 0) std::memset(rows, 0xFF, sizeof rows);
-            else overlay::glyph_rows(u & 0x1FFFFFu, rows);
-            for (int y = 0; y < overlay::kGlyphH; ++y)
-                for (int x = 0; x < overlay::kGlyphW; ++x) px[y * overlay::kGlyphW + x] = (rows[y] & (0x80 >> x)) ? 255 : 0;
+            present::overlay_fill_cell(u, px);
             VkBufferImageCopy cp{};
             cp.bufferOffset = off;
             cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
