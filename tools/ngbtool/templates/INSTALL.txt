@@ -91,6 +91,11 @@ RC13 would replace rc12 (same title ID, same install). Marks: [on] on by default
         write to its save folders, so cheats never reach your saves. The game may show its own save error.
       * Kill switch: hold ZL + ZR + Minus for one second (menu open or not) to undo every cheat at once and switch the master
         off. While cheats are on, those three buttons are not passed to the game or the menu.
+  - [opt-in] Lab > "Renderer (test override)": Default / vulkan / deko3d, written to ngb-env.txt as NGB_GFX_BACKEND (restart
+    needed). The same fallback to Vulkan applies. deko3d is a test build: Vulkan stays the default.
+  - Lab > "Capture next frame": besides the .ngbcap.zst capture in capture/, the same folder now gets <capture>.ref.png (the frame as the
+    console drew it) and <capture>.settings.txt (quality, surface, counters, preset, dock state, overclock; no game data in the
+    text). The .ngbcap.zst holds game memory: never send it unless asked; the .ref.png and .settings.txt are the files to send first.
   - Help text: every row of the menu has a one-line help under the list; with large text it wraps to two lines.
   - settings.toml carries over and is upgraded in place (version 19 adds renderer and the [cheats] preferences).
 
