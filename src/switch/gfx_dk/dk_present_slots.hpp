@@ -43,6 +43,14 @@ public:
         }
         return best;
     }
+    // Presenter thread: holds the slot a frame handle names (slot i, frame seq) for sampling; false when the slot has
+    // been given to a newer frame since (the handle is stale: the presenter keeps what it shows).
+    bool hold(int i, std::uint64_t seq) {
+        std::lock_guard<std::mutex> g(mu_);
+        if (i < 0 || i >= kSlots || st_[i].state != State::Ready || st_[i].seq != seq) return false;
+        st_[i].state = State::Held;
+        return true;
+    }
     // Presenter thread: its GPU work that sampled slot i completed; the slot may be written again.
     void release(int i) {
         std::lock_guard<std::mutex> g(mu_);

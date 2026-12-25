@@ -135,6 +135,11 @@ int main() {
         std::uint64_t s2 = 0;
         check(ps.take(got, &s2) == j && s2 == seq, "the newest frame is taken");
         check(ps.take(s2, &s2) == -1, "nothing newer");
+        ps.release(j);
+        const int k = ps.acquire();
+        ps.publish(k, ++seq);
+        check(!ps.hold(k, seq - 1), "a stale handle is not held");
+        check(ps.hold(k, seq) && ps.acquire() != k, "a held slot is not written");
         ps.reset();
         check(ps.acquire() >= 0, "reset frees every slot");
     }
