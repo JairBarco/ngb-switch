@@ -625,6 +625,64 @@ int main() {
         }
     }
 
+    // Internal resolution and MSAA (scale/MSAA parity): the same streams on both backends at each setting, deko3d's frames
+    // tile for tile against Vulkan's at the same setting (both read back at the internal size).
+    if (have_vk) {
+        struct Q {
+            double scale;
+            int msaa;
+        };
+        int compared = 0, skipped = 0;
+        for (const Q q : {Q{1.5, 1}, Q{2.0, 1}, Q{1.0, 2}, Q{1.0, 4}, Q{1.5, 4}}) {
+            NvQuality nq;
+            nq.scale = q.scale;
+            nq.msaa = q.msaa;
+            dk.set_quality(nq);
+            vk.set_quality(nq);
+            // A device without this sample count (lavapipe offers 1 and 4) runs Vulkan at a lower count while the
+            // shim would ask for it anyway: no like-for-like pair, so the setting is skipped there.
+            if (vk.samples() != q.msaa) {
+                std::printf("  SKIP msaa=%d (device supports %d) at scale %.1f\n", q.msaa, vk.samples(), q.scale);
+                ++skipped;
+                continue;
+            }
+            ++compared;
+            int worst = 0, over = 0, bad = 0, n = 0, w0 = 0, h0 = 0;
+            std::string where;
+            const std::uint64_t ms0 = dks::stats().images;
+            std::vector<ngbt_nv::Stream> a = ngbt_nv::all_scenes(), b = ngbt_nv::all_scenes();
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                if (kGaps.count(a[i].name)) continue;
+                Image di, vi;
+                if (!ngbt_nv::run(a[i], dk, &di) || !ngbt_nv::run(b[i], vk, &vi)) {
+                    ++bad;
+                    where += " " + a[i].name + "(no image)";
+                    continue;
+                }
+                const CompareResult c = compare_images(di, vi, nullptr, 2);
+                if (!n) w0 = di.w, h0 = di.h;
+                ++n;
+                worst = std::max(worst, c.max_delta);
+                over += c.over_tolerance;
+                if (c.size_mismatch || c.over_tolerance > 8) {
+                    ++bad;
+                    where += " " + a[i].name + (c.size_mismatch ? "(size)" : "(" + std::to_string(c.over_tolerance) + ")");
+                    write_file_bytes("dk-vs-vk-q" + std::to_string(static_cast<int>(q.scale * 10)) + "m" + std::to_string(q.msaa) + "-" + a[i].name + "-diff.png",
+                                     encode_png(diff_image(di, vi, nullptr, 2)));
+                }
+            }
+            char t[96];
+            std::snprintf(t, sizeof t, "diff vs vulkan at scale %.1f msaa %d", q.scale, q.msaa);
+            check(bad == 0, t, "first frame " + std::to_string(w0) + "x" + std::to_string(h0) + ", images made " +
+                                   std::to_string(dks::stats().images - ms0) + ", " + std::to_string(n) + " scenes, max " + std::to_string(worst) + " over " + std::to_string(over) + where);
+        }
+        // A skipped setting is never silent: it is counted, and a run that compared none of them fails.
+        check(compared > 0, "scale/MSAA parity settings compared",
+              std::to_string(compared) + " compared, " + std::to_string(skipped) + " skipped");
+        dk.set_quality(NvQuality{});
+        vk.set_quality(NvQuality{});
+    }
+
     {   // Specialised combiners: a pack for the grid's 48 configurations; every draw takes its own program.
         Collect col;
         ngbt_nv::combiner_grid(col);
