@@ -72,6 +72,28 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
+What is new in RC13 (0.9.0-rc13, DRAFT: not released, text may change)
+--------------------------------------------------------------------
+RC13 would replace rc12 (same title ID, same install). Marks: [on] on by default; [opt-in] off unless you turn it on.
+  - [opt-in] Renderer (Settings > Graphics > Renderer, tagged EXP): Vulkan (default, the proven one) or deko3d (the Switch's
+    native graphics API, experimental: expect missing effects). A change needs a restart: "Save and restart now" appears
+    under the row and saves, closes the game and starts it again (from the homebrew menu it starts itself; from the installed
+    title, open the game again). If deko3d cannot start, or the game ends before its first picture with deko3d chosen,
+    the next start uses Vulkan by itself, writes renderer = "vulkan" in settings.toml (the old file stays as settings.toml.bak)
+    and the menu shows a notice. NGB_GFX_BACKEND in ngb-env.txt still overrides the setting (for tests).
+  - [opt-in] Cheats (Settings > Cheats). Cheats change the running game only, are off at every start (the master switch
+    "Enable cheats" is never saved) and need your own table: a file cheats.toml next to settings.toml. The package ships no
+    cheats and no addresses; docs/examples/cheats.example.toml (in the source) shows the format: one table per row,
+    [cheat_<disc hash>_<id>] with label, help, order and patch0, patch1, ... = "ADDRESS=hex bytes". Only rows for the
+    disc you run are listed; the others do not exist for that disc.
+      * While any cheat has been applied in a run, a yellow CHEAT ON badge shows in the top-right corner.
+      * "Block game saves while cheats are on" (default on): from the first applied cheat until you quit, the game cannot
+        write to its save folders, so cheats never reach your saves. The game may show its own save error.
+      * Kill switch: hold ZL + ZR + Minus for one second (menu open or not) to undo every cheat at once and switch the master
+        off. While cheats are on, those three buttons are not passed to the game or the menu.
+  - Help text: every row of the menu has a one-line help under the list; with large text it wraps to two lines.
+  - settings.toml carries over and is upgraded in place (version 19 adds renderer and the [cheats] preferences).
+
 What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
 --------------------------------------------------------------------
 RC12 REPLACES rc11 (same title ID): install it over rc11 the same way (saves, settings and the shader cache stay).
