@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../platform/check.hpp"
+#include "../platform/prof_hooks.hpp"
 #include "exports.hpp"
 #include "guest_space.hpp"
 #include "posix_vfs.hpp"
@@ -287,6 +288,24 @@ TEST(z_entry_gaps_is_a_diagnostic_off_by_default) {
     CHECK(on.log_on && on.log_line && on.summary && on.summary_prefix);
     CHECK(!after.log_on && !after.log_line && !after.summary);
     CHECK(off.result == on.result && off.result == odd.result);
+}
+
+TEST(device_wait_kind_split) {
+    // RC13 C2 (counters only): a device wait is "decode" unless the pusher waits for the renderer to take a flip; that
+    // flip wait is "uber" when a draw waits for its pipeline, "submit" while the renderer submits (either the render
+    // thread or the split's record thread), else "flip".
+    using namespace ngb::prof;
+    CHECK(boot::device_wait_kind_of(false, kPipeWait, kSubmit) == boot::kDevWaitDecode);
+    CHECK(boot::device_wait_kind_of(true, kRenderIdle, kRenderIdle) == boot::kDevWaitFlip);
+    CHECK(boot::device_wait_kind_of(true, kRecord, kTexture) == boot::kDevWaitFlip);
+    CHECK(boot::device_wait_kind_of(true, kPipeWait, kRenderIdle) == boot::kDevWaitUber);
+    CHECK(boot::device_wait_kind_of(true, kRenderIdle, kPipeWait) == boot::kDevWaitUber);
+    CHECK(boot::device_wait_kind_of(true, kPipeWait, kSubmit) == boot::kDevWaitUber);
+    CHECK(boot::device_wait_kind_of(true, kSubmit, kRenderIdle) == boot::kDevWaitSubmit);
+    CHECK(boot::device_wait_kind_of(true, kRenderIdle, kSubmit) == boot::kDevWaitSubmit);
+    CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitDecode), "decode") == 0);
+    CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitSubmit), "submit") == 0);
+    CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitKinds), "?") == 0);
 }
 
 TEST(device_hold_default_and_kill_switch) {

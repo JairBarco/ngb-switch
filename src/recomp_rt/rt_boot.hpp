@@ -148,6 +148,13 @@ constexpr int64_t kDeviceHoldDefaultMs = 5;
 // 0..1000 = that many ms (0 = never hold: the clock moves on at once, which is NOT the old behaviour). Anything else:
 // the default, and `why` says so. Returns sched::Config::device_hold_ns (-1 = no cap).
 int64_t device_hold_ns_from_env(const char* v, std::string* why);
+// RC13 C2 (counters only): what a device wait (guest time held behind the async pusher) is waiting on, for
+// sched::Config::device_wait_kind. Decode = the pusher is parsing; the other three = the pusher waits for the renderer
+// to take a flip (after_flip), split by the renderer's phase at that moment (prof_hooks.hpp g_render/g_record: a draw
+// waiting for its pipeline to compile, a queue submit, anything else).
+enum DeviceWaitKind : int { kDevWaitDecode = 0, kDevWaitFlip, kDevWaitUber, kDevWaitSubmit, kDevWaitKinds };
+int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase);
+const char* device_wait_kind_name(int kind);   // "decode", "flip", "uber", "submit"
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
 // Where guest time came from (the console diag's GUEST_CLOCK line, RC12 3.1): guest ns now, ns it jumped while the
