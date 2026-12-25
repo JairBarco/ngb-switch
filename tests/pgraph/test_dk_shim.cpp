@@ -333,6 +333,11 @@ int main() {
     }
 #endif
 
+    {   // The memory ledger hook: the command and data blocks while open, nothing once closed.
+        const ngb::pgraph::GpuMemoryBlocks mb = dk.memory_blocks();
+        check(mb.valid && mb.cmd > 0 && mb.data > 0 && mb.cmd + mb.data == dk.ring_bytes(), "memory_blocks: command and data blocks",
+              "cmd " + std::to_string(mb.cmd) + " data " + std::to_string(mb.data));
+    }
     const dks::Stats st = dks::stats();
     check(!dk.fatal() && st.errors == 0, "no stand-in errors from the renderer", st.last_error);
     check(st.hazards == 0, "no draw samples a target written since the last image barrier", std::to_string(st.hazards));
@@ -343,6 +348,7 @@ int main() {
                 static_cast<unsigned long long>(st.pipelines), static_cast<unsigned long long>(st.images),
                 static_cast<unsigned long long>(st.cmd_bytes_peak), static_cast<unsigned long long>(st.uninit_descriptors), gaps);
     dk.close();
+    check(!dk.memory_blocks().valid, "memory_blocks: nothing once closed");
     detector_tests();
     std::printf("dk_shim: %s\n", g_failed ? "FAIL" : "ok");
     return g_failed ? 1 : 0;
