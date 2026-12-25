@@ -6,8 +6,9 @@
 // the pipeline cache and prewarm, memory budgets, counters, and the presented frame kept on the GPU.
 //
 // Backends: VkNvRenderer (vk_renderer.hpp; NXVK on the console, MoltenVK or lavapipe on a host) is the one that ships.
-// A deko3d backend (Switch-native) is opt-in (NGB_GFX_BACKEND=deko3d) and falls back to Vulkan when it is not built
-// in or fails to open: choose_gpu_backend() below is the single place that decides.
+// A deko3d backend (Switch-native) is the default where it is built in (kDeko3dByDefault) and falls back to Vulkan when
+// it is not built in or fails to open; NGB_GFX_BACKEND=vulkan keeps Vulkan. choose_gpu_backend() below is the single
+// place that decides.
 //
 // No Vulkan (or any graphics API) type in this header: handles cross it as integers (GpuFrameHandle).
 #pragma once
@@ -39,11 +40,22 @@ struct GpuBackendChoice {
     bool requested_deko3d = false;
     const char* note = nullptr;
 };
-// `env`: the value of NGB_GFX_BACKEND (null or empty: the default, Vulkan). "deko3d" selects the native backend when
-// `deko3d_built`; anything else, and deko3d in a build without it, is Vulkan.
+// RC13 default flip (founder's go only): with no NGB_GFX_BACKEND a build with deko3d starts on it (and falls back to
+// Vulkan when it does not open). Revert: false (Vulkan by default, deko3d opt-in as in RC12).
+constexpr bool kDeko3dByDefault = true;
+
+// `env`: the value of NGB_GFX_BACKEND (null or empty: the default, kDeko3dByDefault). "deko3d" selects the native
+// backend when `deko3d_built`; "vulkan", anything else, and deko3d in a build without it, is Vulkan.
 inline GpuBackendChoice choose_gpu_backend(const char* env, bool deko3d_built) {
     GpuBackendChoice c;
-    if (!env || !*env || std::strcmp(env, "vulkan") == 0) return c;
+    if (!env || !*env) {
+        if (kDeko3dByDefault && deko3d_built) {   // logged as requested=deko3d (GFX_BACKEND), as an explicit ask is
+            c.kind = GpuBackendKind::Deko3d;
+            c.requested_deko3d = true;
+        }
+        return c;
+    }
+    if (std::strcmp(env, "vulkan") == 0) return c;
     if (std::strcmp(env, "deko3d") == 0) {
         c.requested_deko3d = true;
         if (deko3d_built)

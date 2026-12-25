@@ -22,9 +22,13 @@ int main() {
     using ngb::pgraph::choose_gpu_backend;
     using ngb::pgraph::GpuBackendKind;
     for (const bool built : {false, true}) {
-        for (const char* v : {static_cast<const char*>(nullptr), "", "vulkan"}) {
+        const auto ex = choose_gpu_backend("vulkan", built);
+        check(ex.kind == GpuBackendKind::Vulkan && !ex.requested_deko3d && !ex.note, "NGB_GFX_BACKEND=vulkan: vulkan, silently");
+        for (const char* v : {static_cast<const char*>(nullptr), ""}) {
             const auto c = choose_gpu_backend(v, built);
-            check(c.kind == GpuBackendKind::Vulkan && !c.requested_deko3d && !c.note, "default is vulkan, silently");
+            const bool dk = ngb::pgraph::kDeko3dByDefault && built;
+            check(c.kind == (dk ? GpuBackendKind::Deko3d : GpuBackendKind::Vulkan) && c.requested_deko3d == dk && !c.note,
+                  "default: deko3d where built in (kDeko3dByDefault), else vulkan, silently");
         }
         const auto bad = choose_gpu_backend("opengl", built);
         check(bad.kind == GpuBackendKind::Vulkan && !bad.requested_deko3d && bad.note, "unknown value: vulkan with a note");
@@ -69,8 +73,18 @@ int main() {
               "the forced failure is logged");
         line = "x";
         line.clear();
-        check(!open_native_backend(choose_gpu_backend(nullptr, true), false, failing, &line) && calls == 1 && line.empty(),
-              "unset: nothing opened, nothing logged");
+        check(!open_native_backend(choose_gpu_backend("vulkan", true), false, failing, &line) && calls == 1 && line.empty(),
+              "NGB_GFX_BACKEND=vulkan: nothing opened, nothing logged");
+        if (ngb::pgraph::kDeko3dByDefault) {   // unset in a deko3d build: tried first, Vulkan when it fails, logged
+            check(!open_native_backend(choose_gpu_backend(nullptr, true), false, failing, &line) && calls == 2 &&
+                      line.find("fallback=vulkan active=vulkan") != std::string::npos,
+                  "unset: deko3d tried by default, falls back to vulkan, logged");
+            --calls;
+            line.clear();
+        } else {
+            check(!open_native_backend(choose_gpu_backend(nullptr, true), false, failing, &line) && calls == 1 && line.empty(),
+                  "unset: nothing opened, nothing logged");
+        }
         check(!open_native_backend(missing, false, failing, &line) && calls == 1 && line.find("not built in") != std::string::npos,
               "deko3d asked for in a build without it: vulkan, with the note");
     }
