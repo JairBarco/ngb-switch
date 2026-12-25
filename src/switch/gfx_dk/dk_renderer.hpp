@@ -145,6 +145,12 @@ public:
     std::uint64_t texture_budget() const override { return tex_budget_; }
     std::uint64_t texture_bytes() const override { return tex_bytes_; }
     std::uint64_t ring_bytes() const override { return kDataBytes + kCmdBytes; }
+    // The memory ledger's gpu_cmd / gpu_data rows: the command memory block and the data block the draws read (both
+    // made at open, whole; constant while open). Textures and targets stay in texture_bytes() / target_bytes().
+    pgraph::GpuMemoryBlocks memory_blocks() const override {
+        if (!ok_) return {};
+        return pgraph::GpuMemoryBlocks{kCmdBytes, kDataBytes, true};
+    }
     std::uint64_t target_bytes() const override { return target_bytes_; }
     const pgraph::GpuWorkCounters& work() const override { return work_; }
     // NGB_PGRAPH_GPU_PASSES=1 (read at open): per-pass GPU time from timestamp reports, the same segments and tables
