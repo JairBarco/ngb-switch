@@ -69,6 +69,30 @@ int main() {
     std::vector<DrawRecord> shorter(merged.begin(), merged.begin() + 2);
     check(!merge_raw(&shorter, ids.records()), "a count mismatch does not merge");
 
+    // Review fixes: an empty draw and an all-NaN-w draw have no clip statistics (n/a, not small_w).
+    DrawProbe e(nullptr, DrawProbe::Options{});
+    e.draw(s, NvDrawState(), {});
+    e.draw(s, NvDrawState(), {v(0, 0, nan), v(1, 0, nan), v(0, 1, nan)});
+    check(e.records().size() == 2 && !e.records()[0].has_clip && !e.records()[0].small_w && !e.records()[1].has_clip &&
+              !e.records()[1].small_w && e.records()[1].nan_inf > 0,
+          "empty / all-NaN-w draws: no clip statistics, not small_w");
+    check(report_line(e.records()[0]).find("min_abs_w=n/a") != std::string::npos, "report says n/a");
+    // --guardband: positive finite numbers only.
+    float g = 0;
+    check(parse_guardband("8", &g) && g == 8.0f && parse_guardband("2.5", &g) && g == 2.5f, "guard band values");
+    check(!parse_guardband("0", &g) && !parse_guardband("-4", &g) && !parse_guardband("8x", &g) && !parse_guardband("abc", &g) &&
+              !parse_guardband("", &g) && !parse_guardband("inf", &g) && !parse_guardband("nan", &g),
+          "bad guard band values refused");
+    // merge_raw: per-draw alignment (surface, size, triangles), not only the count.
+    {
+        std::vector<DrawRecord> st2 = p.records(), raw2 = ids.records();
+        check(merge_raw(&st2, raw2), "aligned passes merge");
+        raw2[2].surface = 0x9999;
+        std::vector<DrawRecord> st3 = p.records();
+        std::size_t bad = 99;
+        check(!merge_raw(&st3, raw2, &bad) && bad == 2 && st3[2].kind == p.records()[2].kind, "a per-draw mismatch is caught and nothing merges");
+    }
+
     std::uint64_t a = 0, b = 0;
     check(parse_range("12", &a, &b) && a == 12 && b == 12 && parse_range("3-9", &a, &b) && a == 3 && b == 9, "ranges");
     check(!parse_range("9-3", &a, &b) && !parse_range("x", &a, &b) && !parse_range("", &a, &b), "bad ranges refused");

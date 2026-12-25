@@ -41,7 +41,7 @@ struct DrawRecord {
     std::uint32_t surface = 0;
     int sw = 0, sh = 0;
     std::uint32_t vertices = 0, triangles = 0, idx_min = 0, idx_max = 0;
-    bool has_clip = false;     // clip-space statistics below are valid
+    bool has_clip = false;     // clip-space statistics below are valid (false too when no vertex has a finite w)
     float min_abs_w = 0, max_ndc_x = 0, max_ndc_y = 0;
     std::uint32_t nan_inf = 0, denorm = 0;
     bool small_w = false, outside = false;
@@ -56,12 +56,21 @@ struct DrawRecord {
 };
 
 inline std::string report_line(const DrawRecord& d) {
-    char b[512];
+    char b[512], w[64], nx[32], ny[32];
+    if (d.has_clip) {   // n/a without clip statistics (raw draws, or no vertex with a finite w)
+        std::snprintf(w, sizeof w, "%.6g", d.min_abs_w);
+        std::snprintf(nx, sizeof nx, "%.4g", d.max_ndc_x);
+        std::snprintf(ny, sizeof ny, "%.4g", d.max_ndc_y);
+    } else {
+        std::snprintf(w, sizeof w, "n/a");
+        std::snprintf(nx, sizeof nx, "n/a");
+        std::snprintf(ny, sizeof ny, "n/a");
+    }
     std::snprintf(b, sizeof b,
-                  "draw=%llu kind=%c surf=0x%x %dx%d verts=%u tris=%u idx=%u..%u clip=%d min_abs_w=%.6g max_ndc_x=%.4g "
-                  "max_ndc_y=%.4g nan_inf=%u denorm=%u vp=%016llx path=%s blend=%d:%x/%x/%x depth=%d:%u:%d shadow=%d flags=%s%s%s",
+                  "draw=%llu kind=%c surf=0x%x %dx%d verts=%u tris=%u idx=%u..%u clip=%d min_abs_w=%s max_ndc_x=%s "
+                  "max_ndc_y=%s nan_inf=%u denorm=%u vp=%016llx path=%s blend=%d:%x/%x/%x depth=%d:%u:%d shadow=%d flags=%s%s%s",
                   static_cast<unsigned long long>(d.index), d.kind, d.surface, d.sw, d.sh, d.vertices, d.triangles, d.idx_min,
-                  d.idx_max, d.has_clip ? 1 : 0, d.min_abs_w, d.max_ndc_x, d.max_ndc_y, d.nan_inf, d.denorm,
+                  d.idx_max, d.has_clip ? 1 : 0, w, nx, ny, d.nan_inf, d.denorm,
                   static_cast<unsigned long long>(d.vp_hash), d.path.empty() ? "-" : d.path.c_str(), d.blend ? 1 : 0, d.sfactor,
                   d.dfactor, d.equation, d.depth_test ? 1 : 0, d.depth_func, d.depth_write ? 1 : 0, d.shadow_stages,
                   d.small_w ? "small_w," : "", d.outside ? "guardband," : "", d.nan_inf ? "nan," : "");
@@ -83,6 +92,17 @@ inline bool parse_range(const char* s, std::uint64_t* a, std::uint64_t* b) {
         if (end == t) return false;
     }
     return *end == '\0' && *b >= *a;
+}
+
+// --guardband: a finite positive NDC extent; false (the caller refuses the run) for anything else, so a typo cannot
+// turn into 0 and flag every draw.
+inline bool parse_guardband(const char* s, float* out) {
+    if (!s || !*s) return false;
+    char* end = nullptr;
+    const double v = std::strtod(s, &end);
+    if (end == s || *end != '\0' || !std::isfinite(v) || v <= 0 || v > 1e30) return false;
+    *out = static_cast<float>(v);
+    return true;
 }
 
 class DrawProbe final : public NvRenderer {
@@ -162,8 +182,8 @@ public:
 
     // Clip-space statistics of the vertices `idx` names (all of them when null).
     static void clip_stats(const std::vector<NvVertex>& v, const std::vector<std::uint32_t>* idx, DrawRecord* r) {
-        r->has_clip = true;
         r->min_abs_w = std::numeric_limits<float>::infinity();
+        std::uint32_t finite_w = 0;
         auto one = [&](const NvVertex& x) {
             for (float c : x.pos) {
                 if (!std::isfinite(c)) ++r->nan_inf;
@@ -171,6 +191,7 @@ public:
             }
             const float w = x.pos[3];
             if (!std::isfinite(w)) return;
+            ++finite_w;
             r->min_abs_w = std::min(r->min_abs_w, std::fabs(w));
             if (w != 0.0f) {
                 r->max_ndc_x = std::max(r->max_ndc_x, std::fabs(x.pos[0] / w));
@@ -183,7 +204,9 @@ public:
         } else {
             for (const NvVertex& x : v) one(x);
         }
-        if (!std::isfinite(r->min_abs_w)) r->min_abs_w = 0;
+        // No vertex (an empty draw) or none with a finite w: no clip statistics, so nothing is flagged small_w.
+        r->has_clip = finite_w > 0;
+        if (!r->has_clip) r->min_abs_w = r->max_ndc_x = r->max_ndc_y = 0;
     }
 
 private:
@@ -226,10 +249,23 @@ private:
     std::uint64_t next_ = 0;
 };
 
-// Merges a record-only raw pass (kinds, program hashes) into a stats pass, by draw index; a count mismatch leaves the
-// stats pass as it is and returns false.
-inline bool merge_raw(std::vector<DrawRecord>* stats, const std::vector<DrawRecord>& raw) {
-    if (stats->size() != raw.size()) return false;
+// Merges a record-only raw pass (kinds, program hashes) into a stats pass, by draw index. The two passes must line up
+// draw for draw: the same count, and per draw the same surface, size and triangle count (both passes see the same
+// index list). Any mismatch leaves the stats pass as it is and returns false (*bad: the first index that differs).
+inline bool merge_raw(std::vector<DrawRecord>* stats, const std::vector<DrawRecord>& raw, std::size_t* bad = nullptr) {
+    const std::size_t n = std::min(stats->size(), raw.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const DrawRecord& a = (*stats)[i];
+        const DrawRecord& b = raw[i];
+        if (a.surface != b.surface || a.sw != b.sw || a.sh != b.sh || a.triangles != b.triangles) {
+            if (bad) *bad = i;
+            return false;
+        }
+    }
+    if (stats->size() != raw.size()) {
+        if (bad) *bad = n;
+        return false;
+    }
     for (std::size_t i = 0; i < raw.size(); ++i) {
         if (raw[i].kind == 'f' || raw[i].kind == 'v') (*stats)[i].kind = raw[i].kind;
         (*stats)[i].vp_hash = raw[i].vp_hash;
@@ -270,6 +306,7 @@ struct ProbedRun {
     std::vector<DrawRecord> recs;
     std::uint64_t flips = 0, flagged = 0;
     bool merged = false, ok = true;
+    std::size_t mismatch = 0;   // !merged: the first draw where the raw pass does not line up
 };
 inline ProbedRun run_probed(const NvCapture& c, NvRenderer& target, int passes, Kelvin::ShadowPolicy policy,
                             DrawProbe::Options opt, bool dump, std::uint64_t dump_a, std::uint64_t dump_b, const std::string& out,
@@ -292,12 +329,15 @@ inline ProbedRun run_probed(const NvCapture& c, NvRenderer& target, int passes, 
     pr.recs = probe.records();
     DrawProbe ids(nullptr, DrawProbe::Options{true, opt.guardband});
     nv_capture_replay(c, ids, passes, policy, [](const NvSurface&) {});
-    pr.merged = merge_raw(&pr.recs, ids.records());
+    pr.merged = merge_raw(&pr.recs, ids.records(), &pr.mismatch);
     std::string rep = "# per-draw report (tests/gfx/draw_probe.hpp): transform=";
     rep += opt.raw ? "raw (no clip statistics for raw draws)" : "cpu";
-    char h[160];
-    std::snprintf(h, sizeof h, " guardband=%g small_w=%g raw_merge=%s\n", opt.guardband, kSmallW,
-                  pr.merged ? "ok" : "count-mismatch (kinds/vp hashes not merged)");
+    char h[200];
+    if (pr.merged)
+        std::snprintf(h, sizeof h, " guardband=%g small_w=%g raw_merge=ok\n", opt.guardband, kSmallW);
+    else
+        std::snprintf(h, sizeof h, " guardband=%g small_w=%g raw_merge=mismatch at draw %zu (kinds/vp hashes not merged)\n",
+                      opt.guardband, kSmallW, pr.mismatch);
     rep += h;
     for (const DrawRecord& d : pr.recs) {
         rep += report_line(d) + "\n";

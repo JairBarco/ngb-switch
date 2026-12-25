@@ -87,7 +87,11 @@ int main(int argc, char** argv) {
         ok = vk.read(s, &img) && write_file_bytes(std::string(out) + name, encode_png(img)) && ok;
         if (n == 1) first = img;
     };
-    const float guard = static_cast<float>(std::atof(arg(argc, argv, "--guardband", "8")));
+    float guard = 8.0f;
+    if (!ngbt_probe::parse_guardband(arg(argc, argv, "--guardband", "8"), &guard)) {
+        std::fprintf(stderr, "vk-replay: --guardband wants a positive number (NDC)\n");
+        return 2;
+    }
     if (const char* dr = arg(argc, argv, "--diff-draws")) {   // CPU reference vs Vulkan, draw by draw
         std::uint64_t a = 0, b = 0;
         if (!ngbt_probe::parse_range(dr, &a, &b)) {
@@ -162,7 +166,7 @@ int main(int argc, char** argv) {
         const ngbt_probe::ProbedRun pr = ngbt_probe::run_probed(c, vk, passes, policy, po, dd != nullptr, da, db, out, path, present);
         vk.wait_pipelines();
         std::printf("vk-replay: report %s/draws.txt draws=%zu flagged=%llu raw_merge=%s flips=%llu%s\n", out, pr.recs.size(),
-                    static_cast<unsigned long long>(pr.flagged), pr.merged ? "ok" : "count-mismatch",
+                    static_cast<unsigned long long>(pr.flagged), pr.merged ? "ok" : "mismatch",
                     static_cast<unsigned long long>(pr.flips), pr.ok && ok ? "" : " (write FAIL)");
         return pr.ok && ok && pr.flips ? 0 : 1;
     }

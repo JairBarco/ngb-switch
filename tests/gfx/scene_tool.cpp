@@ -103,11 +103,14 @@ int replay(int argc, char** argv) {
     for (int i = 2; i < argc; ++i) report = report || std::strcmp(argv[i], "--report") == 0;
     if (report) {
         ngbt_probe::DrawProbe::Options po;
-        po.guardband = static_cast<float>(std::atof(arg(argc, argv, "--guardband", "8")));
+        if (!ngbt_probe::parse_guardband(arg(argc, argv, "--guardband", "8"), &po.guardband)) {
+            std::fprintf(stderr, "replay: --guardband wants a positive number (NDC)\n");
+            return 2;
+        }
         const ngbt_probe::ProbedRun pr =
             ngbt_probe::run_probed(c, r, passes, policy, po, dump, da, db, out, [] { return std::string("cpu"); }, present);
         std::printf("replay: report %s/draws.txt draws=%zu flagged=%llu raw_merge=%s flips=%llu%s\n", out, pr.recs.size(),
-                    static_cast<unsigned long long>(pr.flagged), pr.merged ? "ok" : "count-mismatch",
+                    static_cast<unsigned long long>(pr.flagged), pr.merged ? "ok" : "mismatch",
                     static_cast<unsigned long long>(pr.flips), pr.ok && ok ? "" : " (write FAIL)");
         return pr.ok && ok && pr.flips ? 0 : 1;
     }
