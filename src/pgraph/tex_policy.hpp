@@ -18,6 +18,12 @@ inline const std::vector<std::uint8_t>& level_data(const gfx::NvTexture& t, int 
     return t.bc ? t.blocks[static_cast<std::size_t>(l)] : t.level(l);
 }
 
+// NGB_PGRAPH_MOVIE=0 turns the movie-frame path off (Kelvin then hashes and decodes rewritten buffers as textures).
+inline bool movie_allowed_from_env() {
+    const char* e = std::getenv("NGB_PGRAPH_MOVIE");
+    return !(e && e[0] == '0');
+}
+
 // Bytes level `l` must hold: 4x4 blocks of 8 (BC1) or 16 (BC2, BC3) bytes, else 4 per texel.
 inline std::size_t level_bytes(const gfx::NvTexture& t, int l) {
     const std::size_t w = static_cast<std::size_t>(t.level_w(l)), h = static_cast<std::size_t>(t.level_h(l));

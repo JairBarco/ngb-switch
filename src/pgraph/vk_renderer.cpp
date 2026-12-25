@@ -500,10 +500,7 @@ bool VkNvRenderer::init_common() {
     // into a sampled BC image are core 1.0 (every format with SAMPLED_IMAGE accepts vkCmdCopyBufferToImage). So it is
     // required only when the driver reports any TRANSFER bit for the format.
     bc_allowed_ = tex::bc_allowed_from_env();
-    {
-        const char* e = std::getenv("NGB_PGRAPH_MOVIE");
-        movie_ok_ = !(e && e[0] == '0');
-    }
+    movie_ok_ = tex::movie_allowed_from_env();
     if (env_off("NGB_PGRAPH_ANISO_TITLE")) aniso_title_ = false;   // A/B: ignore the title's per-texture max anisotropy
     // GFX-12 (ADR 0028 amendment 4): NGB_PGRAPH_GPU_VP=1 runs transform programs on the GPU, =0 on the CPU interpreter
     // (host harness and console ngb-env.txt); unset keeps kDefaultGpuVp.
@@ -3017,31 +3014,24 @@ VkNvRenderer::Img* VkNvRenderer::texture(const std::shared_ptr<const gfx::NvText
 // The ring is 3 images (one being recorded, two on the GPU) and 4 with three command contexts (three on the GPU), so a
 // steady 1-submit-per-frame movie always finds an idle slot and never makes an image after the first frames.
 VkNvRenderer::MovieSlot* VkNvRenderer::movie_slot(const gfx::NvTexture& t) {
-    if (t.levels() != 1 || t.rgba.size() != static_cast<std::size_t>(t.w) * t.h * 4) return nullptr;
+    if (!movie::accepts(t)) return nullptr;
     MovieStream& ms = movies_[t.movie];
     ms.last_use = flips_;
-    const std::size_t ring = std::min<std::size_t>(kMovieSlots, static_cast<std::size_t>(std::max(2, contexts_ + 1)));
-    MovieSlot* pick = nullptr;
+    const std::size_t ring = movie::ring_size(contexts_);
+    movie::Slot st[kMovieSlots];
     for (std::size_t k = 0; k < ring; ++k) {
-        MovieSlot& sl = ms.slot[k];
-        if (sl.im.img && sl.hash == t.hash) {
-            ++work_.movie_hits;
-            sl.im.last_use = flips_;
-            sl.im.serial = submits_ + 1;
-            return &sl;
-        }
+        const MovieSlot& sl = ms.slot[k];
+        st[k] = movie::Slot{sl.im.img != VK_NULL_HANDLE, sl.hash, sl.im.serial, sl.im.w, sl.im.h};
     }
-    auto older = [](const MovieSlot* a, const MovieSlot& b) { return !a || b.im.serial < a->im.serial; };
-    for (std::size_t k = 0; k < ring; ++k) {   // idle and the right size first
-        MovieSlot& sl = ms.slot[k];
-        if (sl.im.img && sl.im.serial <= completed_ && sl.im.w == t.w && sl.im.h == t.h && older(pick, sl)) pick = &sl;
+    const movie::Pick mp = movie::pick(st, ring, t.hash, t.w, t.h, completed_);
+    MovieSlot* pick = &ms.slot[static_cast<std::size_t>(mp.index)];
+    if (mp.hit) {
+        ++work_.movie_hits;
+        pick->im.last_use = flips_;
+        pick->im.serial = submits_ + 1;
+        return pick;
     }
-    for (std::size_t k = 0; !pick && k < ring; ++k)   // then an empty slot
-        if (!ms.slot[k].im.img) pick = &ms.slot[k];
-    if (!pick)   // then the oldest (retired below)
-        for (std::size_t k = 0; k < ring; ++k)
-            if (older(pick, ms.slot[k])) pick = &ms.slot[k];
-    if (pick->im.img && (pick->im.serial > completed_ || pick->im.w != t.w || pick->im.h != t.h)) {
+    if (mp.retire) {
         movie_bytes_ -= std::min(movie_bytes_, static_cast<std::uint64_t>(pick->im.alloc));
         retire(pick->im);
     }
@@ -3336,7 +3326,7 @@ VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
 // At a flip: streams not drawn for kMovieIdle flips give their images back (retired: freed once the GPU is done).
 void VkNvRenderer::evict_movies(bool all) {
     for (auto it = movies_.begin(); it != movies_.end();) {
-        if (all || it->second.last_use + kMovieIdle < flips_) {
+        if (all || movie::idle(it->second.last_use, flips_)) {
             for (MovieSlot& sl : it->second.slot)
                 for (Img* im : {&sl.im, &sl.up})
                     if (im->img) {
