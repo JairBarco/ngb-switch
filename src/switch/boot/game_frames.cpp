@@ -315,7 +315,8 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
         pgraph::GpuBackend* raw = impl_->gpu_backend();
         Impl* im = impl_.get();
         auto cb = o.memory_sample;
-        im->sample_memory = [raw, im, cb](const Impl::FlipSnap& fs) {
+        auto cb_blocks = o.memory_blocks_sample;
+        im->sample_memory = [raw, im, cb, cb_blocks](const Impl::FlipSnap& fs) {
             if (im->kind_now.load(std::memory_order_relaxed) != Kind::Vulkan) return;   // after an R-06 fallback
             const auto& w = raw->work();
             im->tex_bytes.store(raw->texture_bytes(), std::memory_order_relaxed);
@@ -413,6 +414,10 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
             im->pc_queue.store(ps.spec_requested > done ? ps.spec_requested - done : 0, std::memory_order_relaxed);
             im->pc_valid.store(true, std::memory_order_relaxed);
             if (cb) cb(raw->ring_bytes(), raw->target_bytes(), raw->texture_bytes());
+            if (cb_blocks) {
+                const pgraph::GpuMemoryBlocks b = raw->memory_blocks();
+                if (b.valid) cb_blocks(b.cmd, b.data);
+            }
         };
     }
     impl_->renderer_error = [](const gfx::NvRenderer& r) {
