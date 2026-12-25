@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "xbox_pad_bridge.hpp"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace ngb::platform {
@@ -67,6 +68,20 @@ bool xid_parse_rumble(const std::uint8_t* rep, std::size_t n, std::uint16_t& lef
     return true;
 }
 
+namespace {
+int16_t larger(int16_t a, int16_t b) { return std::abs(static_cast<int>(b)) > std::abs(static_cast<int>(a)) ? b : a; }
+}  // namespace
+
+void merge_pad(XboxPad& dst, const XboxPad& add) {
+    dst.buttons = static_cast<uint16_t>(dst.buttons | add.buttons);
+    for (int i = 0; i < XA_COUNT; ++i)
+        if (add.analog[i] > dst.analog[i]) dst.analog[i] = add.analog[i];
+    dst.lx = larger(dst.lx, add.lx);
+    dst.ly = larger(dst.ly, add.ly);
+    dst.rx = larger(dst.rx, add.rx);
+    dst.ry = larger(dst.ry, add.ry);
+}
+
 XboxPadBridge::XboxPadBridge() {
     const XboxPad neutral;
     std::uint32_t w[kWords];
@@ -83,6 +98,7 @@ void XboxPadBridge::publish(int port, const SwitchPadState& in, bool connected, 
     if (connected && !block) {
         pad = map_pad(in, cfg);
         if (port == 0 && inject_ && inject_(inject_user_)) pad.buttons |= XB_START;
+        if (pad_inject_) merge_pad(pad, pad_inject_(pad_inject_user_, port));
     }
     std::uint32_t w[kWords];
     pack(pad, w);

@@ -35,7 +35,8 @@ tap down                   open=1 page=General focus="Game language" pending=0 d
 tap down                   open=1 page=General focus="Profile in use" pending=0 dirty=1 applies=7 saves=0 game=0x880 paused=1
 tap down                   open=1 page=General focus="Master volume" pending=0 dirty=1 applies=7 saves=0 game=0x880 paused=1
 tap left                   open=1 page=General focus="Master volume" pending=0 dirty=1 applies=8 saves=0 game=0x880 paused=1
--- Save page (past Lab and Info): Save to file
+-- Save page (past Cheats, Lab and Info): Save to file
+tap zr                     open=1 page=Cheats focus="Continue" pending=0 dirty=1 applies=8 saves=0 game=0x880 paused=1
 tap zr                     open=1 page=Lab focus="Experiments: A/B switches for test runs (ngb-env.txt)" pending=0 dirty=1 applies=8 saves=0 game=0x880 paused=1
 tap zr                     open=1 page=Info focus="Console mode" pending=0 dirty=1 applies=8 saves=0 game=0x880 paused=1
 tap zr                     open=1 page=Save focus="Save to file" pending=0 dirty=1 applies=8 saves=0 game=0x880 paused=1

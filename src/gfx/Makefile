@@ -15,7 +15,10 @@ LIB_SRC := hash.cpp render_scale.cpp frame_stats.cpp frame_pacer.cpp rate_select
            nv_vertex_program.cpp nv_texture.cpp nv_renderer.cpp kelvin.cpp nv_capture.cpp
 LIB_HDR := $(wildcard *.hpp)
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC))
-TESTS := test_render_scale test_dyn_res test_movie_cap test_stable30 test_gpu_pass_prof test_under30 test_gpu_spikes test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget test_capture
+TESTS := test_render_scale test_dyn_res test_movie_cap test_stable30 test_gpu_pass_prof test_under30 test_gpu_spikes test_frame_pacer test_pipeline_cache test_combiner test_scene test_kelvin test_gpu_mem test_vtx_index test_shadow_pcf_budget test_capture test_guard_clip
+
+# R4 transform A/B switches (transform_ab.hpp); generic test_% rule.
+TESTS += test_transform_ab
 
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
@@ -35,6 +38,9 @@ $(BUILD)/test_combiner: $(T)/test_combiner.cpp $(BUILD)/obj/glsl_mini.o $(BUILD)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/obj/glsl_mini.o $(BUILD)/libngbgfx.a -o $@
 
 $(BUILD)/test_kelvin: $(T)/test_kelvin.cpp $(T)/nv_streams.hpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
+
+$(BUILD)/test_guard_clip: $(T)/test_guard_clip.cpp $(T)/nv_streams.hpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)
 	$(CXX) $(CXXFLAGS) $< $(BUILD)/libngbgfx.a -o $@
 
 $(BUILD)/test_gpu_mem: $(T)/test_gpu_mem.cpp $(T)/nv_streams.hpp $(BUILD)/libngbgfx.a $(T)/test_util.hpp $(LIB_HDR)

@@ -270,3 +270,26 @@ config, CI: no runtime behaviour).
 ### Top 10 for small PR lanes (low risk, no runtime change, can start NOW)
 
 R01, R02, R04, R05, R06, R12 (triage), R28, R29, R03, R07. Ordered next once RC13 is out and "stable" is said: R08, R09, R10, R15, R13.
+
+### Status (2026-12-25, RC13 cycle)
+
+PR numbers are GitHub PRs; "open" = not merged when this table was written.
+
+| id | state | PR / note |
+|----|-------|-----------|
+| R01 | done | #420 (report mode; CI never fails on it; flip to `--enforce` once the baseline is understood) |
+| R02 | done | #419 |
+| R03 | not done | needs the founder's OK on committing the Sonar key |
+| R04 | done | #421; regenerated in #470 (open) |
+| R05, R06 | done | #425 |
+| R07 | open | #456 (`present/game_profile.hpp`) |
+| R08 | open | #462 (`devices/ram_view.hpp`, identity card/fight/movie + TSan devices) |
+| R09 | dropped | the checker does not flag `gfx` -> `settings`; moving `quality_map.hpp` / `effective_state.hpp` to `present` only swaps it for a `pgraph/host_frames.cpp` -> `present` edge. Revisit with R16 |
+| R10 | held | large folder move; waits until the PR queue drains |
+| R12 | done | live SonarCloud query cleared in #463 (open); the older export was stale |
+| R13, R15 | held | menu/settings registry; waits for the UI PRs (#434-#451) to merge (golden churn) |
+| R16 | started | `Compositor` interface (#430, merged), `GpuFrameHandle` kind + aux (#461), `DisplayStack::gpu_fatal()/frame_dropped()` (#454), overlay atlas and quad builder out of `VkCompositor` (`lex/overlay-draw`, open) |
+| R22 | partly | `GpuBackend` is used by the host harness (#440) and injectable there (#447); facets still to do |
+| R28 | partly | tests added with each PR above; no coverage report in CI yet |
+| R29 | done | #422 |
+| R30 | checked | the 22 TODO/FIXME hits are test placeholders (sha rows), 3 in the vendored FSR header and 2 comments quoting upstream; no code TODOs. Decided-default rollbacks older than two RCs are not removed (each needs its own identity gate) |

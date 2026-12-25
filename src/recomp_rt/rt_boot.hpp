@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "nv2a.hpp"
-#include "xbox_pad_bridge.hpp"
+#include "pad_source.hpp"
 
 namespace ngb::boot {
 
@@ -148,8 +148,22 @@ constexpr int64_t kDeviceHoldDefaultMs = 5;
 // 0..1000 = that many ms (0 = never hold: the clock moves on at once, which is NOT the old behaviour). Anything else:
 // the default, and `why` says so. Returns sched::Config::device_hold_ns (-1 = no cap).
 int64_t device_hold_ns_from_env(const char* v, std::string* why);
+// RC13 C2 (counters only): what a device wait (guest time held behind the async pusher) is waiting on, for
+// sched::Config::device_wait_kind. Decode = the pusher is parsing; the other three = the pusher waits for the renderer
+// to take a flip (after_flip), split by the renderer's phase at that moment (prof_hooks.hpp g_render/g_record: a draw
+// waiting for its pipeline to compile, a queue submit, anything else).
+enum DeviceWaitKind : int { kDevWaitDecode = 0, kDevWaitFlip, kDevWaitUber, kDevWaitSubmit, kDevWaitKinds };
+int device_wait_kind_of(bool pusher_in_flip_wait, std::uint8_t render_phase, std::uint8_t record_phase);
+const char* device_wait_kind_name(int kind);   // "decode", "flip", "uber", "submit"
 // Guest clock of the running boot in milliseconds (0 before it starts): for input scripts and other time sources.
 int64_t guest_ms();
+// RC13 Cheats (settings/cheats.hpp). Any thread, null / empty / no-op before the boot has loaded the game.
+// Host pointer to [va, va + len) of guest RAM (GuestMemory::phys_ptr: physical == VA above the NULL guard), or nullptr.
+uint8_t* guest_ptr(uint32_t va, uint32_t len);
+// While on, the guest's save folders are read-only (kshim::Kernel::saves_blocked).
+void set_saves_blocked(bool on);
+// SHA-1 (40 lower-case hex digits) of the game image the boot loaded; empty until it is loaded. Names the disc for the cheats table.
+std::string game_image_hash();
 // Where guest time came from (the console diag's GUEST_CLOCK line, RC12 3.1): guest ns now, ns it jumped while the
 // guest was idle, wall ns the idle dispatcher waited for a busy device with guest time standing still, and the device
 // wait counts (sched::Scheduler::live_clock). Any thread; zeros before the boot.

@@ -24,7 +24,7 @@
 #include "access_log.hpp"
 #include "irq.hpp"
 #include "mmio_bus.hpp"
-#include "nv2a.hpp"  // RamView
+#include "ram_view.hpp"
 
 namespace ngb::dev {
 
