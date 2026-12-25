@@ -75,10 +75,10 @@ SRC_EXT = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|inc|inl|s|asm)$", re.I)
 MARK_ENTRY = re.compile(rb"RECOMP_ENTRY\(0x")
 MARK_LABEL = re.compile(rb"^[ \t]*loc_[0-9A-Fa-f]{8}:", re.M)
 MARK_SUB = re.compile(rb"\bsub_[0-9A-Fa-f]{8}\b")
-MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\r?\n?[ \t]*\{", re.M)
+MARK_SUBDEF = re.compile(rb"^[ \t]*(?:static[ \t]+)?void[ \t]+sub_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*(?:\r?\n[ \t]*)?\{", re.M)
 # apply-annotations outputs (tools/ngbtool/hooksplit.py) under any file name: renamed lifted bodies, the toolkit's
 # per-function header comment, and the banner hooksplit writes into hooks_orig.c and hooks_table.c.
-MARK_ORIG = re.compile(rb"^[ \t]*void[ \t]+ngb_orig_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*\r?\n?[ \t]*\{", re.M)
+MARK_ORIG = re.compile(rb"^[ \t]*void[ \t]+ngb_orig_[0-9A-Fa-f]{8}[ \t]*\([^)]*\)[ \t]*(?:\r?\n[ \t]*)?\{", re.M)
 MARK_HEADER = re.compile(rb"^ \* Original: 0x[0-9A-Fa-f]{8} - 0x[0-9A-Fa-f]{8}", re.M)
 MARK_BANNER = re.compile(rb"stage apply-annotations from the player" + rb"'s own lift")
 HEX_BYTE = re.compile(rb"0x[0-9A-Fa-f]{2}\b")

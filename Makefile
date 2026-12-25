@@ -17,7 +17,7 @@
 #   make APP=ngb-sched         -> only the scheduler self-test/bench NRO (src/switch/sched + src/sched, ADR 0014)
 #   make ngb-vkprobe           -> Vulkan capability probe (src/switch/vkprobe). Needs the NXVK toolchain image
 #                                 (docker/Dockerfile); not part of the default goal, the plain devkitA64 image has no Vulkan
-#   make ngb-dkprobe NGB_DKSH_DIR=<dir>
+#   make ngb-dkprobe NGB_DKSH_DIR=<dir>   (and ngb-dkreplay: frame captures replayed on deko3d, src/switch/dkreplay)
 #                              -> deko3d backend probe (src/switch/dkprobe + src/switch/gfx_dk, RC12 spec 7.4): the plain
 #                                 devkitA64 image has deko3d and uam; <dir> holds the headers scripts/gen-pgraph-dksh.sh
 #                                 writes. Not part of the default goal. The game build takes the same NGB_DKSH_DIR to
@@ -33,9 +33,9 @@
 # No APP given: build every app by re-invoking make once per app (APP on the command line also reaches the
 # recursive make inside the build directory through MAKEFLAGS).
 ifeq ($(origin APP),undefined)
-.PHONY: all clean ngb-switch ngb-diag ngb-sched ngb-vkprobe ngb-dkprobe
+.PHONY: all clean ngb-switch ngb-diag ngb-sched ngb-vkprobe ngb-dkprobe ngb-dkreplay
 all: ngb-switch ngb-diag ngb-sched
-ngb-switch ngb-diag ngb-sched ngb-vkprobe ngb-dkprobe:
+ngb-switch ngb-diag ngb-sched ngb-vkprobe ngb-dkprobe ngb-dkreplay:
 	@$(MAKE) --no-print-directory APP=$@
 clean:
 	@$(MAKE) --no-print-directory APP=ngb-switch clean
@@ -43,6 +43,7 @@ clean:
 	@$(MAKE) --no-print-directory APP=ngb-sched clean
 	@$(MAKE) --no-print-directory APP=ngb-vkprobe clean
 	@$(MAKE) --no-print-directory APP=ngb-dkprobe clean
+	@$(MAKE) --no-print-directory APP=ngb-dkreplay clean
 else
 
 ifeq ($(strip $(DEVKITPRO)),)
@@ -107,7 +108,9 @@ endif
 ifneq ($(strip $(NGB_DKSH_DIR)),)
 NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
 export NGB_DKSH_ABS
-SOURCE_FILES += src/switch/gfx_dk/dk_renderer.cpp src/switch/gfx_dk/dk_present.cpp
+SOURCE_FILES += src/switch/gfx_dk/dk_renderer.cpp src/switch/gfx_dk/dk_present.cpp src/switch/gfx_dk/dk_overlay.cpp
+# In-game deko3d test actions for the Lab (src/switch/dktest; the replay and probe checks, run only on request).
+SOURCE_FILES += src/switch/dktest/dk_selftest.cpp src/switch/dkprobe/probe_checks.cpp
 BUILD       := $(BUILD)-dk
 endif
 # Resolved once in the top-level make (relative to the repo or staged tree) and inherited by the recursive make.
@@ -140,13 +143,27 @@ TARGET      := ngb-dkprobe
 BUILD       := build-dkprobe
 SOURCES     := src/switch/dkprobe src/switch/gfx_dk
 SOURCE_FILES := src/gfx/combiner.cpp src/gfx/combiner_glsl.cpp src/gfx/nv_renderer.cpp src/gfx/nv_texture.cpp src/gfx/image.cpp \
-                src/gfx/hash.cpp
+                src/gfx/hash.cpp src/overlay/raster.cpp src/overlay/drawlist.cpp src/overlay/font.cpp src/present/overlay_draw.cpp \
+                src/gfx/kelvin.cpp src/gfx/nv_vertex_program.cpp
 INCLUDES    := src/switch/gfx_dk src/platform/mem
 APP_TITLE   := ngb-dkprobe
 NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
 export NGB_DKSH_ABS
+else ifeq ($(APP),ngb-dkreplay)
+# Frame captures replayed on the deko3d backend on the console (src/switch/dkreplay; RC13 deko3d plan P5).
+TARGET      := ngb-dkreplay
+BUILD       := build-dkreplay
+SOURCES     := src/switch/dkreplay src/switch/gfx_dk
+SOURCE_FILES := src/gfx/combiner.cpp src/gfx/combiner_glsl.cpp src/gfx/nv_renderer.cpp src/gfx/nv_texture.cpp src/gfx/image.cpp \
+                src/gfx/hash.cpp src/gfx/kelvin.cpp src/gfx/nv_capture.cpp src/gfx/nv_vertex_program.cpp \
+                src/overlay/raster.cpp src/overlay/drawlist.cpp src/overlay/font.cpp src/present/overlay_draw.cpp \
+                src/switch/dktest/dk_selftest.cpp src/switch/dkprobe/probe_checks.cpp
+INCLUDES    := src/switch/gfx_dk src/platform/mem
+APP_TITLE   := ngb-dkreplay
+NGB_DKSH_ABS ?= $(abspath $(NGB_DKSH_DIR))
+export NGB_DKSH_ABS
 else
-$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag, ngb-sched, ngb-vkprobe or ngb-dkprobe)
+$(error Unknown APP '$(APP)': use ngb-switch, ngb-diag, ngb-sched, ngb-vkprobe, ngb-dkprobe or ngb-dkreplay)
 endif
 
 APP_AUTHOR  := ngb-switch contributors
@@ -201,9 +218,9 @@ endif
 CFLAGS   += -I$(NGB_DKSH_ABS) -DNGB_HAVE_DEKO3D=1
 CXXFLAGS += -I$(NGB_DKSH_ABS) -DNGB_HAVE_DEKO3D=1
 LIBS     := -ldeko3d $(LIBS)
-else ifeq ($(APP),ngb-dkprobe)
+else ifneq ($(filter ngb-dkprobe ngb-dkreplay,$(APP)),)
 ifeq ($(filter clean,$(MAKECMDGOALS)),)
-$(error ngb-dkprobe needs NGB_DKSH_DIR=<dir> (scripts/gen-pgraph-dksh.sh <dir>))
+$(error $(APP) needs NGB_DKSH_DIR=<dir> (scripts/gen-pgraph-dksh.sh <dir>))
 endif
 endif
 ifneq ($(APP)$(strip $(NGB_GEN_DIR)),ngb-switch)

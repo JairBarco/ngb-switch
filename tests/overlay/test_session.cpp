@@ -619,7 +619,7 @@ TEST(script_opens_edits_saves_and_the_file_reloads) {
     CHECK(r.pause.requests == (std::vector<bool>{true, false}));
     // What was edited is what was saved.
     const std::string text = slurp(r.path);
-    CHECK(text.find("config_version = 17") != std::string::npos);
+    CHECK(text.find("config_version = 19") != std::string::npos);
     st::LoadResult lr = st::load_from_file(r.path);
     CHECK(lr.diag.ok() && lr.diag.warnings.empty());
     CHECK(lr.settings.docked.anisotropic == 8 && lr.settings.docked.shadow_quality == st::ShadowQuality::Off);
@@ -776,6 +776,92 @@ TEST(boot_crash_loop_resets_graphics_after_two_early_exits_and_a_game_frame_ends
     {
         auto s = oc_session(path, nullptr);
         CHECK(!s->boot_safe_mode() && s->menu().notice_text().empty());
+    }
+}
+
+// RC13: the front end falls back from deko3d (start failure or a launch that ended early) and says so in the menu.
+TEST(a_renderer_fallback_shows_a_notice_and_the_row_reads_vulkan) {
+    const std::string path = temp_dir("renderer-fallback") + "/settings.toml";
+    for (const char* ext : {"", ".bak"}) std::remove((path + ext).c_str());
+    st::Settings dk;
+    dk.general.renderer = st::RendererBackend::Deko3d;
+    CHECK(st::save_to_file(path, dk));
+    CHECK(st::fall_back_to_vulkan(path));   // what the front end does before it opens the session
+    ngb::overlay::SessionConfig c;
+    c.settings_path = path;
+    c.renderer_fell_back = true;
+    ngb::overlay::Session s(c);
+    CHECK(s.menu().working().general.renderer == st::RendererBackend::Vulkan);
+    CHECK(s.menu().notice_text().find("deko3d did not start") != std::string::npos);
+    ngb::overlay::SessionConfig plain;
+    plain.settings_path = path;
+    ngb::overlay::Session quiet(plain);
+    CHECK(quiet.menu().notice_text().empty());
+}
+
+// RC13 Cheats: the CHEAT ON badge appears only while set, in the top-right corner, and never anywhere else.
+TEST(cheat_badge_draws_in_the_top_right_corner_only) {
+    const std::string path = temp_dir("cheat-badge") + "/settings.toml";
+    std::remove(path.c_str());
+    auto s = oc_session(path, nullptr);
+    ngb::overlay::Image a, b;
+    a.w = b.w = 1280;
+    a.h = b.h = 720;
+    a.rgba.assign(static_cast<std::size_t>(a.w) * a.h * 4, 40);
+    b.rgba = a.rgba;
+    s->compose(a);
+    s->set_cheat_badge(true);
+    s->compose(b);
+    int diff = 0, outside = 0;
+    for (int y = 0; y < a.h; ++y)
+        for (int x = 0; x < a.w; ++x) {
+            const std::size_t i = (static_cast<std::size_t>(y) * a.w + x) * 4;
+            if (a.rgba[i] != b.rgba[i] || a.rgba[i + 1] != b.rgba[i + 1] || a.rgba[i + 2] != b.rgba[i + 2]) {
+                ++diff;
+                if (x < a.w - 200 || y > 60) ++outside;
+            }
+        }
+    CHECK(diff > 200 && outside == 0);
+    s->set_cheat_badge(false);
+    ngb::overlay::Image c;
+    c.w = 1280; c.h = 720; c.rgba.assign(a.rgba.size(), 40);
+    s->compose(c);
+    CHECK(c.rgba == a.rgba);
+}
+
+// RC13 cheats kill chord (ZL+ZR+Minus held 1 s): only while armed; hidden from the menu (an overlay chord that is a subset of it
+// cannot open it); the hold completes once.
+TEST(cheat_kill_chord_wins_over_a_subset_overlay_chord_and_fires_once) {
+    const std::string path = temp_dir("cheat-kill") + "/settings.toml";
+    std::remove(path.c_str());
+    st::Settings cfg;
+    cfg.general.overlay_chord = "minus+zl";   // a subset of the kill chord
+    CHECK(st::save_to_file(path, cfg));
+    const std::uint64_t kill = ngb::platform::kCheatKillChord;
+    auto hold = [&](ngb::overlay::Session& s, std::uint64_t buttons, int ms) {
+        ngb::overlay::PadFrame f;
+        f.buttons = buttons;
+        for (int t = 0; t < ms; t += 16) s.update(16, f);
+    };
+    {   // unarmed: the subset chord opens the menu as usual
+        auto s = oc_session(path, nullptr);
+        hold(*s, kill, 700);
+        CHECK(s->menu().is_open() && !s->take_cheat_kill());
+    }
+    {   // armed: the kill chord wins, the menu stays shut and the hold fires once after a second
+        auto s = oc_session(path, nullptr);
+        s->set_cheat_kill_armed(true);
+        hold(*s, kill, 700);
+        CHECK(!s->menu().is_open() && !s->take_cheat_kill());
+        hold(*s, kill, 400);
+        CHECK(!s->menu().is_open() && s->take_cheat_kill() && !s->take_cheat_kill());
+        hold(*s, 0, 100);
+        hold(*s, kill, 500);   // a new hold starts from zero
+        CHECK(!s->take_cheat_kill());
+        // two of the three buttons are not the chord: the subset overlay chord opens the menu
+        hold(*s, 0, 100);
+        hold(*s, ngb::platform::SW_MINUS | ngb::platform::SW_ZL, 700);
+        CHECK(s->menu().is_open());
     }
 }
 

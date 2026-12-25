@@ -271,7 +271,7 @@ struct FileOps {
         const platform::CaseResolved cr = platform::resolve_case(r.drive_root, m.components, lister);
         if (cr.ambiguous) k.diag.warn(std::string(who) + ": several case variants of '" + name + "'; using " + cr.path);
         r.host_path = cr.path;
-        r.writable = m.writable;
+        r.writable = m.writable && !(k.saves_blocked.load(std::memory_order_relaxed) && m.host_dir_prefix.compare(0, 5, "saves") == 0);   // saves/ = T:, U: and E:\\TDATA|UDATA
         r.dvd = m.drive == platform::Drive::D;
         return r;
     }

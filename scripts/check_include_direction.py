@@ -33,7 +33,7 @@ LAYER_RULES = [
     ("src/devices/nv2a.", XBOX), ("src/devices/apu", XBOX), ("src/devices/ac97.", XBOX),
     ("src/devices/usb_ohci.", XBOX), ("src/devices/xid_gamepad.", XBOX), ("src/devices/pusher_guard.", XBOX),
     ("src/devices/xbox_devices.", XBOX),
-    ("src/platform/skip_intro.", GAME), ("src/recomp_rt/game_speed.", GAME), ("src/recomp_rt/ngb_mv", GAME),
+    ("src/platform/skip_intro.", GAME), ("src/switch/boot/game_ngb.", GAME), ("src/recomp_rt/game_speed.", GAME), ("src/recomp_rt/ngb_mv", GAME),
     ("src/recomp_rt/ngb_hk.", GAME),
 ]
 ALLOWED = {
