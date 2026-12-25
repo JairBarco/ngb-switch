@@ -5,6 +5,9 @@
 #include <stdio.h>
 
 #include "hello_scene.hpp"
+#if NGB_HAVE_DEKO3D
+#include "../gfx_dk/dk_present.hpp"
+#endif
 #if NGB_HAVE_VULKAN
 #include "vk_caps.hpp"
 #endif
@@ -90,6 +93,51 @@ present::Presenter* DisplayStack::open(present::OutputMode mode, const Sink& sin
         return nullptr;
     }
     return active_;
+}
+
+present::Presenter* DisplayStack::open_deko3d(DkNvRenderer& r, void* nwindow, present::OutputMode mode, const Sink& sink) {
+#if NGB_HAVE_DEKO3D
+    if (active_ != &fb_p_ || dk_p_) return active_;   // only from the framebuffer presenter, once
+    std::unique_ptr<present::Backend> b = make_dk_backend(r, nwindow);
+    std::unique_ptr<pgraph::Compositor> c = b ? make_dk_compositor(r) : nullptr;
+    if (!b || !c) {
+        sink("PRESENT_DK", "factory=unavailable keeping=framebuffer");
+        return active_;   // nothing was touched
+    }
+    fb_p_.close();   // the NWindow goes to the deko3d swapchain
+    dk_b_ = std::move(b);
+    dk_p_.reset(new present::Presenter(*dk_b_));
+    if (dk_p_->open(mode) && set_dk_consumer_active(r, true)) {
+        dk_comp_ = std::move(c);
+        dk_r_ = &r;
+        active_ = dk_p_.get();
+        gpu_status_ = "deko3d renderer and presenter (NGB_GFX_BACKEND=deko3d)";
+        sink("PRESENT_DK", "presenter=deko3d zero-copy=1");
+        return active_;
+    }
+    sink("PRESENT_DK", "open=fail keeping=framebuffer");
+    c.reset();
+    dk_p_.reset();
+    dk_b_.reset();
+    if (!fb_p_.open(mode)) {
+        active_ = nullptr;
+        return nullptr;
+    }
+    return active_;
+#else
+    (void)r; (void)nwindow; (void)mode; (void)sink;
+    return active_;
+#endif
+}
+
+void DisplayStack::release_deko3d() {
+#if NGB_HAVE_DEKO3D
+    // Only the consumer stops here; the presenter object stays (the exit path still reads its stats and closes it, after the
+    // renderer is down) and goes with the stack.
+    if (dk_r_) set_dk_consumer_active(*dk_r_, false);   // waits until no presented image is still being read
+    dk_comp_.reset();
+    dk_r_ = nullptr;
+#endif
 }
 
 present::Presenter* DisplayStack::fallback_to_framebuffer(present::OutputMode mode, const Sink& sink) {
