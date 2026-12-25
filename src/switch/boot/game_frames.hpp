@@ -34,6 +34,8 @@ namespace ngb::boot {
 // A flipped frame kept on the GPU (zero-copy present, ADR 0025 amendment 6): pgraph::GpuFrame with its Vulkan handles
 // as integers, so this header stays free of Vulkan. The presenter blits it into the swapchain on the same queue.
 struct GpuFrameRef {
+    std::uint32_t kind = 0;                // pgraph::GpuFrameHandle::kind (GpuBackendKind; 0 = Vulkan)
+    std::uint64_t aux[2] = {0, 0};         // GpuFrameHandle::aux (a second backend's extra handles)
     std::uint64_t image = 0, view = 0;
     std::uint32_t format = 0, layout = 0;
     int w = 0, h = 0;
