@@ -37,6 +37,19 @@ int main() {
     setenv("NGB_PGRAPH_NO_BC", "1", 1);
     check(!tex::bc_allowed_from_env(), "NGB_PGRAPH_NO_BC turns it off");
     unsetenv("NGB_PGRAPH_NO_BC");
+    {
+        ngb::gfx::NvTexStage st;
+        st.min_linear = true;
+        st.mip = 1;
+        check(tex::anisotropy(st, 3, 8, true, true, 16.0f) == 8, "preset on mipmapped linear minification");
+        check(tex::anisotropy(st, 0, 8, true, true, 16.0f) == 1, "one level: the game's sampler");
+        check(tex::anisotropy(st, 3, 8, true, false, 16.0f) == 1, "device without anisotropy");
+        check(tex::anisotropy(st, 3, 16, true, true, 4.0f) == 4, "capped by the device");
+        st.max_aniso = 4;
+        check(tex::anisotropy(st, 3, 1, true, true, 16.0f) == 4 && tex::anisotropy(st, 3, 1, false, true, 16.0f) == 1, "the title's own max");
+        st.min_linear = false;
+        check(tex::anisotropy(st, 3, 8, true, true, 16.0f) == 1, "point-sampled minification");
+    }
     if (failures) return 1;
     std::printf("tex_policy: OK\n");
     return 0;

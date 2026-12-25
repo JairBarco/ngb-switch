@@ -231,7 +231,8 @@ private:
     bool set_target_scissor(const gfx::NvSurface& s, const gfx::IRect& guest, const Img& tgt);
     Img* zeta(const gfx::NvSurface& s);
     Img* texture(const std::shared_ptr<const gfx::NvTexture>& tp);
-    std::uint32_t sampler(const gfx::NvTexStage& ts, bool mips, bool clamp_only);
+    // A sampler for the stage: `levels` of the image (1: no mip filtering), wraps clamped for render targets.
+    std::uint32_t sampler(const gfx::NvTexStage& ts, int levels, bool clamp_only);
     void drop_textures();
     // Space in the data ring, aligned; flushes (and waits) when it is full. Null when `bytes` can never fit.
     std::uint8_t* ring(std::uint32_t bytes, std::uint32_t align, DkGpuAddr* addr);
@@ -276,7 +277,7 @@ private:
     std::unordered_map<void*, std::size_t> alloc_sizes_;   // deko3d's allocations (alloc_cb / free_cb)
     std::uint64_t device_bytes_ = 0, queue_bytes_ = 0;
     DkShader vs_{}, fs_{}, ff_vs_{}, vp_vs_{}, bump_fs_{}, fsr_vs_{}, easu_fs_{}, rcas_fs_{};
-    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true;
+    bool gpu_ff_ = true, gpu_vp_ = pgraph::raw::kDefaultGpuVp, bc_allowed_ = true, movie_allowed_ = true, aniso_title_ = true;
     // Shadow maps (stage_info.hpp): written on the render thread, read by Kelvin's decoding thread.
     std::atomic<bool> shadow_maps_{false};
     int shadow_env_ = -1;
