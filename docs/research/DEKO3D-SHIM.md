@@ -1,7 +1,7 @@
 # deko3d on Vulkan: the host stand-in (RC13 deko3d Phase 0, P1)
 
-Status 2026-12-24: shim core and the first test. Harness wiring (`tools/host-boot --renderer dk-shim`), the frame-diff
-tool on game routes and the boot/menu/movie diffs follow in their own PRs.
+Status 2026-12-24: shim core, the synthetic-scene test, the harness (`tools/host-boot --renderer dk-shim`) and the
+first game-route diffs (below). Frame diff: `scripts/frame_diff.py`.
 
 ## What it is
 
@@ -78,3 +78,24 @@ device frame for frame (max delta 2, 0 pixels over tolerance). The 48-configurat
 specialised programs from a stand-in pack (0 uber draws) and matches its golden. 0 stand-in errors, 0 hazards,
 0 descriptor hazards, also with the validation layers on. 4 texture handles name a sampler descriptor nothing wrote
 yet (stages without a texture take sampler 0 before any sampler exists): legal, noted for the renderer lane.
+
+## Harness: `--renderer dk-shim` (local, game routes)
+
+`tools/host-boot/build.sh` builds the stand-in into the harness when Vulkan and glslang are there (`NGB_HOST_DKSHIM=0`
+leaves it out); `--renderer dk-shim` then hands `HostFrames::Options::open_native` the console's DkNvRenderer on the
+stand-in (`tools/host-boot/dk_shim_backend.cpp`). Frames are read back at guest size; the report ends with a
+`dkshim:` line (errors, hazards, descriptor hazards, draws, command-memory peak). `NGB_DKSHIM_PACK=<file>` loads a
+stand-in combiner pack. A frame diff pairs a Vulkan run with `NGB_PGRAPH_READBACK=1` (the surface at guest size, not
+the presenter's output) and a dk-shim run of the same deterministic route (`--pusher sync --deterministic-capture
+--console-memory`), then `scripts/frame_diff.py <vk frames> <dk frames>`. Frames are game-derived: local only.
+
+First results (MoltenVK, Apple M1, 2026-12-24; default tolerances: 2 per channel, 8 pixels, tile mean 1.0):
+
+| Route | Frames compared | Pass | Max delta | Stand-in |
+|---|---|---|---|---|
+| movie (boot, notices, intro FMV; 60 s, every 30th flip) | 120 | 120 | 1 | 846k draws, 0 errors, 0 hazards, 0 descriptor hazards |
+| card (title, menu, prologue, chapter card; 200 s, every 60th flip) | 200 | 200 | 1 | 2.1M draws, 0 errors, 0 hazards, 0 descriptor hazards |
+
+Note for the renderer (not an error the stand-in raises): its command-memory estimate peaked at 5.1 MB (movie) and
+5.8 MB (card) per submit, against the 4 MB DkNvRenderer gives deko3d with no `cbAddMem`. The estimate is rough;
+command-memory use is worth a flush condition, or a `cbAddMem`, before a console run.

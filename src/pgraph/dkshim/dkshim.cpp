@@ -20,6 +20,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../vk_loader.hpp"
@@ -1571,7 +1572,7 @@ void register_program(Program p) {
     Reflection r = reflect_spirv(p.spirv);
     std::lock_guard<std::mutex> lk(g().mu);
     ProgramEntry& e = g().programs[p.name];
-    e.refl = r;
+    e.refl = std::move(r);
     e.p = std::move(p);
     e.serial = ++g().program_serial;
 }
@@ -1831,10 +1832,13 @@ void dkQueueSubmitCommands(DkQueue q, DkCmdList cmds) {
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     ai.commandBufferCount = 1;
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (d->vk.vkCreateCommandPool(d->device, &pi, nullptr, &s.pool) != VK_SUCCESS ||
-        (ai.commandPool = s.pool, d->vk.vkAllocateCommandBuffers(d->device, &ai, &cb) != VK_SUCCESS) ||
-        d->vk.vkCreateFence(d->device, &fi, nullptr, &s.fence) != VK_SUCCESS)
-        return report(d, DkResult_OutOfMemory, "dkQueueSubmitCommands", "Vulkan command buffer");
+    bool made = d->vk.vkCreateCommandPool(d->device, &pi, nullptr, &s.pool) == VK_SUCCESS;
+    if (made) {
+        ai.commandPool = s.pool;
+        made = d->vk.vkAllocateCommandBuffers(d->device, &ai, &cb) == VK_SUCCESS &&
+               d->vk.vkCreateFence(d->device, &fi, nullptr, &s.fence) == VK_SUCCESS;
+    }
+    if (!made) return report(d, DkResult_OutOfMemory, "dkQueueSubmitCommands", "Vulkan command buffer");
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     d->vk.vkBeginCommandBuffer(cb, &bi);
