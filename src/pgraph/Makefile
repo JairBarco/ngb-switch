@@ -154,7 +154,7 @@ $(BUILD)/test_dk_shim: $(T)/test_dk_shim.cpp ../switch/gfx_dk/dk_renderer.cpp $(
 
 # Frame capture replay on Vulkan (tools/tests/capture_roundtrip.sh; local, captures hold game data).
 vk-replay: $(BUILD)/ngb-vk-replay
-$(BUILD)/ngb-vk-replay: $(T)/vk_replay.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
+$(BUILD)/ngb-vk-replay: $(T)/vk_replay.cpp $(T)/../gfx/draw_probe.hpp vk_renderer.cpp render_split.cpp $(GFX_SRC) $(HDR) $(BUILD)/gen/pgraph_frag_spv.h $(BUILD)/gen/pgraph_vert_spv.h $(BUILD)/gen/pgraph_ff_vert_spv.h $(BUILD)/gen/pgraph_vp_vert_spv.h $(BUILD)/gen/pgraph_spec_frag_spv.h $(BUILD)/gen/pgraph_bump_frag_spv.h \
 		$(BUILD)/gen/fsr_vert_spv.h $(BUILD)/gen/fsr_easu_frag_spv.h $(BUILD)/gen/fsr_rcas_frag_spv.h
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/vk_replay.cpp vk_renderer.cpp render_split.cpp $(GFX_SRC) -o $@ -ldl -lpthread
 
