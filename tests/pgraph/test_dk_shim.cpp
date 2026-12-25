@@ -10,6 +10,7 @@
 
 #include "../../src/gfx/combiner_glsl.hpp"
 #include "../../src/gfx/image.hpp"
+#include "../../src/gfx/nv_capture.hpp"
 #include "../../src/pgraph/dkshim/deko3d.h"
 #include "../../src/pgraph/dkshim/dkshim.hpp"
 #include "../../src/pgraph/dkshim/pgraph_programs.hpp"
@@ -562,9 +563,33 @@ void detector_tests() {
     }
 }
 
+// A synthetic capture of `make`'s stream taken at the frame's start, as test_vk_renderer builds it.
+template <class Make>
+NvCapture synthetic_capture(Make make) {
+    ngbt_nv::Stream s = make();
+    NvCapture c;
+    {
+        ngbt_nv::Stream pre = make();
+        NvCpuRenderer cpu;
+        Kelvin k(cpu, &pre.ram);
+        k.capture_state(&c.preamble);
+    }
+    for (const auto& mp : s.m) c.methods.push_back({0x97, mp.first, mp.second});
+    c.ramin.assign(0x100000, 0);
+    for (const auto& mp : s.m)
+        if (mp.first >= 0x0180 && mp.first <= 0x01A8 && (mp.second & 3) == 0 && mp.second + 12 <= c.ramin.size()) {
+            const std::uint32_t lim = static_cast<std::uint32_t>(s.ram.bytes.size() - 1);
+            std::memcpy(&c.ramin[mp.second + 4], &lim, 4);
+        }
+    c.ram = s.ram.bytes;
+    c.meta = "synthetic";
+    return c;
+}
+
 }  // namespace
 
-int main() {
+// argv[1] (optional): where to write a synthetic capture for the ngb-dk-replay check (src/pgraph/Makefile).
+int main(int argc, char** argv) {
     unsetenv("NGB_PGRAPH_SHADOWS");
     PFN_vkGetInstanceProcAddr gipa = ngb::pgraph::load_vulkan_loader();
     if (!gipa) {
@@ -733,6 +758,25 @@ int main() {
               "slots " + std::to_string(images.size()) + " last seq " + std::to_string(last_seq));
     }
 #endif
+    {   // Frame capture replay (ngb-dk-replay's path): a synthetic capture replays on deko3d to the image the stream
+        // draws directly on deko3d.
+        bool ok = true;
+        for (auto make : {ngbt_nv::scene_textured_quad, ngbt_nv::scene_vp_ops, ngbt_nv::scene_rtt}) {
+            ngbt_nv::Stream s = make();
+            Image want, got;
+            ok = ok && ngbt_nv::run(s, dk, &want);
+            const NvCapture c = synthetic_capture(make);
+            const std::uint64_t flips =
+                nv_capture_replay(c, dk, 1, Kelvin::ShadowPolicy::Legacy, [&](const NvSurface& surf) { dk.read(surf, &got); });
+            ok = ok && flips >= 1 && got.w == want.w && got.rgba == want.rgba;
+        }
+        if (argc > 1) {
+            std::vector<std::uint8_t> bytes;
+            nv_capture_write(synthetic_capture(ngbt_nv::scene_textured_quad), &bytes);
+            ok = ok && write_file_bytes(argv[1], bytes);
+        }
+        check(ok, "frame capture replays on deko3d to the same image");
+    }
 
     {   // Upload ring: the scenes through RenderSplit, whose parse thread writes raw draws' attributes into DkNvRenderer's
         // ring (bound in place), give the frames of the direct run; NGB_SPLIT_RING=0 keeps the copy path.

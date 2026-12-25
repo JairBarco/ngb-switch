@@ -99,3 +99,13 @@ First results (MoltenVK, Apple M1, 2026-12-24; default tolerances: 2 per channel
 Note for the renderer (not an error the stand-in raises): its command-memory estimate peaked at 5.1 MB (movie) and
 5.8 MB (card) per submit, against the 4 MB DkNvRenderer gives deko3d with no `cbAddMem`. The estimate is rough;
 command-memory use is worth a flush condition, or a `cbAddMem`, before a console run.
+
+## ngb-dk-replay (frame captures on deko3d, host)
+
+`make -C src/pgraph dk-replay` builds `ngb-dk-replay`, the deko3d twin of `ngb-vk-replay`: a frame capture
+(`NGB_PGRAPH_CAPTURE_FLIP` on the harness, `src/gfx/nv_capture.hpp`) replayed on DkNvRenderer over the stand-in, one PNG
+per flip. `--vk` replays it on the Vulkan renderer too and diffs every flip (PASS/FAIL per flip, diff images), `--ref`
+checks the first flip against the harness's `<capture>.ref.pam`; the stand-in's errors and hazards fail the run.
+`make -C src/pgraph dk-shim` (and the lavapipe CI job) runs it with `--vk` on a synthetic capture. The console NRO of
+the plan's P5 (replaying M1's captures on the real deko3d) reuses the same replay and comparison; it is a later step.
+Captures hold game data: local only.
