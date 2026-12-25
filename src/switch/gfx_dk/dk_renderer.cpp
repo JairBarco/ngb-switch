@@ -146,7 +146,8 @@ std::size_t DkNvRenderer::load_combiner_pack(const char* path) {
     if (!f) return 0;
     std::vector<unsigned char> data;
     unsigned char buf[4096];
-    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
+    std::size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) data.insert(data.end(), buf, buf + n);
     std::fclose(f);
     struct Head {
         char magic[4];
@@ -1591,8 +1592,14 @@ DkNvRenderer::Img* DkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
             fsr_mid_live_ = false;
         }
     }
-    if (!fsr_mid_live_ && !(fsr_mid_live_ = movie_image(ow, oh, &fsr_mid_))) return nullptr;
-    if (!sl.up_live && !(sl.up_live = movie_image(ow, oh, &sl.up))) return nullptr;
+    if (!fsr_mid_live_) {
+        fsr_mid_live_ = movie_image(ow, oh, &fsr_mid_);
+        if (!fsr_mid_live_) return nullptr;
+    }
+    if (!sl.up_live) {
+        sl.up_live = movie_image(ow, oh, &sl.up);
+        if (!sl.up_live) return nullptr;
+    }
     const mv::FsrParams p = mv::fsr_params(t.w, t.h, ow, oh);
     gpu_mark(pgraph::GpuSeg::MovieFsr, &sl.up);
     fsr_pass(&fsr_mid_, &easu_fs_, &sl.im, p);
