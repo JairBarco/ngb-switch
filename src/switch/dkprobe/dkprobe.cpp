@@ -131,8 +131,10 @@ int main(int, char**) {
         if (!dk->present_surface(s)) say("DKPROBE present=fail frame=%d error=\"%s\"", frames, dk->error().c_str());
         ++frames;
         if (frames == 120)
-            say("DKPROBE result=%s frames=%d fatal=%d submits=%llu error=\"%s\"", pass && !dk->fatal() ? "PASS" : "FAIL", frames, dk->fatal() ? 1 : 0,
-                static_cast<unsigned long long>(dk->submits()), dk->error().c_str());
+            say("DKPROBE result=%s frames=%d fatal=%d submits=%llu cmd_peak_kb=%llu cmd_flushes=%llu error=\"%s\"",
+                pass && !dk->fatal() ? "PASS" : "FAIL", frames, dk->fatal() ? 1 : 0, static_cast<unsigned long long>(dk->submits()),
+                static_cast<unsigned long long>(dk->cmd_peak_bytes() >> 10), static_cast<unsigned long long>(dk->cmd_flushes()),
+                dk->error().c_str());
     }
     if (frames < 120) say("DKPROBE result=FAIL frames=%d fatal=%d error=\"%s\"", frames, dk->fatal() ? 1 : 0, dk->error().c_str());
     dk.reset();

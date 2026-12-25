@@ -24,7 +24,7 @@ O := ../overlay
 PRESENT_SRC := vk_compositor.cpp vk_offscreen.cpp ../present/presenter.cpp ../present/overlay_draw.cpp $(O)/drawlist.cpp $(O)/font.cpp \
                $(O)/raster.cpp $(O)/png.cpp
 
-all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring $(BUILD)/test_stage_info $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
+all: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring $(BUILD)/test_stage_info $(BUILD)/test_target_scale $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present
 
 $(BUILD)/gen/pgraph.frag: shaders/make_pgraph_frag.sh shaders/pgraph_tex.glsl $(G)/shaders/uber_combiner.frag
 	@mkdir -p $(BUILD)/gen
@@ -80,6 +80,11 @@ $(BUILD)/test_gpu_backend: $(T)/test_gpu_backend.cpp gpu_backend.hpp $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_gpu_backend.cpp -o $@
 
+# Ping-pong present slots of the deko3d backend under two threads (TSan in `make tsan`).
+$(BUILD)/test_present_slots: $(T)/test_present_slots.cpp ../switch/gfx_dk/dk_present_slots.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(T)/test_present_slots.cpp -o $@ -lpthread
+
 # Raw-attribute draws, the part the backends share (raw_draw.hpp).
 $(BUILD)/test_raw_draw: $(T)/test_raw_draw.cpp raw_draw.hpp $(HDR)
 	@mkdir -p $(BUILD)
@@ -100,8 +105,13 @@ $(BUILD)/test_stage_info: $(T)/test_stage_info.cpp stage_info.hpp $(HDR)
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_stage_info.cpp -o $@
 
+# Internal resolution / MSAA rules (target_scale.hpp).
+$(BUILD)/test_target_scale: $(T)/test_target_scale.cpp target_scale.hpp $(HDR)
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(INC) $(T)/test_target_scale.cpp $(G)/render_scale.cpp -o $@
+
 # DKSH header reading for the deko3d backend's queue scratch size (src/switch/gfx_dk/dksh_info.hpp; no deko3d needed).
-$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp
+$(BUILD)/test_dksh_info: $(T)/test_dksh_info.cpp ../switch/gfx_dk/dksh_info.hpp ../switch/gfx_dk/dk_timestamp.hpp ../switch/gfx_dk/dk_cmd_mem.hpp ../switch/gfx_dk/dk_present_slots.hpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(T)/test_dksh_info.cpp -o $@
 
@@ -154,11 +164,11 @@ $(BUILD)/test_vk_present: $(T)/test_vk_present.cpp vk_renderer.cpp $(PRESENT_SRC
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-missing-field-initializers $(INC) $(T)/test_vk_present.cpp \
 		vk_renderer.cpp $(PRESENT_SRC) $(GFX_SRC) ../settings/settings.cpp ../settings/toml_lite.cpp -o $@ -ldl -lpthread
 
-test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring $(BUILD)/test_stage_info
+test: $(BUILD)/test_pgraph_tap $(BUILD)/test_render_split $(BUILD)/test_frame_stats $(BUILD)/test_gpu_backend $(BUILD)/test_dksh_info $(BUILD)/test_raw_draw $(BUILD)/test_tex_policy $(BUILD)/test_movie_ring $(BUILD)/test_stage_info $(BUILD)/test_target_scale
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_pgraph_tap" && "$(CURDIR)/$(BUILD)/test_render_split" && "$(CURDIR)/$(BUILD)/test_frame_stats" && "$(CURDIR)/$(BUILD)/test_gpu_backend" && \
 	  "$(CURDIR)/$(BUILD)/test_dksh_info" && "$(CURDIR)/$(BUILD)/test_raw_draw" && \
 	  "$(CURDIR)/$(BUILD)/test_tex_policy" && "$(CURDIR)/$(BUILD)/test_movie_ring" && \
-	  "$(CURDIR)/$(BUILD)/test_stage_info"
+	  "$(CURDIR)/$(BUILD)/test_stage_info" && "$(CURDIR)/$(BUILD)/test_target_scale"
 	@if [ -n "$(HAVE_VK)" ] && command -v $(GLSLANG) >/dev/null 2>&1; then \
 	  $(MAKE) --no-print-directory $(BUILD)/test_vk_renderer $(BUILD)/test_vk_present $(BUILD)/test_dk_shim && cd $(T) && \
 	  "$(CURDIR)/$(BUILD)/test_vk_renderer" && "$(CURDIR)/$(BUILD)/test_vk_present" && "$(CURDIR)/$(BUILD)/test_dk_shim"; \
@@ -175,9 +185,10 @@ clean:
 
 # The render split's queue and the PGRAPH tap under ThreadSanitizer (no suppressions).
 tsan:
-	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" build/tsan/test_render_split build/tsan/test_pgraph_tap
+	$(MAKE) --no-print-directory BUILD=build/tsan SAN="-fsanitize=thread" build/tsan/test_render_split build/tsan/test_pgraph_tap build/tsan/test_present_slots
 	@cd $(T) && TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_render_split" && \
-	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap"
+	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_pgraph_tap" && \
+	  TSAN_OPTIONS="halt_on_error=1:$$TSAN_OPTIONS" "$(CURDIR)/build/tsan/test_present_slots"
 
 dk-shim: $(BUILD)/test_dk_shim
 	@cd $(T) && "$(CURDIR)/$(BUILD)/test_dk_shim"

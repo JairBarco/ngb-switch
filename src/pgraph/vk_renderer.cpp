@@ -147,19 +147,14 @@ bool VkNvRenderer::fail(const char* step, VkResult r) {
 }
 
 int VkNvRenderer::scaled(int guest) const {
-    const long v = std::lround(guest * quality_.scale);
-    return static_cast<int>(std::max(1L, std::min(4096L, v)));
+    return scale::scaled(guest, quality_.scale);
 }
 
 void VkNvRenderer::set_quality(const gfx::NvQuality& q) {
-    gfx::NvQuality n = q;
-    n.scale = std::max(gfx::kMinCustomScale, std::min(gfx::kMaxCustomScale, q.scale));   // render_scale.hpp: the same clamp effective_state.hpp reports
-    n.anisotropy = std::max(1, std::min(16, q.anisotropy));
-    n.msaa = q.msaa >= 4 ? 4 : q.msaa >= 2 ? 2 : 1;
-    // Texture detail (Q-05): positive bias only (a negative one shimmers), at most two levels. It is applied in the fragment
-    // shader (texture(s, uv, bias)), not in the sampler: a sampler bias needs a feature that portability layers (MoltenVK)
-    // do not offer, the shader bias works everywhere and costs one add.
-    n.lod_bias = std::max(0.0f, std::min(q.lod_bias, 2.0f));
+    // Clamps shared with the other backends (target_scale.hpp). Texture detail (Q-05) is applied in the fragment shader
+    // (texture(s, uv, bias)), not in the sampler: a sampler bias needs a feature that portability layers (MoltenVK) do
+    // not offer, the shader bias works everywhere and costs one add.
+    const gfx::NvQuality n = scale::normalize(q);
     quality_ = n;   // render targets follow at their next use (target()/zeta() compare sizes)
     // Shadows: zeta buffers become sampleable at their next use (zeta() recreates them), and Kelvin follows from its
     // next draw (shadow_maps()).
@@ -426,7 +421,7 @@ bool VkNvRenderer::open_shared(const VkShared& s) {
 }
 
 bool VkNvRenderer::init_common() {
-    if (const char* e = std::getenv("NGB_PGRAPH_CONTEXTS")) set_submit_contexts(std::atoi(e));
+    contexts_ = submit::contexts_from_env(contexts_);
 #define NGB_PG_LOAD_D(fn) vk_.fn = reinterpret_cast<PFN_vk##fn>(vk_.GetDeviceProcAddr(dev_, "vk" #fn));
     NGB_PG_DEVICE_FNS(NGB_PG_LOAD_D)
 #undef NGB_PG_LOAD_D
@@ -3229,9 +3224,7 @@ bool VkNvRenderer::mfsr_fb(Img& im) {
 // reuse it. Null: sample the frame as uploaded (off, too small, no upscale, or the objects failed).
 VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& t) {
     const int ow = movie_out_w_, oh = movie_out_h_;
-    if (!quality_.movie_fsr || mfsr_failed_ || t.w < movie_min_w_ || t.h < movie_min_h_ || ow < t.w || oh < t.h ||
-        (ow == t.w && oh == t.h))
-        return nullptr;
+    if (mfsr_failed_ || !movie::fsr_wanted(quality_.movie_fsr, t.w, t.h, movie_min_w_, movie_min_h_, ow, oh)) return nullptr;
     Img& up = sl.up;
     if (up.img && sl.up_hash == sl.hash && up.w == ow && up.h == oh) {
         ++work_.movie_fsr_hits;
@@ -3283,11 +3276,7 @@ VkNvRenderer::Img* VkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
     if (!begin_cmd()) return nullptr;
     end_pass();
     gpu_mark(GpuSeg::MovieFsr, &up);
-    struct {
-        float size[4];
-        std::int32_t origin[2];
-        float sharp, pad;
-    } pc{{static_cast<float>(t.w), static_cast<float>(t.h), static_cast<float>(ow), static_cast<float>(oh)}, {0, 0}, 0.25f, 0.0f};
+    const movie::FsrParams pc = movie::fsr_params(t.w, t.h, ow, oh);
     const VkViewport vp{0.0f, 0.0f, static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f};
     const VkRect2D sc{{0, 0}, {static_cast<std::uint32_t>(ow), static_cast<std::uint32_t>(oh)}};
     const std::pair<Img*, VkPipeline> passes[2] = {{&mfsr_mid_, mfsr_easu_}, {&up, mfsr_rcas_}};
@@ -3717,9 +3706,7 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         sc = IRect{0, 0, tgt->w, tgt->h};
     } else if (tgt->w != s.w || tgt->h != s.h) {
         // Guest pixels to target pixels, edge by edge (adjacent rectangles stay adjacent; RENDERER.md §9).
-        const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
-        sc = IRect{static_cast<int>(std::lround(sc.x0 * sx)), static_cast<int>(std::lround(sc.y0 * sy)),
-                   static_cast<int>(std::lround(sc.x1 * sx)), static_cast<int>(std::lround(sc.y1 * sy))};
+        sc = scale::to_target(sc, s.w, s.h, tgt->w, tgt->h);
     }
     sc.x0 = std::max(0, sc.x0);
     sc.y0 = std::max(0, sc.y0);
@@ -3938,7 +3925,8 @@ void VkNvRenderer::draw_internal(const NvSurface& s, const NvDrawState& st, cons
         ++work_.bind_dyn;
     }
     if (zk & (1ull << 46)) {   // polygon offset: guest depth units are steps of the zeta format; slope per target pixel
-        const float db[2] = {st.raster.offset_units, st.raster.offset_factor * static_cast<float>(tgt->w) / s.w};
+        const scale::DepthBias bias = scale::depth_bias(st.raster, zt != nullptr, tgt->w, s.w);
+        const float db[2] = {bias.constant, bias.slope};
         if (!bound_db_ok_ || bound_db_[0] != db[0] || bound_db_[1] != db[1]) {
             vk_.CmdSetDepthBias(cmd_, db[0], 0.0f, db[1]);
             bound_db_[0] = db[0];
@@ -4013,10 +4001,8 @@ void VkNvRenderer::clear_zs(const NvSurface& s, const IRect& rect, bool depth, f
     no_color_ = false;
     Img* zt = tgt ? zeta(s) : nullptr;
     if (!zt || !begin_pass(tgt, zt)) return;
-    const double sx = static_cast<double>(tgt->w) / s.w, sy = static_cast<double>(tgt->h) / s.h;
-    const int cx0 = static_cast<int>(std::lround(x0 * sx)), cy0 = static_cast<int>(std::lround(y0 * sy));
-    const int cx1 = std::min(tgt->w, static_cast<int>(std::lround(x1 * sx)));
-    const int cy1 = std::min(tgt->h, static_cast<int>(std::lround(y1 * sy)));
+    const IRect cr_t = scale::to_target(IRect{x0, y0, x1, y1}, s.w, s.h, tgt->w, tgt->h);
+    const int cx0 = cr_t.x0, cy0 = cr_t.y0, cx1 = std::min(tgt->w, cr_t.x1), cy1 = std::min(tgt->h, cr_t.y1);
     if (cx0 >= cx1 || cy0 >= cy1) return;
     VkClearAttachment ca{};
     if (depth) ca.aspectMask |= VK_IMAGE_ASPECT_DEPTH_BIT;

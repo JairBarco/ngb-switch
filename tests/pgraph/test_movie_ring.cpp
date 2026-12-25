@@ -46,6 +46,13 @@ int main() {
     check(p.index == 0 && p.retire, "all busy: the oldest, retired");
     p = mv::pick(s, 2, 9, 8, 2, 9);
     check(p.index == 0 && p.retire, "no slot of the size: the oldest, retired");
+    check(mv::fsr_wanted(true, 640, 480, 320, 240, 1280, 960), "upscale to a larger target");
+    check(!mv::fsr_wanted(false, 640, 480, 320, 240, 1280, 960), "off");
+    check(!mv::fsr_wanted(true, 640, 480, 320, 240, 640, 480), "same size");
+    check(!mv::fsr_wanted(true, 640, 480, 320, 240, 1280, 400), "smaller in one direction");
+    check(!mv::fsr_wanted(true, 200, 480, 320, 240, 1280, 960), "too small to be a movie");
+    const mv::FsrParams fp = mv::fsr_params(640, 480, 1280, 960);
+    check(fp.size[0] == 640 && fp.size[3] == 960 && fp.sharp == mv::kMovieFsrSharpness && sizeof fp == 32, "parameter block");
     if (failures) return 1;
     std::printf("movie_ring: OK\n");
     return 0;
