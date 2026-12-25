@@ -271,25 +271,27 @@ config, CI: no runtime behaviour).
 
 R01, R02, R04, R05, R06, R12 (triage), R28, R29, R03, R07. Ordered next once RC13 is out and "stable" is said: R08, R09, R10, R15, R13.
 
-### Status (2026-12-25, RC13 cycle)
+### Status (2026-12-25, after RC13)
 
-PR numbers are GitHub PRs; "open" = not merged when this table was written.
+PR numbers are GitHub PRs, all merged unless a row says otherwise.
 
 | id | state | PR / note |
 |----|-------|-----------|
-| R01 | done | #420 (report mode; CI never fails on it; flip to `--enforce` once the baseline is understood) |
+| R01 | done | #420 (report mode; CI never fails on it; flip to `--enforce` once the baseline is understood). Three hidden edges it exposed were fixed by seams in #497 |
 | R02 | done | #419 |
 | R03 | not done | needs the founder's OK on committing the Sonar key |
-| R04 | done | #421; regenerated in #470 (open) |
+| R04 | done | #421; regenerated in #470 |
 | R05, R06 | done | #425 |
-| R07 | open | #456 (`present/game_profile.hpp`) |
-| R08 | open | #462 (`devices/ram_view.hpp`, identity card/fight/movie + TSan devices) |
+| R07 | done | #456 (`present/game_profile.hpp`) |
+| R08 | done | #462 (`devices/ram_view.hpp`) |
 | R09 | dropped | the checker does not flag `gfx` -> `settings`; moving `quality_map.hpp` / `effective_state.hpp` to `present` only swaps it for a `pgraph/host_frames.cpp` -> `present` edge. Revisit with R16 |
-| R10 | held | large folder move; waits until the PR queue drains |
-| R12 | done | live SonarCloud query cleared in #463 (open); the older export was stale |
-| R13, R15 | held | menu/settings registry; waits for the UI PRs (#434-#451) to merge (golden churn) |
-| R16 | started | `Compositor` interface (#430, merged), `GpuFrameHandle` kind + aux (#461), `DisplayStack::gpu_fatal()/frame_dropped()` (#454), overlay atlas and quad builder out of `VkCompositor` (`lex/overlay-draw`, open) |
+| R10 | held, scripted | `~/ngb-local/notes/lex/r10-split.sh` (re-runnable; 61 files moved, 131 rewritten; build and tests pass on a fresh main); ADR 0049 (#502). Applied only after the founder says "stable" |
+| R12 | done | live SonarCloud query cleared in #463 |
+| R13 | done | settings key registry (#496); GCC 15 false positive fixed in #518 |
+| R15 | done | menu per-field data as one table (#495) |
+| R16 | started | `Compositor` interface (#430), `GpuFrameHandle` kind + aux (#461), `DisplayStack::gpu_fatal()/frame_dropped()` (#454), overlay atlas and quad builder out of `VkCompositor`, pad-source and skip-intro seams (#497) |
 | R22 | partly | `GpuBackend` is used by the host harness (#440) and injectable there (#447); facets still to do |
-| R28 | partly | tests added with each PR above; no coverage report in CI yet |
-| R29 | done | #422 |
+| R27 | partly | triage in `RAW_ALLOC_TRIAGE.md` (#508): no defect found by classification; class A `.reset(new T)` sites made `make_unique` in #523 (identity: card/fight/movie identical); the `rt_boot.cpp` and `main.cpp` sites wait for the PRs that edit those files. Not done on purpose: the Vulkan extension list in `vk_backend.cpp` (`calloc`/`free` to a vector) because a vector turns the graceful out-of-memory return into an abort; the arrays (`make_unique<T[]>` zero-fills, not identity-neutral); fibers (hot path, R20) |
+| R28 | partly | advisory line-coverage workflow (#522, gcovr summary and artifact); no gate on the number; boot-flow harness and scheduler property tests still open |
+| R29 | done | #422; ADR 0049 added |
 | R30 | checked | the 22 TODO/FIXME hits are test placeholders (sha rows), 3 in the vendored FSR header and 2 comments quoting upstream; no code TODOs. Decided-default rollbacks older than two RCs are not removed (each needs its own identity gate) |
