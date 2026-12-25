@@ -1319,6 +1319,61 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
     m.set_value(Field::Exp13, 0);   // Off: all three removed, back to the launch value, no restart pending
     CHECK(calls[calls.size() - 3].value.empty() && calls[calls.size() - 2].value.empty() && calls[calls.size() - 1].value.empty() &&
           m.experiments_restart_count() == 0);
+    {   // RC13 console visit, menu-driven: the self-test chain row and the forced-fallback row
+        const std::size_t before = calls.size();
+        m.set_value(Field::Exp14, 1);   // M0-M3: the four keys the chain reads
+        CHECK(calls.size() == before + 4 && calls[before].key == "NGB_SELFTEST" && calls[before].value == "1" &&
+              calls[before + 1].key == "NGB_SELFTEST_MODES" && calls[before + 1].value == "M0,M1,M2,M3" &&
+              calls[before + 2].key == "NGB_SELFTEST_FLIPS" && calls[before + 2].value == "600,1500,3000,7000,12720,19440,21000" &&
+              calls[before + 3].key == "NGB_SELFTEST_MODE_MS" && calls[before + 3].value == "480000");
+        m.set_value(Field::Exp14, 2);   // M0-M1: shorter chain
+        CHECK(calls[calls.size() - 3].key == "NGB_SELFTEST_MODES" && calls[calls.size() - 3].value == "M0,M1");
+        m.set_value(Field::Exp14, 0);   // Off removes all four
+        CHECK(calls[calls.size() - 4].key == "NGB_SELFTEST" && calls[calls.size() - 4].value.empty() &&
+              calls[calls.size() - 1].key == "NGB_SELFTEST_MODE_MS" && calls[calls.size() - 1].value.empty());
+        m.set_value(Field::Exp15, 1);   // forced fallback: deko3d requested, its open forced to fail
+        CHECK(calls[calls.size() - 2].key == "NGB_GFX_BACKEND" && calls[calls.size() - 2].value == "deko3d" &&
+              calls[calls.size() - 1].key == "NGB_GFX_DEKO3D_FAIL" && calls[calls.size() - 1].value == "1");
+        m.set_value(Field::Exp15, 0);   // Off clears only the fail switch (a renderer override of the user's own stays)
+        CHECK(calls.size() >= 1 && calls.back().key == "NGB_GFX_DEKO3D_FAIL" && calls.back().value.empty() &&
+              calls[calls.size() - 1 - 0].key != "NGB_GFX_BACKEND");
+        const std::function<const char*(const char*)> none = [](const char*) -> const char* { return nullptr; };
+        CHECK(experiment_launch_value(experiments()[14], none).empty() && experiment_launch_value(experiments()[15], none).empty());
+        auto chain = [](const char* modes) {
+            return std::function<const char*(const char*)>([modes](const char* k) -> const char* {
+                const std::string s = k;
+                if (s == "NGB_SELFTEST") return "1";
+                if (s == "NGB_SELFTEST_MODES") return modes;
+                if (s == "NGB_SELFTEST_FLIPS") return "600,1500,3000,7000,12720,19440,21000";
+                if (s == "NGB_SELFTEST_MODE_MS") return "480000";
+                return nullptr;
+            });
+        };
+        CHECK(experiment_launch_value(experiments()[14], chain("M0,M1,M2,M3")) == "M0-M3" &&
+              experiment_launch_value(experiments()[14], chain("M0,M1")) == "M0-M1" &&
+              experiment_launch_value(experiments()[14], chain("M2")).empty());   // a hand-made chain is not this row's value
+        const std::function<const char*(const char*)> dk = [](const char* k) -> const char* {
+            const std::string s = k;
+            return s == "NGB_GFX_BACKEND" ? "deko3d" : s == "NGB_GFX_DEKO3D_FAIL" ? "1" : nullptr;
+        };
+        CHECK(experiment_launch_value(experiments()[15], dk) == "One launch");
+        CHECK(experiments().size() == 16 && experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
+    }
+    {   // Replay / Probe checks: hidden without a hook, run and report PASS / FAIL on the row and in the status
+        Menu c = make();
+        c.set_page(Page::Experiments);
+        CHECK(find_item(c.items(), Field::ActReplayCheck) == nullptr && find_item(c.items(), Field::ActProbeCheck) == nullptr);
+        c.hooks.replay_check = [](std::string* d) { *d = "8 frames"; return true; };
+        c.hooks.probe_check = [](std::string* d) { *d = "ts_unit ok=0"; return false; };
+        CHECK(find_item(c.items(), Field::ActReplayCheck) && find_item(c.items(), Field::ActProbeCheck));
+        CHECK(focus_field(c, Field::ActReplayCheck));
+        c.handle(Nav::Accept);
+        CHECK(c.status().find("PASS") != std::string::npos && find_item(c.items(), Field::ActReplayCheck)->label.find("PASS (8 frames)") != std::string::npos);
+        CHECK(focus_field(c, Field::ActProbeCheck));
+        c.handle(Nav::Accept);
+        CHECK(c.status().find("FAIL") != std::string::npos && find_item(c.items(), Field::ActProbeCheck)->label.find("FAIL (ts_unit ok=0)") != std::string::npos);
+    }
+    calls.clear();
     {   // launch values come from the three environment variables
         const Experiment& e = experiments()[13];
         auto env = [](std::initializer_list<std::pair<const char*, const char*>> kv) {
