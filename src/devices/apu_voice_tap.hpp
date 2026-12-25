@@ -8,7 +8,7 @@
 #pragma once
 #include <cstdint>
 
-#include "nv2a.hpp"  // RamView
+#include "ram_view.hpp"
 
 namespace ngb::dev {
 
