@@ -44,6 +44,11 @@ PusherMode parse_pusher_mode(const char* s) {
     return s && std::strcmp(s, "async") == 0 ? PusherMode::Async : PusherMode::Sync;
 }
 
+bool parse_pusher_fast(const char* s) {
+    constexpr bool kPusherFastDefault = true;  // one-line revert: set to false (NGB_PUSHER_FAST=0 also turns it off)
+    return s && s[0] ? (s[0] == '1' && s[1] == '\0') : kPusherFastDefault;
+}
+
 void set_method_tap(MethodTap* t) { g_tap.store(t, std::memory_order_release); }
 MethodTap* method_tap() { return g_tap.load(std::memory_order_acquire); }
 

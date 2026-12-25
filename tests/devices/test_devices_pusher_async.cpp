@@ -249,6 +249,14 @@ bool eventually(F f, int ms = 2000) {
 }
 }  // namespace
 
+TEST(pusher_fast_from_env_defaults_to_on) {
+    CHECK(parse_pusher_fast(nullptr));
+    CHECK(parse_pusher_fast(""));
+    CHECK(parse_pusher_fast("1"));
+    CHECK(!parse_pusher_fast("0"));
+    CHECK(!parse_pusher_fast("on"));  // exact "1" only; any other set value is off
+}
+
 TEST(pusher_mode_from_env_defaults_to_sync) {
     CHECK(parse_pusher_mode(nullptr) == PusherMode::Sync);
     CHECK(parse_pusher_mode("") == PusherMode::Sync);

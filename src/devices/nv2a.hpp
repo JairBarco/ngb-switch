@@ -292,6 +292,8 @@ struct Nv2aStats {
 enum class PusherMode : uint8_t { Sync, Async };
 // Exactly "sync" or "async"; nullptr, empty or anything else is Sync (the caller logs an unknown value).
 PusherMode parse_pusher_mode(const char* s);
+// NGB_PUSHER_FAST (RC13 C1): nullptr or empty is the default (on); "1" is on; anything else, "0" included, is off.
+bool parse_pusher_fast(const char* s);
 
 struct PusherOptions {
     PusherMode mode = PusherMode::Sync;
