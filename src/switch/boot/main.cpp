@@ -1454,6 +1454,7 @@ int main(int argc, char** argv) {
                   " gpu_mhz=" + std::to_string(b.hz[1] / 1000000u) + " emc_mhz=" + std::to_string(b.hz[2] / 1000000u));
     };
     session.on_saved = [&](const std::string& p) { milestone(ms::kSettingsSaved, "path=" + p); };
+    std::function<std::string()> capture_state;   // Lab capture context (preset, dock, overclock); set once preset_label / oc_name exist; main thread only
     {   // Settings > Experiments (Lab tab): the A/B switches of ngb-env.txt and Export logs (src/platform/env_edit.hpp, log_bundle.hpp).
         std::vector<std::string> launch;
         for (const overlay::Experiment& e : overlay::experiments()) {
@@ -1505,6 +1506,7 @@ int main(int argc, char** argv) {
             if (localtime_r(&t, &tmv)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
             else std::snprintf(stamp, sizeof stamp, "%llu", static_cast<unsigned long long>(t));
             const std::string path = dir + "/frame-" + stamp + ".ngbcap.zst";
+            if (capture_state) { frames.set_capture_context([s = capture_state()] { return s; }); }   // snapshot on this thread
             const bool ok = frames.arm_capture(path, std::string("ngb-switch ") + version + " " + stamp + " renderer=" +
                                                          boot::GameFrames::kind_name(frames.kind()));
             *r = ok ? path : "a capture is pending or the renderer is not running";
@@ -1748,6 +1750,9 @@ int main(int argc, char** argv) {
     auto oc_name = [&] {
         const int o = static_cast<int>(session.overclock_profile());
         return oc_names[o >= 0 && o < 4 ? o : 0];
+    };
+    capture_state = [&] {
+        return std::string("preset=") + preset_label + "\ndock=" + present::mode_name(pres->mode()) + "\noverclock=" + oc_name() + "\n";
     };
     {
         char fw[32];
