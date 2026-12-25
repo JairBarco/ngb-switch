@@ -96,7 +96,7 @@ done
 # glslangValidator (brew install glslang); the loader is opened at run time, nothing is linked or vendored.
 vkinc=""
 for d in /opt/homebrew/include /usr/local/include /usr/include; do [ -f "$d/vulkan/vulkan.h" ] && vkinc="-I$d" && break; done
-pg_def="" pg_inc=""
+pg_def="" pg_inc="" dk_src=""
 if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   gen_pg="$out/obj/pgraph-gen"
   mkdir -p "$gen_pg"
@@ -115,13 +115,24 @@ if [ -n "$vkinc" ] && command -v glslangValidator >/dev/null 2>&1; then
   glslangValidator -V --quiet --vn kFsrVertSpv -o "$gen_pg/fsr_vert_spv.h" "$src/pgraph/shaders/fsr.vert"
   glslangValidator -V --quiet --vn kFsrEasuFragSpv -o "$gen_pg/fsr_easu_frag_spv.h" "$src/pgraph/shaders/fsr_easu.frag"
   glslangValidator -V --quiet --vn kFsrRcasFragSpv -o "$gen_pg/fsr_rcas_frag_spv.h" "$src/pgraph/shaders/fsr_rcas.frag"
-  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/render_split.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp pgraph/frame_capture.cpp gfx/hash.cpp gfx/combiner.cpp
+  rt_src="$rt_src pgraph/pgraph_tap.cpp pgraph/render_split.cpp pgraph/vk_renderer.cpp pgraph/vk_compositor.cpp pgraph/vk_offscreen.cpp present/presenter.cpp present/overlay_draw.cpp pgraph/host_frames.cpp pgraph/frame_dir.cpp pgraph/frame_capture.cpp gfx/hash.cpp gfx/combiner.cpp
 gfx/combiner_glsl.cpp gfx/image.cpp gfx/render_scale.cpp gfx/nv_vertex_program.cpp gfx/nv_texture.cpp gfx/nv_renderer.cpp
 gfx/kelvin.cpp gfx/nv_capture.cpp gfx/cache_fs.cpp gfx/pipeline_cache.cpp overlay/png.cpp overlay/raster.cpp overlay/drawlist.cpp overlay/font.cpp overlay/session.cpp
 overlay/menu.cpp overlay/menu_view.cpp overlay/overlay.cpp overlay/loc.cpp overlay/pause.cpp overlay/perf_overlay.cpp overlay/frame_hud.cpp
 settings/settings.cpp settings/toml_lite.cpp gfx/frame_stats.cpp gfx/frame_pacer.cpp"
   pg_def="-DNGB_HOST_PGRAPH" pg_inc="-I$src/pgraph -I$gen_pg $vkinc"
   echo "host-boot: renderer enabled (--frames)"
+  # --renderer dk-shim (docs/research/DEKO3D-SHIM.md): the console's deko3d backend on the host stand-in, the SPIR-V
+  # above and stand-in DKSH headers. Harness only; NGB_HOST_DKSHIM=0 leaves it out.
+  if [ "${NGB_HOST_DKSHIM:-1}" != 0 ] && command -v python3 >/dev/null 2>&1; then
+    glslangValidator -V --quiet --vn kDkshimClearVertSpv -o "$gen_pg/dkshim_clear_vert_spv.h" "$src/pgraph/dkshim/dkshim_clear.vert"
+    glslangValidator -V --quiet --vn kDkshimClearFragSpv -o "$gen_pg/dkshim_clear_frag_spv.h" "$src/pgraph/dkshim/dkshim_clear.frag"
+    mkdir -p "$gen_pg/dkshim"
+    python3 "$out/repo/scripts/gen-dkshim-dksh.py" "$gen_pg/pgraph_spec.frag" "$gen_pg/dkshim"
+    dk_src="switch/gfx_dk/dk_renderer.cpp pgraph/dkshim/dkshim.cpp pgraph/dkshim/pgraph_programs.cpp"
+    pg_def="$pg_def -DNGB_HOST_DKSHIM"
+    echo "host-boot: deko3d stand-in enabled (--renderer dk-shim)"
+  fi
 else
   echo "host-boot: renderer disabled (no Vulkan headers or glslangValidator)"
 fi
@@ -136,6 +147,16 @@ for s in $rt_src; do
   rt_n=$((rt_n + 1))
   if [ "$rt_jobs" -gt 0 ] && [ $((rt_n % rt_jobs)) -eq 0 ]; then wait; fi
 done
+# The deko3d stand-in's files: its deko3d.h first on the include path (nothing else includes deko3d.h).
+for s in $dk_src; do
+  o="$out/obj/rt/$(echo "$s" | tr '/' '_' | sed 's/\.cpp$/.o/')"
+  $CXX -std=c++17 -O2 -g $RT_CFLAGS -I$src/pgraph/dkshim -I$gen_pg/dkshim $inc -c "$src/$s" -o "$o" &
+  objs="$objs $o"
+done
+if [ -n "$dk_src" ]; then
+  $CXX -std=c++17 -O2 -g $RT_CFLAGS -I$src/pgraph/dkshim -I$gen_pg/dkshim $inc -c "$out/repo/tools/host-boot/dk_shim_backend.cpp" -o "$out/obj/rt/dk_shim_backend.o" &
+  objs="$objs $out/obj/rt/dk_shim_backend.o"
+fi
 $CC -O2 -g -fno-strict-aliasing -fwrapv -w $RT_CFLAGS $geninc $inc -c "$src/recomp_rt/rt_gen_bridge.c" -o "$out/obj/rt/rt_gen_bridge.o" &
 # Audio output (ADR 0027): CoreAudio on macOS for --audio-out; --audio-wav works everywhere.
 ca_def="" ca_obj="" ca_lib=""
