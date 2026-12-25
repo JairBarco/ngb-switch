@@ -1170,7 +1170,8 @@ int main(int argc, char** argv) {
             milestone("GFX_DEKO3D", "device=open combiner_programs=" + std::to_string(programs) +
                                       " scratch_per_warp=" + std::to_string(dk->scratch_per_warp()) +
                                       " queue_mb=" + std::to_string((dk->queue_bytes() + (1u << 19)) >> 20) +
-                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20));
+                                      " device_mb=" + std::to_string((dk->device_bytes() + (1u << 19)) >> 20) +
+                                      " cmd_mb=" + std::to_string(sw::DkNvRenderer::kCmdBytes >> 20));
             return dk;
 #else
             *err = "not built in";
@@ -1347,6 +1348,11 @@ int main(int argc, char** argv) {
     sc.caps.two_tick = true;   // ADR 0040: the game-speed controller forces the title's 2-tick mode ("30 (full speed)")
     sc.allow_exit = true;   // Exit entry in the menu, '+'+'-' hold, boot abort (src/platform/quit_policy.hpp); a short '+' never quits
     sc.renderer_fell_back = renderer_fell_back;
+    bool restart_wanted = false;   // the Renderer row's "Save and restart": chain-load this NRO after the normal exit
+    sc.restart = [&restart_wanted] {
+        restart_wanted = true;
+        return static_cast<bool>(envHasNextLoad());
+    };
     sc.caps.renderer_choice = dk_built;   // the Renderer row only where deko3d is built in
     sc.surface_w = pres->extent().w;
     sc.surface_h = pres->extent().h;
@@ -2820,6 +2826,9 @@ int main(int argc, char** argv) {
         if (gpu_path) {
             presented = pres->present_gpu([&](const present::GpuTarget& t, present::GpuTargetState* st) {
                 pgraph::GpuFrameHandle f;
+                f.kind = gpu_frame.kind;
+                f.aux[0] = gpu_frame.aux[0];
+                f.aux[1] = gpu_frame.aux[1];
                 f.image = gpu_frame.image;
                 f.view = gpu_frame.view;
                 f.format = gpu_frame.format;
@@ -2838,7 +2847,7 @@ int main(int argc, char** argv) {
                 }
                 return recorded;
             });
-            if (!presented && !recorded && !(display.vulkan() && display.vulkan()->fatal())) {
+            if (!presented && !recorded && !display.gpu_fatal()) {
                 // Not a device loss: the GPU path itself failed. Back to readback per flip, CPU composition.
                 milestone("PRESENT_PATH", "readback reason=gpu-present-failed " + compositor->error());
                 frames.set_gpu_present(false);
@@ -2859,9 +2868,7 @@ int main(int argc, char** argv) {
         // R-06: Vulkan failed mid-run. The renderer switches to the CPU on its own thread (GameFrames::gpu_lost);
         // the presenter switches to the framebuffer here, and the device goes once the renderer has released it.
         bool lost = frames.gpu_lost();
-#if NGB_HAVE_VULKAN
-        if (!presented && display.vulkan() && display.vulkan()->fatal()) lost = true;
-#endif
+        if (!presented && display.gpu_fatal()) lost = true;
         if (lost && pres->backend_name() != std::string("nwindow-fb")) {
             milestone("RENDERER_FALLBACK", "renderer=" + std::string(boot::GameFrames::kind_name(frames.kind())) +
                                                " reason=" + (frames.gpu_lost() ? frames.lost_reason() : "presenter"));
@@ -2883,10 +2890,8 @@ int main(int argc, char** argv) {
 #endif
             display.release_vulkan();
         }
-#if NGB_HAVE_VULKAN
         // Acquire timeout or OUT_OF_DATE at present: the frame was dropped and the next one recreates the swapchain.
-        if (!presented && !lost && display.vulkan() && display.vulkan()->frame_dropped()) continue;
-#endif
+        if (!presented && !lost && display.frame_dropped()) continue;
         if (!presented) {
             milestone(ms::kFail, "present");
             rc = 1;
@@ -3107,5 +3112,8 @@ int main(int argc, char** argv) {
     diag_log.close();
     ml.close();
     boot_progress_stop();
+    if (restart_wanted && rc == 0) {   // after every shutdown step: the loader starts this NRO again (count 0: a fresh launch)
+        std::fprintf(stderr, "RESTART requested from the menu: next_load=%d\n", set_next_load_self(argv0, 0) ? 1 : 0);
+    }
     return rc;   // the boot thread (if still running) dies with the process
 }

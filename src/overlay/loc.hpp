@@ -141,6 +141,10 @@ namespace ngb::overlay {
     X(RendererDeko3d, "deko3d (experimental)", "deko3d (experimental)") \
     X(HelpRenderer, "Vulkan is proven. deko3d is native and experimental. Restart.", "Vulkan es el probado. deko3d es nativo y experimental. Reinicia.") \
     X(StatusRendererRestart, "Renderer changes after saving and restarting the game", "El renderizador cambia al guardar y reiniciar el juego") \
+    X(RestartNow, "Save and restart now", "Guardar y reiniciar ahora") \
+    X(HelpRestart, "Saves, closes the game and starts it again with the new renderer.", "Guarda, cierra el juego y lo inicia de nuevo con el nuevo renderizador.") \
+    X(StatusRestarting, "Restarting...", "Reiniciando...") \
+    X(StatusReopenGame, "Saved. The game closes; open it again to use the new renderer", "Guardado. El juego se cierra; ábrelo de nuevo para usar el nuevo renderizador") \
     X(HelpEditProfile, "Y switches the profile you edit. Docked and handheld are separate.", "Y cambia el perfil que editas. Sobremesa y portátil son aparte.") \
     X(HelpLanguage, "Menu language. Automatic follows the console.", "Idioma del menú. Automático sigue a la consola.") \
     X(HelpGameLanguage, "Needs restart. If the disc lacks it, the game uses its default.", "Requiere reinicio. Si el disco no la tiene, usa la suya.") \

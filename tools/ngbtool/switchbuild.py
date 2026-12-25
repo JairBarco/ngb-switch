@@ -75,7 +75,7 @@ SPV_SCRIPT = "gen-pgraph-spv.sh"
 # exactly as before.
 DKSH_DIR = "dksh"
 DKSH_SCRIPTS = ("gen-pgraph-dksh.sh", "glsl_vk_to_dk.py")
-DKSH_HEADERS = ("pgraph_frag_dksh.h", "pgraph_vert_dksh.h", "pgraph_ff_vert_dksh.h", "pgraph_vp_vert_dksh.h", "pgraph_spec_key.h")
+DKSH_HEADERS = ("dk_present_dksh.h", "pgraph_frag_dksh.h", "pgraph_fsr_dksh.h", "pgraph_bump_frag_dksh.h", "pgraph_vert_dksh.h", "pgraph_ff_vert_dksh.h", "pgraph_vp_vert_dksh.h", "pgraph_spec_key.h")
 RENDERER_MARKER = {"vulkan": b"NGB-RENDERER:vulkan", "cpu": b"NGB-RENDERER:cpu"}
 SPV_HEADERS = ("pgraph_frag_spv.h", "pgraph_vert_spv.h", "pgraph_ff_vert_spv.h", "pgraph_vp_vert_spv.h", "pgraph_spec_frag_spv.h", "pgraph_bump_frag_spv.h", "overlay_vert_spv.h", "overlay_frag_spv.h",
                "fsr_vert_spv.h", "fsr_easu_frag_spv.h", "fsr_rcas_frag_spv.h")
@@ -596,4 +596,6 @@ def build(repo_root: str, out_build: str, gen: str, toolkit: str, jobs: int, env
     shutil.copy2(nro, dest)
     return {"toolchain": tc.kind, "toolchain_image": image, "toolchain_image_id": image_id, "nro": dest, "nro_bytes": os.path.getsize(dest), "jobs": jobs,
             "splash": splash_rec, "vulkan": plan.on, "renderer": kind, "glslang": glslang if spv else None,
-            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker, "deko3d": bool(dksh)}
+            "spv_sha256": spv_sha256(tree) if spv else None, "nro_renderer_marker": marker, "deko3d": bool(dksh),
+            # The DKSH headers and the specialised combiner's template, for the package's combiner pack (dkpack.py).
+            "dksh_dir": os.path.join(tree, DKSH_DIR) if dksh else None}
