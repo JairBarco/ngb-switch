@@ -49,7 +49,7 @@ namespace {
     X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdBindVertexBuffers)     \
     X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor)                          \
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference)         \
-    X(vkCmdClearAttachments) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdSetDepthBias)  \
+    X(vkCmdClearAttachments) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdSetDepthBias) X(vkCmdCopyImage)  \
     X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences) X(vkGetFenceStatus) X(vkCreateQueryPool) X(vkDestroyQueryPool)   \
     X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdFillBuffer)
 
@@ -111,7 +111,7 @@ struct ShaderObj {
 enum class Op : std::uint8_t {
     Barrier, Shaders, Ubo, Ssbo, Textures, ImageSet, SamplerSet, Targets, Raster, Color, ColorWrite, Blend, DepthStencil,
     Attribs, VtxBufState, VtxBufs, IdxBuf, Viewport, Scissor, BlendConst, Stencil, ClearColor, ClearZs, Draw, DrawIndexed,
-    Blit, CopyToImage, CopyToBuffer, Report, Multisample, DepthBias, Resolve,
+    Blit, CopyToImage, CopyToBuffer, Report, Multisample, DepthBias, Resolve, CopyImage,
 };
 struct ViewRef {
     std::uint64_t image = 0;
@@ -563,6 +563,7 @@ private:
         case Op::Multisample: b.ms = *as<DkMultisampleState>(c); break;
         case Op::DepthBias: std::memcpy(b.bias, c.fl, sizeof b.bias); break;
         case Op::Resolve: resolve_cmd(c); break;
+        case Op::CopyImage: copy_image(c); break;
         case Op::ColorWrite: b.write = *as<DkColorWriteState>(c); break;
         case Op::Blend:
             if (c.a == 0 && !c.blob.empty()) b.blend = *as<DkBlendState>(c);
@@ -1223,6 +1224,32 @@ private:
         note_block(src->block);
         note_block(dst->block);
         written_.insert(dst->id);
+    }
+
+    // dkCmdBufCopyImage: texel copy, the source rectangle's size at the destination rectangle's origin.
+    void copy_image(const Cmd& c) {
+        ImageObj* src = image_of(d_, c.v0.image, "image copy source");
+        ImageObj* dst = image_of(d_, c.v1.image, "image copy destination");
+        if (!src || !dst) return;
+        const auto* r = as<DkImageRect>(c);   // [0] source, [1] destination
+        const std::uint32_t sw = std::max(1u, src->w >> c.v0.mip), sh = std::max(1u, src->h >> c.v0.mip);
+        const std::uint32_t dw = std::max(1u, dst->w >> c.v1.mip), dh = std::max(1u, dst->h >> c.v1.mip);
+        if (src->samples != dst->samples || texel_bytes(src->format) != texel_bytes(dst->format) || r[0].x + r[0].width > sw ||
+            r[0].y + r[0].height > sh || r[1].x + r[0].width > dw || r[1].y + r[0].height > dh)
+            return report(d_, DkResult_BadInput, "dkCmdBufCopyImage", "rectangles outside the images, or incompatible images");
+        full_barrier();
+        VkImageCopy ic{};
+        ic.srcSubresource = {aspects(src->vk_format), c.v0.mip, 0, 1};
+        ic.dstSubresource = {aspects(dst->vk_format), c.v1.mip, 0, 1};
+        ic.srcOffset = {static_cast<std::int32_t>(r[0].x), static_cast<std::int32_t>(r[0].y), 0};
+        ic.dstOffset = {static_cast<std::int32_t>(r[1].x), static_cast<std::int32_t>(r[1].y), 0};
+        ic.extent = {r[0].width, r[0].height, 1};
+        d_->vk.vkCmdCopyImage(cb_, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &ic);
+        full_barrier();
+        note_block(src->block);
+        note_block(dst->block);
+        written_.insert(dst->id);
+        bump(&Stats::copies);
     }
 
     void blit(const Cmd& c) {
@@ -2176,4 +2203,13 @@ DkResult dkFenceWait(DkFence* f, int64_t timeout_ns) {
     }
     retire(d, false);
     return DkResult_Success;
+}
+
+void dkCmdBufCopyImage(DkCmdBuf c, DkImageView const* src, DkImageRect const* sr, DkImageView const* dst, DkImageRect const* dr, uint32_t flags) {
+    (void)flags;
+    Cmd& x = record(c, Op::CopyImage, 96);
+    x.v0 = view_ref(c, src, "image copy source view");
+    x.v1 = view_ref(c, dst, "image copy destination view");
+    const DkImageRect r[2] = {*sr, *dr};
+    x.blob = bytes_of(r, 2);
 }
