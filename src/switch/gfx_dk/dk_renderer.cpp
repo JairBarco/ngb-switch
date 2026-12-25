@@ -146,7 +146,8 @@ std::size_t DkNvRenderer::load_combiner_pack(const char* path) {
     if (!f) return 0;
     std::vector<unsigned char> data;
     unsigned char buf[4096];
-    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) data.insert(data.end(), buf, buf + n);
+    std::size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) data.insert(data.end(), buf, buf + n);
     std::fclose(f);
     struct Head {
         char magic[4];
@@ -296,6 +297,9 @@ void DkNvRenderer::close() {
     for (Retired& r : graveyard_)
         if (r.mem) dkMemBlockDestroy(r.mem);
     graveyard_.clear();
+    if (upload_mem_) dkMemBlockDestroy(upload_mem_);
+    upload_mem_ = nullptr;
+    upload_bytes_ = 0;
     if (swap_) dkSwapchainDestroy(swap_);
     swap_ = nullptr;
     if (cmd_) dkCmdBufDestroy(cmd_);
@@ -1054,9 +1058,9 @@ void DkNvRenderer::draw_vp(const NvSurface& s, const gfx::NvDrawState& st, const
     draw_internal(s, st, nullptr, 0, d.idx ? d.idx->data() : nullptr, d.idx ? d.idx->size() : 0, nullptr, &d);
 }
 
-std::uint32_t DkNvRenderer::raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bool vp) {
-    // Each piece is aligned on its own: one alignment of slack per piece.
-    std::uint32_t b = static_cast<std::uint32_t>(pgraph::raw::copy_bytes(rr)) + kSsboAlign;
+std::uint32_t DkNvRenderer::raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bool vp, bool in_ring) {
+    // Each piece is aligned on its own: one alignment of slack per piece. Attributes in the upload ring take none.
+    std::uint32_t b = in_ring ? 0 : static_cast<std::uint32_t>(pgraph::raw::copy_bytes(rr)) + kSsboAlign;
     b += align_up(static_cast<std::uint32_t>(pgraph::raw::kDrawBytes), kUboAlign) + kUboAlign;
     if (ff) b += align_up(static_cast<std::uint32_t>(pgraph::raw::kFfStateBytes), kUboAlign) + kUboAlign;
     if (vp) {
@@ -1066,25 +1070,71 @@ std::uint32_t DkNvRenderer::raw_bytes(const pgraph::raw::Ranges& rr, bool ff, bo
     return b;
 }
 
-bool DkNvRenderer::bind_raw(const std::array<gfx::NvFfAttr, 16>& attr, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp) {
-    namespace raw = pgraph::raw;
-    // The attribute ranges, each at its guest address alignment (raw::place), as the Vulkan renderer packs them.
-    const raw::Ranges rr = raw::ranges(attr);
-    const std::uint32_t vbytes = static_cast<std::uint32_t>(raw::copy_bytes(rr));
-    DkGpuAddr va = 0;
-    std::uint8_t* vp_map = ring(vbytes, kSsboAlign, &va);
-    if (!vp_map) return false;
-    std::uint64_t rbase[16];
-    std::size_t used = 0;
-    for (int i = 0; i < rr.n; ++i) {
-        const raw::Range& r = rr.r[static_cast<std::size_t>(i)];
-        const std::size_t at = raw::place(used, r);
-        std::memcpy(vp_map + at, reinterpret_cast<const void*>(r.lo), r.len());
-        rbase[i] = at;
-        used = at + r.len();
+gfx::NvUploadRing DkNvRenderer::upload_ring(std::size_t bytes) {
+    // Handed again (a new producer starts at its beginning): the GPU finishes every draw that named it first.
+    if (upload_mem_) {
+        if (!wait_idle()) return {};
+        return gfx::NvUploadRing{static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(upload_mem_)), upload_bytes_};
     }
-    std::memset(vp_map + used, 0, vbytes - used);   // the slack the shader's unaligned reads may touch
-    work_.vertex_bytes += used;
+    if (!ok_ || bytes == 0 || bytes > 0x40000000u) return {};
+    DkMemBlockMaker mm;
+    dkMemBlockMakerDefaults(&mm, dev_, align_up(static_cast<std::uint32_t>(bytes), DK_MEMBLOCK_ALIGNMENT));
+    mm.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+    upload_mem_ = dkMemBlockCreate(&mm);
+    if (!upload_mem_ || !ok_) {
+        if (upload_mem_) dkMemBlockDestroy(upload_mem_);
+        upload_mem_ = nullptr;
+        return {};
+    }
+    upload_bytes_ = mm.size;
+    return gfx::NvUploadRing{static_cast<std::uint8_t*>(dkMemBlockGetCpuAddr(upload_mem_)), upload_bytes_};
+}
+
+bool DkNvRenderer::in_upload_ring(const pgraph::raw::Ranges& rr) const {
+    if (!upload_mem_ || rr.n == 0) return false;
+    const std::uintptr_t lo = reinterpret_cast<std::uintptr_t>(dkMemBlockGetCpuAddr(upload_mem_)), hi = lo + upload_bytes_;
+    for (int i = 0; i < rr.n; ++i) {
+        const pgraph::raw::Range& r = rr.r[static_cast<std::size_t>(i)];
+        if (r.lo < lo || r.lo + r.len() > hi) return false;
+    }
+    return true;
+}
+
+bool DkNvRenderer::bind_raw(const std::array<gfx::NvFfAttr, 16>& attr, const gfx::NvFfDraw* ff, const gfx::NvVpDraw* vp, bool in_ring) {
+    namespace raw = pgraph::raw;
+    // The attribute ranges, each at its guest address alignment (raw::place), as the Vulkan renderer packs them; in the
+    // upload ring they are where the producer put them (the same packing) and the ring itself is bound.
+    const raw::Ranges rr = raw::ranges(attr);
+    DkGpuAddr va = 0;
+    std::uint32_t vbytes = 0;
+    std::uint64_t rbase[16];
+    if (in_ring) {
+        const std::uintptr_t ubase = reinterpret_cast<std::uintptr_t>(dkMemBlockGetCpuAddr(upload_mem_));
+        std::size_t used = 0;
+        for (int i = 0; i < rr.n; ++i) {
+            const raw::Range& r = rr.r[static_cast<std::size_t>(i)];
+            rbase[i] = r.lo - ubase;
+            used += r.len();
+        }
+        va = dkMemBlockGetGpuAddr(upload_mem_);
+        vbytes = upload_bytes_;
+        work_.vertex_bytes += used;
+        ++ring_draws_;
+    } else {
+        vbytes = static_cast<std::uint32_t>(raw::copy_bytes(rr));
+        std::uint8_t* vp_map = ring(vbytes, kSsboAlign, &va);
+        if (!vp_map) return false;
+        std::size_t used = 0;
+        for (int i = 0; i < rr.n; ++i) {
+            const raw::Range& r = rr.r[static_cast<std::size_t>(i)];
+            const std::size_t at = raw::place(used, r);
+            std::memcpy(vp_map + at, reinterpret_cast<const void*>(r.lo), r.len());
+            rbase[i] = at;
+            used = at + r.len();
+        }
+        std::memset(vp_map + used, 0, vbytes - used);   // the slack the shader's unaligned reads may touch
+        work_.vertex_bytes += used;
+    }
     std::uint32_t layout[gfx::kNvFfDrawWords];
     raw::layout(attr, rr, rbase, layout);
     DkGpuAddr la = 0;
@@ -1135,7 +1185,18 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     // description: a sequential triangle list draws without indices, any other is built into the ring here.
     const std::array<gfx::NvFfAttr, 16>* rawa = ff ? &ff->attr : vp ? &vp->attr : nullptr;
     const gfx::NvIndexGen* gen = rawa && !idx ? (ff ? &ff->gen : &vp->gen) : nullptr;
-    const bool seq = pgraph::raw::sequential(gen, false);
+    // Upload ring (the Vulkan renderer's rule): the attribute bytes, and the triangle list when ring_idx is set (the
+    // render split writes Kelvin's list there too), are already GPU-readable where the split put them: bound in place.
+    const pgraph::raw::Ranges rr_all = rawa ? pgraph::raw::ranges(*rawa) : pgraph::raw::Ranges{};
+    const gfx::NvRingRef* rref = rawa && upload_mem_ ? (ff ? &ff->ring : &vp->ring) : nullptr;
+    const bool in_ring = rref && rref->in_ring && in_upload_ring(rr_all);
+    const std::uint32_t* ring_idx = rref && rref->in_ring && gen ? rref->ring_idx : nullptr;
+    if (ring_idx && gen) {   // the list must lie in the ring too
+        const auto lo = reinterpret_cast<std::uintptr_t>(dkMemBlockGetCpuAddr(upload_mem_));
+        const auto at = reinterpret_cast<std::uintptr_t>(ring_idx);
+        if (at < lo || at + gen->count * sizeof(std::uint32_t) > lo + upload_bytes_ || (at & 3)) return;
+    }
+    const bool seq = pgraph::raw::sequential(gen, ring_idx != nullptr);
     if (gen) ni = gen->count;
     if (!ok_ || (rawa ? ni == 0 : nv == 0) || s.w <= 0 || s.h <= 0) return;
     if (!flush_if_cmd_full()) return;   // room for this draw's commands
@@ -1221,10 +1282,10 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     // Ring space for the whole draw at once, so a flush cannot fall between its parts (nor reset the block memo).
     const std::uint32_t vbytes = static_cast<std::uint32_t>(nv * sizeof(NvVertex));
     const bool indexed = idx || (gen && !seq);
-    const std::uint32_t ibytes = indexed ? static_cast<std::uint32_t>(ni * sizeof(std::uint32_t)) : 0;
+    const std::uint32_t ibytes = indexed && !ring_idx ? static_cast<std::uint32_t>(ni * sizeof(std::uint32_t)) : 0;
     const std::uint32_t ubo_a = align_up(any_bump ? kBumpUboBytes : kUberBytes, DK_UNIFORM_BUF_ALIGNMENT), ubo_b = align_up(sizeof info, DK_UNIFORM_BUF_ALIGNMENT);
     std::uint32_t total = align_up(vbytes, 4) + align_up(ibytes, DK_UNIFORM_BUF_ALIGNMENT) + ubo_a + ubo_b + 2 * DK_UNIFORM_BUF_ALIGNMENT;
-    if (rawa) total += raw_bytes(pgraph::raw::ranges(*rawa), ff != nullptr, vp != nullptr);
+    if (rawa) total += raw_bytes(rr_all, ff != nullptr, vp != nullptr, in_ring);
     if (nv > 0x1000000u || ni > 0x1000000u || total > kDataRegion) return;
     if (align_up(data_used_, DK_UNIFORM_BUF_ALIGNMENT) + total > kDataRegion) {
         // The uploads recorded above stay valid: flush() submits them before the ring restarts.
@@ -1233,13 +1294,16 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     }
     DkGpuAddr va = 0, ia = 0, ua = 0, ta = 0;
     std::uint8_t* vmap = rawa ? nullptr : ring(vbytes, 4, &va);
-    std::uint8_t* ip = indexed ? ring(ibytes, 4, &ia) : nullptr;
+    std::uint8_t* ip = indexed && !ring_idx ? ring(ibytes, 4, &ia) : nullptr;
+    if (ring_idx)
+        ia = dkMemBlockGetGpuAddr(upload_mem_) +
+             (reinterpret_cast<std::uintptr_t>(ring_idx) - reinterpret_cast<std::uintptr_t>(dkMemBlockGetCpuAddr(upload_mem_)));
     std::uint8_t* up = ring(ubo_a, DK_UNIFORM_BUF_ALIGNMENT, &ua);
     std::uint8_t* tp = ring(ubo_b, DK_UNIFORM_BUF_ALIGNMENT, &ta);
-    if ((!rawa && !vmap) || (indexed && !ip) || !up || !tp) return;
+    if ((!rawa && !vmap) || (indexed && !ring_idx && !ip) || !up || !tp) return;
     if (vmap) std::memcpy(vmap, v, vbytes);
     if (idx) std::memcpy(ip, idx, ibytes);
-    else if (indexed) gfx::vtx::tri_list(gen->prim, gen->n, gen->gidx, gen->base, reinterpret_cast<std::uint32_t*>(ip));
+    else if (indexed && !ring_idx) gfx::vtx::tri_list(gen->prim, gen->n, gen->gidx, gen->base, reinterpret_cast<std::uint32_t*>(ip));
     gfx::pack_uber_state(st.combiner, st.fog_color, &words_);
     std::memset(up, 0, ubo_a);
     std::memcpy(up, words_.data(), std::min<std::size_t>(kUberBytes, words_.size() * 4));
@@ -1271,7 +1335,7 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     if (fs == &fs_ || fs == &bump_fs_) ++pstats_.uber_draws;
     else ++pstats_.spec_draws;
     // The vertex stage: the FF or VP transform reading raw attributes, or the pass-through of pre-transformed ones.
-    if (rawa && !bind_raw(*rawa, ff, vp)) return;
+    if (rawa && !bind_raw(*rawa, ff, vp, in_ring)) return;
     const DkShader* shaders[2] = {ff ? &ff_vs_ : vp ? &vp_vs_ : &vs_, fs};
     dkCmdBufBindShaders(cmd_, DkStageFlag_Vertex | DkStageFlag_Fragment, shaders, 2);
     dkCmdBufBindUniformBuffer(cmd_, DkStage_Fragment, 0, ua, ubo_a);
@@ -1528,8 +1592,14 @@ DkNvRenderer::Img* DkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& 
             fsr_mid_live_ = false;
         }
     }
-    if (!fsr_mid_live_ && !(fsr_mid_live_ = movie_image(ow, oh, &fsr_mid_))) return nullptr;
-    if (!sl.up_live && !(sl.up_live = movie_image(ow, oh, &sl.up))) return nullptr;
+    if (!fsr_mid_live_) {
+        fsr_mid_live_ = movie_image(ow, oh, &fsr_mid_);
+        if (!fsr_mid_live_) return nullptr;
+    }
+    if (!sl.up_live) {
+        sl.up_live = movie_image(ow, oh, &sl.up);
+        if (!sl.up_live) return nullptr;
+    }
     const mv::FsrParams p = mv::fsr_params(t.w, t.h, ow, oh);
     gpu_mark(pgraph::GpuSeg::MovieFsr, &sl.up);
     fsr_pass(&fsr_mid_, &easu_fs_, &sl.im, p);
