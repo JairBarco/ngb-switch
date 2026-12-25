@@ -291,6 +291,27 @@ const std::vector<Menu::Slot>& Menu::slots() {
     return v;
 }
 
+// One line per Field: kind min max step, the English label and help text, the cost chip. The golden of tests/overlay/golden/fields.txt
+// pins what the per-field data is; the data may move between code and tables (audit R15) but never change by accident.
+std::string describe_fields() {
+    std::string out;
+    for (int i = 0; i < static_cast<int>(Field::Count); ++i) {
+        const Field f = static_cast<Field>(i);
+        const Meta m = meta_of(f);
+        const Str l = label_of(f), h = help_of(f);
+        char b[64];
+        std::snprintf(b, sizeof b, "%d k=%d %d..%d/%d |", i, static_cast<int>(m.kind), m.min, m.max, m.step);
+        out += b;
+        out += l == Str::Count ? "-" : tr(Lang::En, l);
+        out += "|";
+        out += h == Str::Count ? "-" : tr(Lang::En, h);
+        out += "|";
+        out += chip_of(f);
+        out += "\n";
+    }
+    return out;
+}
+
 Menu::Menu(const Settings& loaded, OperationMode mode, Lang sys)
     : saved_(loaded), working_(loaded), applied_(loaded), mode_(mode), system_lang_(sys) {
     editing_ = active_profile();

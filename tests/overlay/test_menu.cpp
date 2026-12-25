@@ -522,6 +522,22 @@ TEST(reset_item_page_and_all) {
     CHECK(!m.dirty() && m.working().general.language == "auto" && m.working().input.rumble_strength == 100);
 }
 
+// Audit R15: the per-field data (kind, range, label, help, chip) is pinned, wherever it lives. NGB_OVERLAY_BLESS=1 rewrites the golden.
+TEST(per_field_data_matches_the_golden) {
+    const std::string now = describe_fields();
+    std::string want;
+    if (std::FILE* f = std::fopen("golden/fields.txt", "rb")) {
+        char buf[4096];
+        for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) want.append(buf, n);
+        std::fclose(f);
+    }
+    if (const char* e = std::getenv("NGB_OVERLAY_BLESS"); e && *e == '1') {
+        if (std::FILE* f = std::fopen("golden/fields.txt", "wb")) { std::fwrite(now.data(), 1, now.size(), f); std::fclose(f); }
+        want = now;
+    }
+    CHECK(now == want);
+}
+
 // RC13: the Renderer row on the Graphics page: Vulkan by default, deko3d marked experimental, a restart setting that
 // reaches the file only through Save, hidden in a build without a second renderer.
 TEST(renderer_row_is_an_experimental_restart_setting) {
