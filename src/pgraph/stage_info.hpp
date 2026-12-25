@@ -7,6 +7,7 @@
 // render target, 200 + compare function (+ 8: 2x2 PCF) a shadow map; [20 + 2i, 21 + 2i] the share of the surface the
 // texture covers; [28 + i] LOD bias, or for a shadow map 1 / the depth divisor.
 #pragma once
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
@@ -66,6 +67,31 @@ inline void shadow_stage(const gfx::NvTexStage& ts, bool pcf, float* info, int i
     info[20 + 2 * i] = static_cast<float>(ts.zs.tex_w) / ts.zs.surf_w;
     info[21 + 2 * i] = static_cast<float>(ts.zs.tex_h) / ts.zs.surf_h;
     info[28 + i] = 1.0f / ts.zs.zdiv;
+}
+
+// Bump-env stages (pgraph_bump.glsl, the bump twin of the uber fragment shader): a BUMPENVMAP / BUMPENVMAP_LUMINANCE
+// stage 1-3. The twin's block follows the combiner words in the same UBO: per stage i, words 8 (i - 1) .. + 3 the bump
+// matrix m00 m01 m10 m11, then scale, offset, input stage, flags (1 bump, 2 with luminance, + 4 unsigned source).
+constexpr std::size_t kBumpWords = 24;
+inline bool bump_stage(const gfx::NvTexStage& ts, int i) {
+    return i > 0 && (ts.mode == gfx::NvTexMode::BumpEnv || ts.mode == gfx::NvTexMode::BumpEnvLum);
+}
+inline bool bump_draw(const gfx::NvDrawState& st) {
+    for (int i = 1; i < 4; ++i)
+        if (bump_stage(st.stages[static_cast<std::size_t>(i)], i)) return true;
+    return false;
+}
+// Writes the kBumpWords block of `st` into out (stages that are not bump stages stay as they were: zero them first).
+inline void pack_bump(const gfx::NvDrawState& st, std::uint32_t* out) {
+    for (int i = 1; i < 4; ++i) {
+        const gfx::NvTexStage& ts = st.stages[static_cast<std::size_t>(i)];
+        if (!bump_stage(ts, i)) continue;
+        std::uint32_t* o = out + 8 * (i - 1);
+        std::memcpy(o, ts.bump.mat, 16);
+        const float lum[4] = {ts.bump.scale, ts.bump.offset, static_cast<float>(ts.bump.input),
+                              (ts.mode == gfx::NvTexMode::BumpEnvLum ? 2.0f : 1.0f) + (ts.bump.src_signed ? 0.0f : 4.0f)};
+        std::memcpy(o + 4, lum, 16);
+    }
 }
 
 }  // namespace ngb::pgraph::stage
