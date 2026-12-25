@@ -49,8 +49,9 @@ namespace {
     X(vkCmdEndRendering) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdBindVertexBuffers)     \
     X(vkCmdBindIndexBuffer) X(vkCmdDraw) X(vkCmdDrawIndexed) X(vkCmdSetViewport) X(vkCmdSetScissor)                          \
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference)         \
-    X(vkCmdClearAttachments) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage)  \
-    X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences) X(vkGetFenceStatus)
+    X(vkCmdClearAttachments) X(vkCmdPipelineBarrier) X(vkCmdCopyBufferToImage) X(vkCmdCopyImageToBuffer) X(vkCmdBlitImage) X(vkCmdResolveImage) X(vkCmdSetDepthBias)  \
+    X(vkCreateFence) X(vkDestroyFence) X(vkWaitForFences) X(vkGetFenceStatus) X(vkCreateQueryPool) X(vkDestroyQueryPool)   \
+    X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) X(vkCmdFillBuffer)
 
 struct Vk {
 #define DKSHIM_DECL(f) PFN_##f f = nullptr;
@@ -92,7 +93,7 @@ struct ImageObj {
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkFormat vk_format = VK_FORMAT_UNDEFINED;
     DkImageFormat format = DkImageFormat_None;
-    std::uint32_t w = 0, h = 0, mips = 1, flags = 0;
+    std::uint32_t w = 0, h = 0, mips = 1, flags = 0, samples = 1;
     std::uint64_t block = 0, offset = 0, size = 0;
     bool alive = true;
     std::string dead_why;
@@ -110,7 +111,7 @@ struct ShaderObj {
 enum class Op : std::uint8_t {
     Barrier, Shaders, Ubo, Ssbo, Textures, ImageSet, SamplerSet, Targets, Raster, Color, ColorWrite, Blend, DepthStencil,
     Attribs, VtxBufState, VtxBufs, IdxBuf, Viewport, Scissor, BlendConst, Stencil, ClearColor, ClearZs, Draw, DrawIndexed,
-    Blit, CopyToImage, CopyToBuffer,
+    Blit, CopyToImage, CopyToBuffer, Report, Multisample, DepthBias, Resolve,
 };
 struct ViewRef {
     std::uint64_t image = 0;
@@ -143,10 +144,15 @@ struct CmdListObj {
 };
 
 struct Submission {
+    std::uint64_t serial = 0;   // 1, 2, ... in submission order
     VkFence fence = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> desc_pools;
     std::set<std::uint64_t> blocks;
+    // Counter reports: where each goes (a CPU-visible block's bytes) and its timestamp query; filled in at retire.
+    VkQueryPool queries = VK_NULL_HANDLE;
+    struct Report { std::uint8_t* dst = nullptr; std::uint32_t query = 0; std::uint32_t type = 0; };
+    std::vector<Report> reports;
 };
 
 struct PairLayout {
@@ -176,6 +182,8 @@ struct Bound {
     std::uint32_t color_mip = 0, zs_mip = 0;
     DkRasterizerState raster{};
     DkColorState color_state{};
+    DkMultisampleState ms{};
+    float bias[3] = {0, 0, 0};   // constant, clamp, slope
     DkColorWriteState write{};
     DkBlendState blend{};
     DkDepthStencilState ds{};
@@ -204,6 +212,9 @@ struct tag_DkMemBlock {
 
 struct tag_DkCmdBuf {
     DkDevice dev = nullptr;
+    void* user = nullptr;
+    DkCmdBufAddMemFunc add_mem = nullptr;
+    bool adding = false;
     std::shared_ptr<CmdListObj> cur;
     std::vector<std::shared_ptr<CmdListObj>> lists;
     std::uint64_t mem_bytes = 0, used_bytes = 0;
@@ -235,6 +246,8 @@ struct tag_DkDevice {
     VkPhysicalDeviceMemoryProperties memprops{};
     VkPhysicalDeviceLimits limits{};
     VkFormat z24 = VK_FORMAT_D24_UNORM_S8_UINT;
+    bool bias_clamp = false;   // depthBiasClamp feature
+    float ts_period = 0;   // ns per timestamp tick; 0: no graphics timestamps
     bool bc = false;
     DkQueue queue_obj = nullptr;
     DkGpuAddr next_gpu = 0x1000000000ull;
@@ -249,6 +262,7 @@ struct tag_DkDevice {
     std::map<std::string, VkSampler> samplers;
     std::map<DkGpuAddr, std::array<std::uint32_t, 8>> desc_cache;   // what the GPU's descriptor cache holds
     std::vector<Submission> pending;
+    std::uint64_t submitted = 0;   // submissions so far (Submission::serial of the newest)
     std::vector<CmdListObj*> live_lists;
     std::unique_ptr<ImageObj> dummy;   // bound where a texture handle names a never-initialised descriptor
 };
@@ -366,6 +380,18 @@ void retire(DkDevice d, bool wait) {
             ++it;
             continue;
         }
+        if (!it->reports.empty()) {
+            std::vector<std::uint64_t> t(it->reports.size(), 0);
+            if (it->queries)
+                d->vk.vkGetQueryPoolResults(d->device, it->queries, 0, static_cast<std::uint32_t>(t.size()), t.size() * 8, t.data(), 8,
+                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+            for (std::size_t i = 0; i < it->reports.size(); ++i) {
+                const double ns = double(t[i]) * d->ts_period;
+                const std::uint64_t v[2] = {0, static_cast<std::uint64_t>(ns * 384.0 / 625.0)};
+                std::memcpy(it->reports[i].dst, v, 16);
+            }
+        }
+        if (it->queries) d->vk.vkDestroyQueryPool(d->device, it->queries, nullptr);
         d->vk.vkDestroyFence(d->device, it->fence, nullptr);
         d->vk.vkDestroyCommandPool(d->device, it->pool, nullptr);
         for (VkDescriptorPool p : it->desc_pools) d->vk.vkDestroyDescriptorPool(d->device, p, nullptr);
@@ -534,6 +560,9 @@ private:
             break;
         case Op::Raster: b.raster = *as<DkRasterizerState>(c); break;
         case Op::Color: b.color_state = *as<DkColorState>(c); break;
+        case Op::Multisample: b.ms = *as<DkMultisampleState>(c); break;
+        case Op::DepthBias: std::memcpy(b.bias, c.fl, sizeof b.bias); break;
+        case Op::Resolve: resolve_cmd(c); break;
         case Op::ColorWrite: b.write = *as<DkColorWriteState>(c); break;
         case Op::Blend:
             if (c.a == 0 && !c.blob.empty()) b.blend = *as<DkBlendState>(c);
@@ -566,8 +595,44 @@ private:
         case Op::Blit: blit(c); break;
         case Op::CopyToImage:
         case Op::CopyToBuffer: copy(c); break;
+        case Op::Report: report_cmd(c); break;
         }
     }
+
+    // dkCmdBufReportCounter / dkCmdBufReportValue: a = 0 counter (b = type), 1 value (b = value).
+    void report_cmd(const Cmd& c) {
+        std::uint64_t off = 0;
+        DkMemBlock m = resolve(d_, c.addr, c.a ? 4 : 16, "counter report", &off);
+        if (!m || !m->buf) return;
+        note_block(m->id);
+        if (c.a == 1) {   // a value: written by the GPU in order
+            end_rendering();
+            d_->vk.vkCmdFillBuffer(cb_, m->buf, off, 4, c.b);
+            return;
+        }
+        if (!m->cpu) return report(d_, DkResult_BadInput, "dkCmdBufReportCounter", "report into a block the CPU cannot read");
+        if (c.b != DkCounter_Timestamp && c.b != DkCounter_TimestampPipelineTop)
+            return report(d_, DkResult_NotImplemented, "dkCmdBufReportCounter", "timestamps only");
+        Submission::Report r;
+        r.dst = m->cpu + off;
+        r.type = c.b;
+        if (d_->ts_period > 0) {
+            if (!sub_->queries) {
+                VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+                qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                qi.queryCount = kMaxReports;
+                d_->vk.vkCreateQueryPool(d_->device, &qi, nullptr, &sub_->queries);
+                end_rendering();
+                d_->vk.vkCmdResetQueryPool(cb_, sub_->queries, 0, kMaxReports);
+            }
+            if (sub_->reports.size() >= kMaxReports) return report(d_, DkResult_OutOfMemory, "dkCmdBufReportCounter", "too many reports in one list");
+            r.query = static_cast<std::uint32_t>(sub_->reports.size());
+            d_->vk.vkCmdWriteTimestamp(cb_, c.b == DkCounter_TimestampPipelineTop ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                      sub_->queries, r.query);
+        }
+        sub_->reports.push_back(r);
+    }
+    static constexpr std::uint32_t kMaxReports = 4096;
 
     void full_barrier() {
         end_rendering();
@@ -592,6 +657,11 @@ private:
         if (b_.zs && !*zs) return false;
         note_block((*color)->block);
         if (*zs) note_block((*zs)->block);
+        if (*zs && (*zs)->samples != (*color)->samples) {
+            report(d_, DkResult_BadInput, "dkCmdBufBindRenderTargets", "colour and depth targets have different sample counts");
+            return false;
+        }
+        samples_ = (*color)->samples;
         if (rendering_) return true;
         VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         ca.imageView = view_of(d_, *color, b_.color_mip, 1, false);
@@ -685,7 +755,8 @@ private:
             }
             clear_layout_ = it->second.layout;
         }
-        const std::string key = "#clear/" + std::to_string(color) + "/" + std::to_string(zs) + "/" + std::to_string(mask);
+        const std::string key = "#clear/" + std::to_string(color) + "/" + std::to_string(zs) + "/" + std::to_string(mask) + "/" +
+                                std::to_string(samples_);
         auto it = d_->pipelines.find(key);
         if (it != d_->pipelines.end()) return it->second;
         ProgramEntry vs, fs;
@@ -805,7 +876,9 @@ private:
         rs.depthClampEnable = !internal_clear && b_.raster.depthClampEnable;
         rs.rasterizerDiscardEnable = !internal_clear && !b_.raster.rasterizerEnable;
         VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ms.rasterizationSamples = static_cast<VkSampleCountFlagBits>(samples_);
+        ms.alphaToCoverageEnable = !internal_clear && samples_ > 1 && b_.ms.alphaToCoverageEnable;
+        rs.depthBiasEnable = !internal_clear && (b_.raster.depthBiasEnableMask & DkPolygonFlag_Fill) ? VK_TRUE : VK_FALSE;
         VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
         if (!internal_clear && zs != VK_FORMAT_UNDEFINED) {
             ds.depthTestEnable = b_.ds.depthTestEnable;
@@ -832,9 +905,10 @@ private:
         cbs.attachmentCount = 1;
         cbs.pAttachments = &ba;
         const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                                      VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+                                      VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+                                      VK_DYNAMIC_STATE_DEPTH_BIAS};
         VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-        dy.dynamicStateCount = internal_clear ? 2 : 6;
+        dy.dynamicStateCount = internal_clear ? 2 : 7;
         dy.pDynamicStates = dyn;
         VkPipelineRenderingCreateInfo rci{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
         rci.colorAttachmentCount = 1;
@@ -1009,6 +1083,7 @@ private:
                 }
                 if (!im) im = image_of(d_, std::uint64_t(id[1]) | std::uint64_t(id[2]) << 32, "sampled image");
                 if (!im) return;
+                if (im->samples > 1) return report(d_, DkResult_BadInput, "draw", "a multisample image is sampled (resolve it first)");
                 if (im->id == color->id || (zs && im->id == zs->id))
                     return report(d_, DkResult_BadState, "draw", "an image is sampled while bound as a render target");
                 if (written_.count(im->id)) bump(&Stats::hazards);
@@ -1048,6 +1123,8 @@ private:
         key += '|';
         put(b.fs->spec.data(), b.fs->spec.size() * 4);
         put(&cf, 4);
+        put(&samples_, 4);
+        put(&b.ms.alphaToCoverageEnable, 4);
         put(&zf, 4);
         put(&b.raster, sizeof b.raster);
         const std::uint32_t blend_on = b.color_state.blendEnableMask & 1;
@@ -1115,6 +1192,7 @@ private:
         const VkRect2D sc = clip_scissor(color);
         d_->vk.vkCmdSetScissor(cb_, 0, 1, &sc);
         d_->vk.vkCmdSetBlendConstants(cb_, b.blend_const);
+        d_->vk.vkCmdSetDepthBias(cb_, b.bias[0], d_->bias_clamp ? b.bias[1] : 0.0f, b.bias[2]);
         d_->vk.vkCmdSetStencilCompareMask(cb_, VK_STENCIL_FACE_FRONT_AND_BACK, b.st_func);
         d_->vk.vkCmdSetStencilWriteMask(cb_, VK_STENCIL_FACE_FRONT_AND_BACK, b.st_mask);
         d_->vk.vkCmdSetStencilReference(cb_, VK_STENCIL_FACE_FRONT_AND_BACK, b.st_ref);
@@ -1128,6 +1206,24 @@ private:
     }
 
     // ---- transfers (outside rendering; the shim orders them with full barriers, see the doc)
+
+    void resolve_cmd(const Cmd& c) {
+        ImageObj* src = image_of(d_, c.v0.image, "resolve source");
+        ImageObj* dst = image_of(d_, c.v1.image, "resolve destination");
+        if (!src || !dst) return;
+        if (src->samples <= 1 || dst->samples != 1 || src->w != dst->w || src->h != dst->h || src->vk_format != dst->vk_format)
+            return report(d_, DkResult_BadInput, "dkCmdBufResolveImage", "a multisample source and a single-sample destination of one size and format");
+        full_barrier();
+        VkImageResolve r{};
+        r.srcSubresource = {aspects(src->vk_format), 0, 0, 1};
+        r.dstSubresource = {aspects(dst->vk_format), c.v1.mip, 0, 1};
+        r.extent = {dst->w, dst->h, 1};
+        d_->vk.vkCmdResolveImage(cb_, src->image, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+        full_barrier();
+        note_block(src->block);
+        note_block(dst->block);
+        written_.insert(dst->id);
+    }
 
     void blit(const Cmd& c) {
         ImageObj* src = image_of(d_, c.v0.image, "blit source");
@@ -1158,23 +1254,27 @@ private:
         ImageObj* im = image_of(d_, c.v0.image, to_image ? "copy destination" : "copy source");
         if (!im) return;
         const auto* r = as<DkImageRect>(c);
+        const bool blocks = is_bc(im->format);
         const std::uint32_t bpp = texel_bytes(im->format);
-        if (is_bc(im->format)) return report(d_, DkResult_NotImplemented, "copy", "BC image copies");
-        const std::uint32_t row = c.b ? c.b : r->width * bpp;
-        const std::uint32_t rows = c.c ? c.c : r->height;
-        const std::uint64_t bytes = std::uint64_t(row) * (rows ? rows - 1 : 0) + std::uint64_t(r->width) * bpp;
+        // BC: whole 4x4 blocks, tightly packed rows of blocks (8 bytes a block for BC1, 16 for BC2/BC3).
+        const std::uint32_t block = im->format == DkImageFormat_RGBA_BC1 ? 8 : 16;
+        if (blocks && (c.b || c.c)) return report(d_, DkResult_NotImplemented, "copy", "BC copies with a row length");
+        const std::uint32_t row = blocks ? (r->width + 3) / 4 * block : c.b ? c.b : r->width * bpp;
+        const std::uint32_t rows = blocks ? (r->height + 3) / 4 : c.c ? c.c : r->height;
+        const std::uint64_t bytes = blocks ? std::uint64_t(row) * rows : std::uint64_t(row) * (rows ? rows - 1 : 0) + std::uint64_t(r->width) * bpp;
         std::uint64_t off = 0;
         DkMemBlock m = resolve(d_, c.addr, bytes, to_image ? "copy source buffer" : "copy destination buffer", &off);
         if (!m || !m->buf) return;
+        if (im->samples > 1) return report(d_, DkResult_BadInput, "copy", "copies of a multisample image (resolve it first)");
         const std::uint32_t mw = std::max(1u, im->w >> c.v0.mip), mh = std::max(1u, im->h >> c.v0.mip);
         if (c.v0.mip >= im->mips || r->x + r->width > mw || r->y + r->height > mh)
             return report(d_, DkResult_BadInput, "copy", "rectangle outside the image (or mip level)");
-        if (row % bpp) return report(d_, DkResult_MisalignedSize, "copy", "row length not a whole number of texels");
+        if (!blocks && row % bpp) return report(d_, DkResult_MisalignedSize, "copy", "row length not a whole number of texels");
         full_barrier();
         VkBufferImageCopy bc{};
         bc.bufferOffset = off;
-        bc.bufferRowLength = row / bpp;
-        bc.bufferImageHeight = rows;
+        bc.bufferRowLength = is_bc(im->format) ? 0 : row / bpp;
+        bc.bufferImageHeight = is_bc(im->format) ? 0 : rows;
         bc.imageSubresource = {aspects(im->vk_format) == VK_IMAGE_ASPECT_COLOR_BIT ? VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT)
                                                                                    : VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT),
                                c.v0.mip, 0, 1};
@@ -1195,6 +1295,7 @@ private:
     Submission* sub_;
     Bound& b_;
     bool rendering_ = false;
+    std::uint32_t samples_ = 1;   // the bound colour target's sample count (pipelines are built for it)
     std::set<std::uint64_t> written_;   // images a draw/clear/blit wrote since the last image-invalidating barrier
     VkPipelineLayout clear_layout_ = VK_NULL_HANDLE;
 };
@@ -1206,6 +1307,13 @@ Cmd& record(DkCmdBuf cb, Op op, std::size_t est = 16) {
     cb->cur->cmds.emplace_back();
     cb->cur->cmds.back().op = op;
     cb->used_bytes += est;
+    // Out of command memory: deko3d calls the buffer's cbAddMem for more (the stand-in's byte count is an estimate).
+    if (cb->used_bytes > cb->mem_bytes && cb->add_mem && !cb->adding) {
+        cb->adding = true;
+        cb->add_mem(cb->user, cb, est);
+        cb->adding = false;
+        if (cb->used_bytes > cb->mem_bytes) report(cb->dev, DkResult_OutOfMemory, "command memory", "cbAddMem added too little");
+    }
     {
         std::lock_guard<std::mutex> lk(g().mu);
         g().stats.cmd_bytes_peak = std::max(g().stats.cmd_bytes_peak, cb->used_bytes);
@@ -1305,6 +1413,7 @@ bool create_vulkan(DkDevice d) {
                 d->phys = pd;
                 d->family = i;
                 d->limits = pp.limits;
+                if (q[i].timestampValidBits) d->ts_period = pp.limits.timestampPeriod;
                 break;
             }
         if (d->phys) break;
@@ -1334,6 +1443,8 @@ bool create_vulkan(DkDevice d) {
     VkPhysicalDeviceFeatures want{};
     want.textureCompressionBC = have.textureCompressionBC;
     want.dualSrcBlend = have.dualSrcBlend;
+    want.depthBiasClamp = have.depthBiasClamp;
+    d->bias_clamp = have.depthBiasClamp == VK_TRUE;
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.pNext = &f13;
     di.queueCreateInfoCount = 1;
@@ -1362,9 +1473,10 @@ bool make_vk_image(DkDevice d, ImageObj* im) {
     ci.extent = {im->w, im->h, 1};
     ci.mipLevels = im->mips;
     ci.arrayLayers = 1;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.samples = static_cast<VkSampleCountFlagBits>(im->samples);
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.usage = im->samples > 1 ? VkImageUsageFlags(VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+                               : VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (im->flags & DkImageFlags_UsageRender)
         ci.usage |= is_depth(im->format) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1619,6 +1731,8 @@ DkCmdBuf dkCmdBufCreate(DkCmdBufMaker const* maker) {
     if (!maker->device) return nullptr;
     auto* c = new tag_DkCmdBuf();
     c->dev = maker->device;
+    c->user = maker->userData;
+    c->add_mem = maker->cbAddMem;
     return c;
 }
 void dkCmdBufDestroy(DkCmdBuf c) {
@@ -1648,6 +1762,7 @@ void dkCmdBufClear(DkCmdBuf c) {
     c->lists.clear();
     c->cur.reset();
     c->used_bytes = 0;
+    c->mem_bytes = 0;   // deko3d drops the buffer's memory too: the next list needs dkCmdBufAddMemory again
 }
 
 DkQueue dkQueueCreate(DkQueueMaker const* maker) {
@@ -1703,6 +1818,7 @@ void dkQueueSubmitCommands(DkQueue q, DkCmdList cmds) {
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
     if (d->vk.vkQueueSubmit(d->queue, 1, &si, s.fence) != VK_SUCCESS) report(d, DkResult_Fail, "dkQueueSubmitCommands", "vkQueueSubmit failed");
+    s.serial = ++d->submitted;
     d->pending.push_back(std::move(s));
     bump(&Stats::submits);
 }
@@ -1786,7 +1902,7 @@ void dkImageLayoutInitialize(DkImageLayout* l, DkImageLayoutMaker const* m) {
     l->ms = m->msMode;
     for (int i = 0; i < 3; ++i) l->dims[i] = m->dimensions[i];
     l->mips = std::max(1u, m->mipLevels);
-    if (m->type != DkImageType_2D || m->msMode != DkMsMode_1x || m->format == DkImageFormat_None || m->format >= DkImageFormat_Count ||
+    if (m->type != DkImageType_2D || m->msMode > DkMsMode_8x || (m->msMode != DkMsMode_1x && m->mipLevels > 1) || m->format == DkImageFormat_None || m->format >= DkImageFormat_Count ||
         !m->dimensions[0] || !m->dimensions[1]) {
         report(m->device, DkResult_NotImplemented, "dkImageLayoutInitialize", "the shim makes single-sample 2D images of known formats only");
         return;
@@ -1797,6 +1913,7 @@ void dkImageLayoutInitialize(DkImageLayout* l, DkImageLayoutMaker const* m) {
         std::uint64_t w = std::max(1u, m->dimensions[0] >> i), h = std::max(1u, m->dimensions[1] >> i);
         size += is_bc(m->format) ? ((w + 3) / 4) * ((h + 3) / 4) * (m->format == DkImageFormat_RGBA_BC1 ? 8 : 16) : w * h * texel_bytes(m->format);
     }
+    size <<= m->msMode;   // every sample stored
     l->size = (size + 511) & ~511ull;
     l->align = 512;
 }
@@ -1826,6 +1943,7 @@ void dkImageInitialize(DkImage* obj, DkImageLayout const* layout, DkMemBlock mem
     im->h = layout->dims[1];
     im->mips = layout->mips;
     im->flags = layout->flags;
+    im->samples = 1u << layout->ms;
     im->block = mem->id;
     im->offset = offset;
     im->size = layout->size;
@@ -2013,4 +2131,49 @@ void dkCmdBufCopyImageToBuffer(DkCmdBuf c, DkImageView const* src, DkImageRect c
     x.v0 = view_ref(c, src, "copy source view");
     x.addr = dst->addr, x.b = dst->rowLength, x.c = dst->imageHeight;
     x.blob = bytes_of(r, 1);
+}
+
+void dkCmdBufReportCounter(DkCmdBuf c, DkCounter type, DkGpuAddr addr) {
+    Cmd& x = record(c, Op::Report, 16);
+    x.a = 0;
+    x.b = type;
+    x.addr = addr;
+}
+void dkCmdBufReportValue(DkCmdBuf c, uint32_t value, DkGpuAddr addr) {
+    Cmd& x = record(c, Op::Report, 16);
+    x.a = 1;
+    x.b = value;
+    x.addr = addr;
+}
+void dkCmdBufResetCounter(DkCmdBuf, DkCounter) {}
+
+void dkCmdBufBindMultisampleState(DkCmdBuf c, DkMultisampleState const* s) { record(c, Op::Multisample).blob = bytes_of(s, 1); }
+void dkCmdBufSetDepthBias(DkCmdBuf c, float constant, float clamp, float slope) {
+    Cmd& x = record(c, Op::DepthBias);
+    x.fl[0] = constant, x.fl[1] = clamp, x.fl[2] = slope;
+}
+void dkCmdBufResolveImage(DkCmdBuf c, DkImageView const* src, DkImageView const* dst) {
+    Cmd& x = record(c, Op::Resolve, 64);
+    x.v0 = view_ref(c, src, "resolve source view");
+    x.v1 = view_ref(c, dst, "resolve destination view");
+}
+
+void dkQueueSignalFence(DkQueue q, DkFence* f, bool flush) {
+    (void)flush;
+    if (!q || !f) return;
+    f->queue = q;
+    f->serial = q->dev->submitted;
+}
+DkResult dkFenceWait(DkFence* f, int64_t timeout_ns) {
+    if (!f || !f->queue) return DkResult_Success;
+    DkDevice d = static_cast<DkQueue>(f->queue)->dev;
+    retire(d, false);
+    for (const Submission& s : d->pending) {
+        if (s.serial > f->serial) continue;
+        if (timeout_ns == 0) return DkResult_Timeout;
+        const std::uint64_t t = timeout_ns < 0 ? UINT64_MAX : static_cast<std::uint64_t>(timeout_ns);
+        if (d->vk.vkWaitForFences(d->device, 1, &s.fence, VK_TRUE, t) == VK_TIMEOUT) return DkResult_Timeout;
+    }
+    retire(d, false);
+    return DkResult_Success;
 }
