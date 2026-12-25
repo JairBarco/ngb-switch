@@ -45,7 +45,7 @@
 #include "xbe_image.hpp"
 #include "usb_ohci.hpp"
 #include "xbox_devices.hpp"
-#include "xbox_pad_bridge.hpp"
+#include "pad_source.hpp"
 #include "xid_gamepad.hpp"
 
 // Build marker for the packager (`ngb package`, ADR 0020; v2 = reads zpack containers of version 1 and 2, ADR 0034): only a game NRO built with the zpack reader (NGB_HAVE_ZSTD:
