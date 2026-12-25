@@ -82,3 +82,138 @@ class Units(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _write(p, data):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "wb") as fh:
+        fh.write(data)
+
+
+def _synthetic_package(root, pack_programs=3):
+    """A package-shaped folder with synthetic bytes only: game/, cache/ (recipe list, pipeline seed, combiner pack)."""
+    import struct
+    import zlib
+    from ngbtool import recipes as r
+    _write(os.path.join(root, "game", "default.xbe"), b"not a real xbe")
+    _write(os.path.join(root, "cache", r.SHIPPED_NAME), r.encode([b"\0" * r.REQ_BYTES]))
+    body = b"synthetic pipeline blob"
+    _write(os.path.join(root, "cache", r.SEED_NAME),
+           r.SEED_MAGIC + struct.pack("<HHQIIQ", r.VERSION, 0, len(body), 1, zlib.crc32(body) & 0xFFFFFFFF, 0) + body)
+    _write(os.path.join(root, "cache", "combiner-pack-dk.bin"),
+           b"NGBD" + b"\0" * 12 + struct.pack("<I", pack_programs) + b"\0" * 4)
+    return os.path.join(root, "game")
+
+
+def _test_dir(root, captures=("card-3000",), extra=None):
+    _write(os.path.join(root, "route.txt"), b"# synthetic route\n")
+    _write(os.path.join(root, "defaults.txt"), b"NGB_SELFTEST=1\n")
+    for c in captures:
+        _write(os.path.join(root, "captures", c + ".ngbcap"), b"cap")
+        _write(os.path.join(root, "captures", c + ".ngbcap.ref.pam"), b"ref")
+    for rel in extra or ():
+        _write(os.path.join(root, rel), b"x")
+    return root
+
+
+class RomfsInputs(unittest.TestCase):
+    """RC13: the package's cache/ files and the --test-dir inputs in the RomFS (synthetic bytes, no docker, no keys)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def test_package_cache_has_recipes_seed_and_pack(self):
+        game = _synthetic_package(os.path.join(self.tmp, "pkg"))
+        got = t.package_cache(game, None)
+        self.assertEqual(sorted(got), ["combiner-pack-dk.bin", "pipeline-seed.bin", "shader-recipes.bin"])
+        self.assertTrue(all(os.path.dirname(p).endswith("cache") for p in got.values()))
+
+    def test_package_cache_skips_missing_and_rejects_an_empty_pack(self):
+        game = _synthetic_package(os.path.join(self.tmp, "pkg"))
+        os.remove(os.path.join(self.tmp, "pkg", "cache", "combiner-pack-dk.bin"))
+        self.assertNotIn("combiner-pack-dk.bin", t.package_cache(game, None))
+        game2 = _synthetic_package(os.path.join(self.tmp, "pkg2"), pack_programs=0)
+        with self.assertRaises(fw.ForwarderError):
+            t.package_cache(game2, None)
+
+    def test_seed_beside_an_explicit_recipe_list_wins(self):
+        game = _synthetic_package(os.path.join(self.tmp, "pkg"))
+        other = _synthetic_package(os.path.join(self.tmp, "other"))
+        got = t.package_cache(game, os.path.join(self.tmp, "other", "cache", "shader-recipes.bin"))
+        rp = os.path.realpath
+        self.assertEqual(rp(os.path.dirname(got["pipeline-seed.bin"])), rp(os.path.join(os.path.dirname(other), "cache")))
+        self.assertEqual(rp(os.path.dirname(got["combiner-pack-dk.bin"])), rp(os.path.join(self.tmp, "pkg", "cache")))
+
+    def test_test_files_layout(self):
+        d = _test_dir(os.path.join(self.tmp, "t"), captures=("card-3000", "movie-0600"))
+        self.assertEqual(t.test_files(d), ["captures/card-3000.ngbcap", "captures/card-3000.ngbcap.ref.pam",
+                                           "captures/movie-0600.ngbcap", "captures/movie-0600.ngbcap.ref.pam",
+                                           "defaults.txt", "route.txt"])
+
+    def test_test_files_rejects_bad_folders(self):
+        d = _test_dir(os.path.join(self.tmp, "a"))
+        os.remove(os.path.join(d, "route.txt"))
+        with self.assertRaisesRegex(fw.ForwarderError, "route.txt"):
+            t.test_files(d)
+        d = _test_dir(os.path.join(self.tmp, "b"))
+        os.remove(os.path.join(d, "captures", "card-3000.ngbcap.ref.pam"))
+        with self.assertRaisesRegex(fw.ForwarderError, "ref.pam"):
+            t.test_files(d)
+        d = _test_dir(os.path.join(self.tmp, "c"), extra=("keys/prod.keys",))
+        with self.assertRaisesRegex(fw.ForwarderError, "not part of the test layout"):
+            t.test_files(d)
+        d = _test_dir(os.path.join(self.tmp, "e"))
+        os.symlink(os.path.join(d, "route.txt"), os.path.join(d, "captures", "link.ngbcap"))
+        with self.assertRaisesRegex(fw.ForwarderError, "symlink"):
+            t.test_files(d)
+
+    def test_test_dir_needs_game_dir(self):
+        elf = os.path.join(self.tmp, "g.elf")
+        _write(elf, b"\x7fELF")
+        d = _test_dir(os.path.join(self.tmp, "t"))
+        with self.assertRaisesRegex(fw.ForwarderError, "--test-dir needs --game-dir"):
+            t.build(elf, os.path.join(self.tmp, "out"), None, None, None, "0.9.0", test_dir=d)
+
+    def test_build_lays_out_romfs(self):
+        """build() with the packer and docker steps stubbed: romfs:/game, romfs:/ngb/<cache files>, romfs:/ngb/test/."""
+        elf = os.path.join(self.tmp, "g.elf")
+        _write(elf, b"\x7fELF")
+        game = _synthetic_package(os.path.join(self.tmp, "pkg"))
+        tdir = _test_dir(os.path.join(self.tmp, "t"))
+        seen = {}
+
+        def fake_docker(image, mount, cmd):
+            _write(os.path.join(mount, "main"), b"nso")
+            _write(os.path.join(mount, "main.npdm"), b"npdm")
+
+        def fake_extract(tarball, dest, only=None):
+            _write(os.path.join(dest, "hbl.json"), HBL.encode())
+
+        def fake_pack(exe, inputs, keys, tid, workdir):
+            romfs = os.path.join(inputs, "romfs")
+            seen["romfs"] = sorted(os.path.relpath(os.path.join(r, f), romfs).replace(os.sep, "/")
+                                   for r, _, fs in os.walk(romfs) for f in fs)
+            out = os.path.join(workdir, "x.nsp")
+            _write(out, b"nsp")
+            return out
+
+        keys = os.path.join(self.tmp, "k.keys")
+        _write(keys, b"")
+        with mock.patch.object(fw, "find_keys", return_value=keys), \
+                mock.patch.object(fw, "read_lock", return_value={"forwarder": {}}), \
+                mock.patch.object(fw, "pick_icon", return_value=(b"icon", "test")), \
+                mock.patch.object(fw, "icon_files", return_value={}), \
+                mock.patch.object(fw, "fetch_pinned", return_value="tarball"), \
+                mock.patch.object(fw, "extract", side_effect=fake_extract), \
+                mock.patch.object(fw, "build_packer", return_value="packer"), \
+                mock.patch.object(fw, "pack", side_effect=fake_pack), \
+                mock.patch.object(t, "_docker", side_effect=fake_docker):
+            nsp = t.build(elf, os.path.join(self.tmp, "out"), None, None, game, "0.9.0-test",
+                          cache=os.path.join(self.tmp, "cache"), work=os.path.join(self.tmp, "work"),
+                          log=lambda *_: None, test_dir=tdir)
+        self.assertTrue(os.path.isfile(nsp))
+        self.assertEqual(seen["romfs"], [
+            "game/default.xbe",
+            "ngb/combiner-pack-dk.bin", "ngb/pipeline-seed.bin", "ngb/shader-recipes.bin",
+            "ngb/test/captures/card-3000.ngbcap", "ngb/test/captures/card-3000.ngbcap.ref.pam",
+            "ngb/test/defaults.txt", "ngb/test/route.txt"])
