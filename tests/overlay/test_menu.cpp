@@ -1357,7 +1357,7 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
             return s == "NGB_GFX_BACKEND" ? "deko3d" : s == "NGB_GFX_DEKO3D_FAIL" ? "1" : nullptr;
         };
         CHECK(experiment_launch_value(experiments()[15], dk) == "One launch");
-        CHECK(experiments().size() == 16 && experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
+        CHECK(experiments().size() == 17 && experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
     }
     {   // Replay / Probe checks: hidden without a hook, run and report PASS / FAIL on the row and in the status
         Menu c = make();
@@ -1372,6 +1372,22 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
         CHECK(focus_field(c, Field::ActProbeCheck));
         c.handle(Nav::Accept);
         CHECK(c.status().find("FAIL") != std::string::npos && find_item(c.items(), Field::ActProbeCheck)->label.find("FAIL (ts_unit ok=0)") != std::string::npos);
+    }
+    {   // Shadow PCF test: Off / 4096, one key
+        const auto pcf_items = m.items();
+        const ItemView* pcf = find_item(pcf_items, Field::Exp16);
+        CHECK(pcf && pcf->label == "Shadow PCF test (NGB_PGRAPH_SHADOW_PCF_MIN_PX)" && pcf->value == "Off" && pcf->policy == ApplyPolicy::Later);
+        calls.clear();
+        m.set_value(Field::Exp16, 1);
+        CHECK(calls.size() == 1 && calls[0].key == "NGB_PGRAPH_SHADOW_PCF_MIN_PX" && calls[0].value == "4096" && !calls[0].live);
+        CHECK(find_item(m.items(), Field::Exp16)->value == "4096" && m.experiments_restart_count() == 1);
+        m.set_value(Field::Exp16, 0);
+        CHECK(calls.size() == 2 && calls[1].value.empty() && m.experiments_restart_count() == 0);
+        const std::function<const char*(const char*)> on = [](const char* k) -> const char* {
+            return std::string(k) == "NGB_PGRAPH_SHADOW_PCF_MIN_PX" ? "4096" : nullptr;
+        };
+        CHECK(experiment_launch_value(experiments()[16], on) == "4096");
+        CHECK(experiment_launch_value(experiments()[16], [](const char*) -> const char* { return nullptr; }).empty());
     }
     calls.clear();
     {   // launch values come from the three environment variables
