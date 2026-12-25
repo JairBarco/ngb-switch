@@ -20,6 +20,7 @@
 #include "../../src/switch/gfx_dk/dk_renderer.hpp"
 #include "../../src/overlay/raster.hpp"
 #include "../../src/switch/gfx_dk/dk_overlay.hpp"
+#include "../../src/switch/dkprobe/probe_checks.hpp"
 
 // Zero-copy present (DkNvRenderer::snapshot_frame, D-render's stack): tested when the renderer has its present slots.
 #if __has_include("../../src/switch/gfx_dk/dk_present_slots.hpp")
@@ -45,9 +46,9 @@ namespace dks = ngb::dkshim;
 
 namespace {
 
-// Scenes whose deko3d path is a known gap of the first slice (docs/research/DEKO3D.md 3.2): reported, not failed.
-// Shadow-map stages are read lit on deko3d (no compare sampler yet).
-const std::set<std::string> kGaps = {"nv_shadow_map"};
+// Scenes whose deko3d path is a known gap (docs/research/DEKO3D.md 3.2): reported, not failed. None left: shadow maps
+// (the last one) compare on deko3d since #443 and match the golden.
+const std::set<std::string> kGaps = {};
 
 struct Collect final : NvRenderer {   // the combiner constants of every draw, as DkNvRenderer computes them
     std::vector<SpecConstants> sets;
@@ -741,7 +742,9 @@ int main() {
                 ngb::pgraph::RenderSplit split(dk);
                 split.start();
                 Kelvin k(split, &s.ram);
-                k.set_shadow_policy(s.shadows_lit ? Kelvin::ShadowPolicy::Lit : Kelvin::ShadowPolicy::Legacy);
+                k.set_shadow_policy(s.shadows_map   ? Kelvin::ShadowPolicy::Map
+                                    : s.shadows_lit ? Kelvin::ShadowPolicy::Lit
+                                                    : Kelvin::ShadowPolicy::Legacy);   // as ngbt_nv::run
                 k.set_present([&](const NvSurface& surf) { split.flip([&, surf] { got = dk.read(surf, out); }); });
                 for (const auto& mp : s.m) k.method(0x97, mp.first, mp.second);
                 split.stop();
@@ -774,6 +777,13 @@ int main() {
         check(bad == 0 && ring_draws > 0 && copy_ring_draws == 0, "upload ring: split frames identical to direct, attributes bound in place",
               std::to_string(n) + " runs, ring draws " + std::to_string(ring_draws) + ", with NGB_SPLIT_RING=0 " +
                   std::to_string(copy_ring_draws) + where);
+    }
+    {   // The probe's console-only checks (gap 8) on the stand-in: the image checks must pass here (the logic); the
+        // stand-in's timestamps are not Maxwell ticks and it has one queue, so ts_unit runs without a clock (it reports
+        // itself skipped and makes no queue); the console probe passes libnx's.
+        const ngb::sw::ProbeChecks pc = ngb::sw::run_probe_checks(dk, stdout, ngb::sw::ProbeClock{});
+        check(pc.winding && pc.depth_tex && pc.no_vb && !pc.ts_unit && !dk.fatal(),
+              "dkprobe checks: winding, depth_tex, no_vb pass on the stand-in (ts_unit console only)");
     }
     eviction_tests(dk);
     const dks::Stats st = dks::stats();
