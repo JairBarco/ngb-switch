@@ -59,7 +59,7 @@
 #include "apu_voice_tap.hpp"
 #include "irq.hpp"
 #include "mmio_bus.hpp"
-#include "nv2a.hpp"  // RamView
+#include "ram_view.hpp"
 #include "stub_device.hpp"
 
 namespace ngb::dev {

@@ -13,6 +13,7 @@ namespace ngb::overlay {
     X(PagePerformance, "Performance", "Rendimiento") \
     X(PageInput, "Input", "Controles") \
     X(PageGeneral, "General", "General") \
+    X(PageCheats, "Cheats", "Trucos") \
     X(PageInfo, "Info", "Info") \
     X(PageSave, "Save", "Guardar") \
     X(EditingProfile, "Editing profile", "Perfil en edición") \
@@ -75,6 +76,7 @@ namespace ngb::overlay {
     X(OcRemembered, "Remembered: {0} (applied at launch; hold L+R+Minus to skip once)", "Recordado: {0} (se aplica al iniciar; mantén L+R+Menos para omitir)") \
     X(NoticeOcRemembered, "Overclock: {0} (remembered)", "Overclock: {0} (recordado)") \
     X(NoticeOcSkipped, "Overclock: remembered {0} skipped this launch", "Overclock: {0} recordado omitido en este inicio") \
+    X(NoticeRendererFallback, "deko3d did not start last time: using Vulkan (the previous file is kept as settings.toml.bak)", "deko3d no arrancó la última vez: se usa Vulkan (el archivo anterior está en settings.toml.bak)") \
     X(NoticeSafeBoot, "Safe start: the last two starts ended early, graphics reset to defaults (old file kept as settings.toml.crashed)", "Inicio seguro: los dos últimos inicios terminaron antes de tiempo, gráficos restablecidos (archivo anterior en settings.toml.crashed)") \
     X(NoticeOcSafeMode, "Overclock: last session ended unexpectedly, remembered profile cleared", "Overclock: la sesión anterior terminó mal, perfil recordado borrado") \
     X(StatusOcApplied, "Overclock {0} applied", "Overclock {0} aplicado") \
@@ -135,6 +137,28 @@ namespace ngb::overlay {
     X(GameLangKorean, "Korean", "Coreano") \
     X(GameLangChinese, "Chinese (Trad.)", "Chino (trad.)") \
     X(GameLangPortuguese, "Portuguese", "Portugués") \
+    X(Renderer, "Renderer", "Renderizador") \
+    X(RendererVulkan, "Vulkan", "Vulkan") \
+    X(RendererDeko3d, "deko3d (experimental)", "deko3d (experimental)") \
+    X(HelpRenderer, "Vulkan is proven. deko3d is native and experimental. Restart.", "Vulkan es el probado. deko3d es nativo y experimental. Reinicia.") \
+    X(StatusRendererRestart, "Renderer changes after saving and restarting the game", "El renderizador cambia al guardar y reiniciar el juego") \
+    X(RestartNow, "Save and restart now", "Guardar y reiniciar ahora") \
+    X(HelpRestart, "Saves, closes the game and starts it again with the new renderer.", "Guarda, cierra el juego y lo inicia de nuevo con el nuevo renderizador.") \
+    X(StatusRestarting, "Restarting...", "Reiniciando...") \
+    X(StatusReopenGame, "Saved. The game closes; open it again to use the new renderer", "Guardado. El juego se cierra; ábrelo de nuevo para usar el nuevo renderizador") \
+    X(CheatsMaster, "Enable cheats", "Activar trucos") \
+    X(CheatsBlockSaves, "Block game saves while cheats are on", "Bloquear guardado del juego con trucos") \
+    X(CheatsNote1, "Cheats change the running game only.", "Los trucos solo cambian el juego en ejecución.") \
+    X(CheatsNote2, "They are never written to your game saves.", "Nunca se escriben en tus partidas guardadas.") \
+    X(CheatsNote3, "They are off every time the game starts.", "Están apagados cada vez que inicia el juego.") \
+    X(CheatsContinue, "Continue", "Continuar") \
+    X(CheatsNone, "No cheats for this disc version", "No hay trucos para esta versión del disco") \
+    X(HelpCheatsMaster, "Turns every cheat on or off at once. Off at every start.", "Activa o apaga todos los trucos. Apagado en cada inicio.") \
+    X(HelpCheatsBlockSaves, "Refuses the game's save writes once a cheat was used.", "Rechaza los guardados del juego tras usar un truco.") \
+    X(HelpCheatsContinue, "Show the cheat list.", "Muestra la lista de trucos.") \
+    X(HelpCheatRow, "Applies while Enable cheats is on.", "Se aplica mientras Activar trucos esté activo.") \
+    X(StatusCheatFailed, "That cheat could not be applied", "No se pudo aplicar ese truco") \
+    X(StatusCheatsUnavailable, "Cheats are not available in this build", "Los trucos no están disponibles en esta versión") \
     X(HelpEditProfile, "Y switches the profile you edit. Docked and handheld are separate.", "Y cambia el perfil que editas. Sobremesa y portátil son aparte.") \
     X(HelpLanguage, "Menu language. Automatic follows the console.", "Idioma del menú. Automático sigue a la consola.") \
     X(HelpGameLanguage, "Needs restart. If the disc lacks it, the game uses its default.", "Requiere reinicio. Si el disco no la tiene, usa la suya.") \

@@ -111,6 +111,8 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
         std::string census;
     };
     std::function<void(const FlipSnap&)> sample_memory;
+    std::function<void(std::uint64_t, const Options::FrameReader&)> on_flip_cb;   // Options::on_flip (self-test); render thread
+    std::uint64_t flip_seq = 0;
     std::atomic<std::uint64_t> tex_bytes{0}, tex_peak{0}, tex_evicted{0}, tex_bc{0}, tex_budget{0}, device_peak{0}, tex_hits{0}, tex_uploads{0}, tex_reuploads{0}, tex_evicted_dead{0}, tex_cpu_dxt{0}, tex_bc_on{0}, shadow_pcf_shed{0};
     std::mutex census_mu;
     std::string census;   // Kelvin::unsupported_census(), copied by the render thread
@@ -210,6 +212,17 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     }
     // Render thread (record thread with the split): the frame's snapshot or readback, on the real renderer.
     void present(const gfx::NvSurface& s, const FlipSnap& counters) {
+        if (on_flip_cb) {   // self-test only: the frame reader is built here, nothing reads until a checkpoint asks
+            const Options::FrameReader rd = [this, &s](std::vector<std::uint8_t>* rgba, int* w, int* h) {
+                gfx::Image img;
+                if (!renderer->read(s, &img) || img.w <= 0 || img.h <= 0) return false;
+                *rgba = std::move(img.rgba);
+                *w = img.w;
+                *h = img.h;
+                return true;
+            };
+            on_flip_cb(++flip_seq, rd);
+        }
         struct AtEnd {
             Impl* i;
             const FlipSnap& counters;
@@ -259,6 +272,7 @@ struct GameFrames::Impl final : pgraph::PgraphTap::Consumer {
     void start(const Options& o) {
         kind_now.store(kind, std::memory_order_release);
         on_render_thread = o.on_render_thread;
+        on_flip_cb = o.on_flip;
         tap = std::make_unique<pgraph::PgraphTap>(pgraph::PgraphTap::Options{o.ring_log2, o.flip_wait_ms});
         split_off = o.split_off ? o.split_off : "env";
         if (o.split) {
@@ -423,6 +437,9 @@ void GameFrames::attach_gpu(std::unique_ptr<pgraph::GpuBackend> gpu, const Optio
         set_snapshot_fn([raw](const gfx::NvSurface& s, std::uint64_t avoid, GpuFrameRef* out) {
             pgraph::GpuFrameHandle f;
             if (!raw->snapshot_frame(s, &f, avoid)) return false;
+            out->kind = f.kind;
+            out->aux[0] = f.aux[0];
+            out->aux[1] = f.aux[1];
             out->image = f.image;
             out->view = f.view;
             out->format = f.format;
