@@ -1123,9 +1123,12 @@ int main(int argc, char** argv) {
     boot_progress_set_background(BootStage::Graphics, "opening the display");
     sw::DisplayStack display;
     present::OutputMode mode = console_mode();
-    // The GPU backend (RC12 spec 7.4): Vulkan on NXVK unless NGB_GFX_BACKEND=deko3d asks for the native one and it
-    // opens. deko3d is opened first and alone: when it fails it is closed again and the display opens on NXVK as if it
-    // had not been asked for (GFX_BACKEND says so). Without the variable nothing here runs or logs.
+    // The GPU backend (RC12 spec 7.4, RC13 Renderer row): the built-in default is Vulkan on NXVK. deko3d is used when
+    // NGB_GFX_BACKEND=deko3d (ngb-env.txt, Lab) or, with no variable, settings.toml's general.renderer asks for it, and it
+    // opens (platform::decide_renderer also covers the crash-loop guard). deko3d is opened first and alone: when it fails it
+    // is closed again and the display opens on NXVK as if it had not been asked for (GFX_BACKEND says so). With the default
+    // nothing here runs or logs. If the built-in default ever changes, this comment and Lab's "Default" entry (which only
+    // removes the NGB_GFX_BACKEND line: the setting decides again) are the places to update.
     // Self-test chain (RC13, src/platform/selftest_session.hpp): everything below is OFF unless ngb-env.txt has NGB_SELFTEST=1.
     // begin() picks this launch's mode and sets its env (NGB_GFX_BACKEND, ...), so it runs before the backend is chosen. Static: the
     // render thread may still call it while main returns.
