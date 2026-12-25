@@ -121,8 +121,12 @@ const FieldRow kFieldRows[] = {
     {Field::Exp11, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::Exp12, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::Exp13, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp14, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
+    {Field::Exp15, ItemKind::Choice, 0, 0, 1, Str::Title, Str::Count, ""},
     {Field::ActCaptureFrame, ItemKind::Action, 0, 0, 1, Str::ActCaptureFrame, Str::HelpActCapture, ""},
     {Field::ActExportLogs, ItemKind::Action, 0, 0, 1, Str::ActExportLogs, Str::HelpActExport, ""},
+    {Field::ActReplayCheck, ItemKind::Action, 0, 0, 1, Str::ActReplayCheck, Str::HelpActReplayCheck, ""},
+    {Field::ActProbeCheck, ItemKind::Action, 0, 0, 1, Str::ActProbeCheck, Str::HelpActProbeCheck, ""},
     {Field::EditProfile, ItemKind::Choice, 0, 1, 1, Str::EditingProfile, Str::HelpEditProfile, ""},
     {Field::Quality, ItemKind::Choice, 0, 4, 1, Str::Quality, Str::HelpQuality, ""},
     {Field::ActResetCustom, ItemKind::Action, 0, 0, 1, Str::ActResetCustom, Str::HelpResetCustom, ""},
@@ -161,7 +165,7 @@ const char* const kXboxLabel[kControlCount] = {"Xbox A", "Xbox B", "Xbox X", "Xb
 const char* const kSwitchLabel[kControlCount] = {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "-", "L stick", "R stick"};
 
 bool is_profile_field(Field f) { return f >= Field::ResPreset && f <= Field::LowerDetail; }
-int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp13 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
+int exp_index(Field f) { return f >= Field::Exp0 && f <= Field::Exp15 ? static_cast<int>(f) - static_cast<int>(Field::Exp0) : -1; }
 int choice_index(const Experiment& e, const std::string& v) {
     for (std::size_t i = 0; i < e.choices.size(); ++i)
         if (v == e.choices[i]) return static_cast<int>(i);
@@ -215,6 +219,12 @@ const std::vector<Experiment>& experiments() {
         // RC13 Ryu A/B (console visit): Off removes the lines; Guard clip = NGB_PGRAPH_GUARD_CLIP=8 (guard-band clip on the CPU);
         // CPU path control = NGB_PGRAPH_CPU_FF=1 + NGB_PGRAPH_GPU_VP=0 (every draw transformed on the CPU, no clip). Read at launch.
         {"GUARD_CLIP / CPU_FF+GPU_VP", Str::ExpRyuAb, Str::HelpExpRyuAb, {"", "Guard clip", "CPU path control"}, false},
+        // RC13 console visit, everything from the menu: the self-test chain (the keys the chain reads). Off removes them; the chain also
+        // removes them itself when it is done (main.cpp). Read at launch.
+        {"NGB_SELFTEST", Str::ExpSelfTest, Str::HelpExpSelfTest, {"", "M0-M3", "M0-M1"}, false},
+        // The forced deko3d fallback test: deko3d requested and its open forced to fail, so the next start must come up on Vulkan.
+        // One launch only: main.cpp removes both lines once the open was attempted.
+        {"NGB_GFX_DEKO3D_FAIL", Str::ExpDkFail, Str::HelpExpDkFail, {"", "One launch"}, false},
     };
     return v;
 }
@@ -224,7 +234,18 @@ const std::vector<EnvSet>* grouped_sets(const Experiment& e) {
         {{"NGB_PGRAPH_GUARD_CLIP", ""}, {"NGB_PGRAPH_CPU_FF", ""}, {"NGB_PGRAPH_GPU_VP", ""}},
         {{"NGB_PGRAPH_GUARD_CLIP", "8"}, {"NGB_PGRAPH_CPU_FF", ""}, {"NGB_PGRAPH_GPU_VP", ""}},
         {{"NGB_PGRAPH_GUARD_CLIP", ""}, {"NGB_PGRAPH_CPU_FF", "1"}, {"NGB_PGRAPH_GPU_VP", "0"}}};
-    return std::string(e.key) == "GUARD_CLIP / CPU_FF+GPU_VP" ? &ryu : nullptr;
+    static const std::vector<EnvSet> selftest = {
+        {{"NGB_SELFTEST", ""}, {"NGB_SELFTEST_MODES", ""}, {"NGB_SELFTEST_FLIPS", ""}, {"NGB_SELFTEST_MODE_MS", ""}},
+        {{"NGB_SELFTEST", "1"}, {"NGB_SELFTEST_MODES", "M0,M1,M2,M3"}, {"NGB_SELFTEST_FLIPS", "600,1500,3000,7000,12720,19440,21000"}, {"NGB_SELFTEST_MODE_MS", "480000"}},
+        {{"NGB_SELFTEST", "1"}, {"NGB_SELFTEST_MODES", "M0,M1"}, {"NGB_SELFTEST_FLIPS", "600,1500,3000,7000,12720,19440,21000"}, {"NGB_SELFTEST_MODE_MS", "480000"}}};
+    static const std::vector<EnvSet> dkfail = {
+        {{"NGB_GFX_DEKO3D_FAIL", ""}},   // Off clears only the fail switch: a renderer override of the user's own stays
+        {{"NGB_GFX_BACKEND", "deko3d"}, {"NGB_GFX_DEKO3D_FAIL", "1"}}};
+    const std::string k = e.key;
+    if (k == "GUARD_CLIP / CPU_FF+GPU_VP") return &ryu;
+    if (k == "NGB_SELFTEST") return &selftest;
+    if (k == "NGB_GFX_DEKO3D_FAIL") return &dkfail;
+    return nullptr;
 }
 
 std::vector<std::pair<std::string, std::string>> experiment_writes(const Experiment& e, int choice) {
@@ -761,6 +782,8 @@ std::vector<Field> Menu::page_fields_all(Page p) const {
             if (experiments_restart_count() > 0) v.push_back(Field::ExpRestart);
             if (hooks.capture_frame) v.push_back(Field::ActCaptureFrame);
             if (hooks.export_logs) v.push_back(Field::ActExportLogs);
+            if (hooks.replay_check) v.push_back(Field::ActReplayCheck);
+            if (hooks.probe_check) v.push_back(Field::ActProbeCheck);
             return v;
         }
         case Page::Save: {
@@ -935,7 +958,7 @@ std::vector<ItemView> Menu::items(Page p) const {
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::ReadOnly; v.focusable = false;
                 break;
             case Field::Exp0: case Field::Exp1: case Field::Exp2: case Field::Exp3: case Field::Exp4: case Field::Exp5:
-            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: case Field::Exp12: case Field::Exp13: {
+            case Field::Exp6: case Field::Exp7: case Field::Exp8: case Field::Exp9: case Field::Exp10: case Field::Exp11: case Field::Exp12: case Field::Exp13: case Field::Exp14: case Field::Exp15: {
                 const Experiment& e = experiments()[static_cast<std::size_t>(exp_index(f))];
                 const std::string& val = experiment_value(exp_index(f));
                 v.label = std::string(tr(L, e.label)) + " (" + e.key + ")";
@@ -952,6 +975,12 @@ std::vector<ItemView> Menu::items(Page p) const {
             case Field::ExpRestart:
                 v.label = tr_fmt(L, Str::ExpRestart, {std::to_string(experiments_restart_count())});
                 v.kind = ItemKind::Info; v.policy = ApplyPolicy::Later; v.focusable = false;
+                break;
+            case Field::ActReplayCheck:
+                if (!check_result_[0].empty()) v.label = std::string(tr(L, Str::ActReplayCheck)) + ": " + check_result_[0];
+                break;
+            case Field::ActProbeCheck:
+                if (!check_result_[1].empty()) v.label = std::string(tr(L, Str::ActProbeCheck)) + ": " + check_result_[1];
                 break;
             case Field::ActExportLogs:
                 // after a success the path stays on the row (the status line clears after a few seconds)
@@ -1171,6 +1200,18 @@ void Menu::do_action(Field f) {
             } else {
                 say(Str::StatusCaptureFailed, r);
             }
+            break;
+        }
+        case Field::ActReplayCheck: case Field::ActProbeCheck: {
+            const bool replay = f == Field::ActReplayCheck;
+            const auto& hook = replay ? hooks.replay_check : hooks.probe_check;
+            if (!hook) break;
+            std::string d;
+            const bool pass = hook(&d);
+            const Str name = replay ? Str::ActReplayCheck : Str::ActProbeCheck;
+            check_result_[replay ? 0 : 1] = std::string(pass ? "PASS" : "FAIL") + (d.empty() ? "" : " (" + d + ")");
+            say(pass ? Str::StatusCheckPass : Str::StatusCheckFail, std::string(tr(lang(), name)) + (d.empty() ? "" : " (" + d + ")"));
+            status_left_ms_ = 8000;
             break;
         }
         case Field::ActExportLogs: {

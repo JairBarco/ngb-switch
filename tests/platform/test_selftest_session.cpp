@@ -60,6 +60,39 @@ TEST(off_or_unconfigured_does_nothing) {
     CHECK(!s.begin(0) && !s.active() && sd.files.empty() && sd.env.empty());
 }
 
+// The package's own route (romfs) is used when the card has none; a card route overrides it; neither: no route.
+TEST(route_comes_from_the_fallback_when_the_card_has_none) {
+    const std::string fb = "romfs:/ngb/test/route.txt";
+    Built b;
+    {
+        Sd sd;
+        sd.files[fb] = "1000 200 start\n";
+        Session s(config({"M1"}), default_modes(), b, sd, kDir);
+        s.set_route_fallback(fb);
+        CHECK(s.begin(0) && s.has_route() && s.pad(0, 1100).buttons != 0);
+    }
+    {
+        Sd sd;
+        sd.files[fb] = "1000 200 start\n";
+        sd.files[kDir + "/route.txt"] = "5000 200 start\n";   // the card wins
+        Session s(config({"M1"}), default_modes(), b, sd, kDir);
+        s.set_route_fallback(fb);
+        CHECK(s.begin(0) && s.pad(0, 1100).buttons == 0 && s.pad(0, 5100).buttons != 0);
+    }
+    {
+        Sd sd;
+        Session s(config({"M1"}), default_modes(), b, sd, kDir);
+        s.set_route_fallback(fb);
+        CHECK(s.begin(0) && !s.has_route() && !s.chain_done());
+    }
+    {   // off: not done, not active
+        Sd sd;
+        Config off;
+        Session s(off, default_modes(), b, sd, kDir);
+        CHECK(!s.begin(0) && !s.chain_done());
+    }
+}
+
 TEST(chain_of_three_launches) {
     Sd sd;
     Built b;
@@ -92,7 +125,7 @@ TEST(chain_of_three_launches) {
     }
     {   // launch 4: done; the summary line names every result
         Session s(c, default_modes(), b, sd, kDir);
-        CHECK(!s.begin(0));
+        CHECK(!s.begin(0) && s.chain_done());
     }
     CHECK(sd.count("SELFTEST mode=M0 flip=2 size=32x16") == 1 && sd.count("SELFTEST mode=M0 flip=4") == 1);
     CHECK(sd.count("SELFTEST mode=M1 flip=2") == 1 && sd.count("SELFTEST_TILES mode=M0 flip=2 tile=32 tiles=1x1 means=128") == 1);
