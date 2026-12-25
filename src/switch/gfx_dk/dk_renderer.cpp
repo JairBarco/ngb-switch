@@ -18,6 +18,7 @@
 #include "pgraph_bump_frag_dksh.h"
 #include "pgraph_ff_vert_dksh.h"
 #include "pgraph_frag_dksh.h"
+#include "pgraph_fsr_dksh.h"
 #include "pgraph_spec_key.h"
 #include "pgraph_vert_dksh.h"
 #include "pgraph_vp_vert_dksh.h"
@@ -210,7 +211,9 @@ bool DkNvRenderer::open() {
     for (const auto& [code, bytes] : {std::pair{kPgraphVertDksh, sizeof kPgraphVertDksh}, std::pair{kPgraphFragDksh, sizeof kPgraphFragDksh},
                                       std::pair{kPgraphFfVertDksh, sizeof kPgraphFfVertDksh},
                                       std::pair{kPgraphVpVertDksh, sizeof kPgraphVpVertDksh},
-                                      std::pair{kPgraphBumpFragDksh, sizeof kPgraphBumpFragDksh}}) {
+                                      std::pair{kPgraphBumpFragDksh, sizeof kPgraphBumpFragDksh},
+                                      std::pair{kFsrVertDksh, sizeof kFsrVertDksh}, std::pair{kFsrEasuFragDksh, sizeof kFsrEasuFragDksh},
+                                      std::pair{kFsrRcasFragDksh, sizeof kFsrRcasFragDksh}}) {
         const dksh::Info info = dksh::parse(code, bytes);
         if (!info.ok) return close(), fail("shader (DKSH) header");
         need = std::max(need, info.scratch);
@@ -249,7 +252,9 @@ bool DkNvRenderer::open() {
     if (!load_shader(kPgraphVertDksh, sizeof kPgraphVertDksh, &vs_) || !load_shader(kPgraphFragDksh, sizeof kPgraphFragDksh, &fs_) ||
         !load_shader(kPgraphFfVertDksh, sizeof kPgraphFfVertDksh, &ff_vs_) ||
         !load_shader(kPgraphVpVertDksh, sizeof kPgraphVpVertDksh, &vp_vs_) ||
-        !load_shader(kPgraphBumpFragDksh, sizeof kPgraphBumpFragDksh, &bump_fs_) || !ok_)
+        !load_shader(kPgraphBumpFragDksh, sizeof kPgraphBumpFragDksh, &bump_fs_) ||
+        !load_shader(kFsrVertDksh, sizeof kFsrVertDksh, &fsr_vs_) || !load_shader(kFsrEasuFragDksh, sizeof kFsrEasuFragDksh, &easu_fs_) ||
+        !load_shader(kFsrRcasFragDksh, sizeof kFsrRcasFragDksh, &rcas_fs_) || !ok_)
         return close(), fail("shader (DKSH) load");
     gpu_ff_ = pgraph::raw::gpu_ff_from_env(gpu_ff_);
     bc_allowed_ = bc_allowed_ && pgraph::tex::bc_allowed_from_env();
@@ -291,6 +296,7 @@ void DkNvRenderer::close() {
     queue_ = nullptr;
     movies_.clear();
     movie_bytes_ = 0;
+    fsr_mid_live_ = false;
     for (auto* pool : {&target_pool_, &texture_pool_, &movie_pool_}) {
         for (Chunk& c : *pool)
             if (c.mem) dkMemBlockDestroy(c.mem);
@@ -837,6 +843,8 @@ void DkNvRenderer::draw_internal(const NvSurface& s, const gfx::NvDrawState& st,
     sc.y1 = std::min(tgt->h, sc.y1);
     if (sc.x1 <= sc.x0 || sc.y1 <= sc.y0) return;
 
+    movie_out_w_ = tgt->w;   // movie upscaling: the size this draw's movie frame is upscaled to
+    movie_out_h_ = tgt->h;
     // Room for this draw's textures, made here and never inside the loop below (it holds pointers into the cache).
     if (tex_bytes_ > tex_budget_ || (next_desc_ + 4 > kMaxImages && free_desc_.size() < 4)) drop_textures();
     // Textures (uploads go into the same command list, before the draw) and the NgbTexInfo block: the layout the
@@ -1061,6 +1069,7 @@ DkNvRenderer::Img* DkNvRenderer::movie_texture(const gfx::NvTexture& t) {
     if (mp.hit) {
         ++work_.movie_hits;
         sl->serial = submits_ + 1;
+        if (Img* up = movie_fsr(*sl, t)) return up;
         return &sl->im;
     }
     if (mp.retire) {
@@ -1104,14 +1113,121 @@ DkNvRenderer::Img* DkNvRenderer::movie_texture(const gfx::NvTexture& t) {
     ++work_.movie_uploads;
     sl->hash = t.hash;
     sl->serial = submits_ + 1;
+    if (Img* up = movie_fsr(*sl, t)) return up;
     return &sl->im;
+}
+
+bool DkNvRenderer::movie_image(int w, int h, Img* im) {
+    if (next_desc_ >= kMaxImages && free_desc_.empty()) return false;
+    if (!make_image(w, h, DkImageFormat_RGBA8_Unorm, DkImageFlags_UsageRender, 1, &movie_pool_, im)) return false;
+    if (!free_desc_.empty()) {
+        im->desc = free_desc_.back();
+        free_desc_.pop_back();
+    } else {
+        im->desc = next_desc_++;
+    }
+    DkImageView v;
+    dkImageViewDefaults(&v, &im->image);
+    dkImageDescriptorInitialize(&static_cast<DkImageDescriptor*>(dkMemBlockGetCpuAddr(desc_mem_))[im->desc], &v, false, false);
+    desc_dirty_ = true;
+    movie_bytes_ += im->bytes;
+    return true;
+}
+
+void DkNvRenderer::fsr_pass(Img* dst, const DkShader* fs, const Img* src, const pgraph::movie::FsrParams& p) {
+    DkImageView v;
+    dkImageViewDefaults(&v, &dst->image);
+    dkCmdBufBindRenderTarget(cmd_, &v, nullptr);
+    bound_color_ = bound_z_ = nullptr;   // the next draw binds its own targets again
+    const DkViewport vp{0.0f, 0.0f, static_cast<float>(dst->w), static_cast<float>(dst->h), 0.0f, 1.0f};
+    dkCmdBufSetViewports(cmd_, 0, &vp, 1);
+    const DkScissor sc{0, 0, static_cast<std::uint32_t>(dst->w), static_cast<std::uint32_t>(dst->h)};
+    dkCmdBufSetScissors(cmd_, 0, &sc, 1);
+    DkMultisampleState ms;
+    dkMultisampleStateDefaults(&ms);
+    dkCmdBufBindMultisampleState(cmd_, &ms);
+    DkRasterizerState rs;
+    dkRasterizerStateDefaults(&rs);
+    rs.cullMode = DkFace_None;
+    dkCmdBufBindRasterizerState(cmd_, &rs);
+    DkColorState cs;
+    dkColorStateDefaults(&cs);
+    dkCmdBufBindColorState(cmd_, &cs);
+    DkColorWriteState cw;
+    dkColorWriteStateDefaults(&cw);
+    dkCmdBufBindColorWriteState(cmd_, &cw);
+    DkDepthStencilState ds;
+    dkDepthStencilStateDefaults(&ds);
+    ds.depthTestEnable = ds.depthWriteEnable = false;
+    dkCmdBufBindDepthStencilState(cmd_, &ds);
+    dkCmdBufBindVtxAttribState(cmd_, nullptr, 0);
+    dkCmdBufBindVtxBufferState(cmd_, nullptr, 0);
+    DkGpuAddr ua = 0;
+    std::uint8_t* up = ring(DK_UNIFORM_BUF_ALIGNMENT, DK_UNIFORM_BUF_ALIGNMENT, &ua);
+    if (!up) return;
+    std::memset(up, 0, DK_UNIFORM_BUF_ALIGNMENT);
+    std::memcpy(up, &p, sizeof p);
+    const DkShader* shaders[2] = {&fsr_vs_, fs};
+    dkCmdBufBindShaders(cmd_, DkStageFlag_Vertex | DkStageFlag_Fragment, shaders, 2);
+    dkCmdBufBindUniformBuffer(cmd_, DkStage_Fragment, kTexInfoBinding, ua, DK_UNIFORM_BUF_ALIGNMENT);
+    if (desc_dirty_) {
+        dkCmdBufBarrier(cmd_, DkBarrier_None, DkInvalidateFlags_Descriptors);
+        desc_dirty_ = false;
+    }
+    const DkGpuAddr desc = dkMemBlockGetGpuAddr(desc_mem_);
+    dkCmdBufBindImageDescriptorSet(cmd_, desc, kMaxImages);
+    dkCmdBufBindSamplerDescriptorSet(cmd_, desc + kMaxImages * sizeof(DkImageDescriptor), kMaxSamplers);
+    gfx::NvTexStage lin;
+    lin.mag_linear = lin.min_linear = true;
+    const DkResHandle h = dkMakeTextureHandle(src->desc, sampler(lin, false, true));
+    dkCmdBufBindTextures(cmd_, DkStage_Fragment, 0, &h, 1);
+    dkCmdBufDraw(cmd_, DkPrimitive_Triangles, 3, 1, 0, 0);
+    dkCmdBufBarrier(cmd_, DkBarrier_Fragments, DkInvalidateFlags_Image);   // the next pass or draw samples it
+    recorded_ = true;
+}
+
+// Movie upscaling, as on Vulkan (movie_ring.hpp): EASU into fsr_mid_, RCAS into the slot's `up` image, both at the size
+// of the render target being drawn. A failure leaves the frame as uploaded.
+DkNvRenderer::Img* DkNvRenderer::movie_fsr(MovieSlot& sl, const gfx::NvTexture& t) {
+    namespace mv = pgraph::movie;
+    const int ow = movie_out_w_, oh = movie_out_h_;
+    if (!mv::fsr_wanted(quality_.movie_fsr, t.w, t.h, mv::kFsrMinW, mv::kFsrMinH, ow, oh)) return nullptr;
+    if (sl.up_live && sl.up_hash == sl.hash && sl.up.w == ow && sl.up.h == oh) {
+        ++work_.movie_fsr_hits;
+        return &sl.up;
+    }
+    // A new size: new images (the old bytes stay in the movie pool until drop_movies). Flushed first: a recorded draw
+    // may still name the old descriptors.
+    if ((sl.up_live && (sl.up.w != ow || sl.up.h != oh)) || (fsr_mid_live_ && (fsr_mid_.w != ow || fsr_mid_.h != oh))) {
+        if (!flush()) return nullptr;
+        if (sl.up_live && (sl.up.w != ow || sl.up.h != oh)) {
+            free_desc_.push_back(sl.up.desc);
+            sl.up_live = false;
+        }
+        if (fsr_mid_live_ && (fsr_mid_.w != ow || fsr_mid_.h != oh)) {
+            free_desc_.push_back(fsr_mid_.desc);
+            fsr_mid_live_ = false;
+        }
+    }
+    if (!fsr_mid_live_ && !(fsr_mid_live_ = movie_image(ow, oh, &fsr_mid_))) return nullptr;
+    if (!sl.up_live && !(sl.up_live = movie_image(ow, oh, &sl.up))) return nullptr;
+    const mv::FsrParams p = mv::fsr_params(t.w, t.h, ow, oh);
+    fsr_pass(&fsr_mid_, &easu_fs_, &sl.im, p);
+    fsr_pass(&sl.up, &rcas_fs_, &fsr_mid_, p);
+    sl.up_hash = sl.hash;
+    ++work_.movie_fsr;
+    return &sl.up;
 }
 
 void DkNvRenderer::drop_movies() {
     flush();
     for (auto& kv : movies_)
-        for (MovieSlot& sl : kv.second.slot)
+        for (MovieSlot& sl : kv.second.slot) {
             if (sl.live) free_desc_.push_back(sl.im.desc);
+            if (sl.up_live) free_desc_.push_back(sl.up.desc);
+        }
+    if (fsr_mid_live_) free_desc_.push_back(fsr_mid_.desc);
+    fsr_mid_live_ = false;
     movies_.clear();
     for (Chunk& c : movie_pool_)
         if (c.mem) dkMemBlockDestroy(c.mem);
