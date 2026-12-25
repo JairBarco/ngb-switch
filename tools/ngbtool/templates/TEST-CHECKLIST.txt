@@ -53,6 +53,24 @@ Tests
                         check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
                         Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
+What is new in RC13 (0.9.0-rc13, DRAFT: not released, text may change)
+--------------------------------------------------------------------
+Check these in addition to the list above when an RC13 build is handed over:
+[ ] A. Renderer row     Settings > Graphics > Renderer shows "Vulkan"; its help line reads "Vulkan is proven. deko3d is native
+                        and experimental. Restart." Pick deko3d: the status line says it changes after saving and restarting
+                        and "Save and restart now" appears. Use it: the game closes and starts again (NRO), or just closes
+                        (installed title: start it again). With deko3d chosen, boot-ui.log has GFX_BACKEND. If deko3d did not
+                        start: Renderer reads Vulkan again, a notice says why, and settings.toml.bak holds the old file.
+[ ] B. Cheats off       Settings > Cheats: the first visit shows the notice (A to continue). "Enable cheats" is Off at every start,
+                        also after you switched it on last time. Without a cheats.toml the page says there are no cheats.
+[ ] C. Cheats (only with a cheats.toml of your own for this disc)
+                        Master On: switched-on rows apply, the CHEAT ON badge shows. A row that cannot apply turns itself off.
+                        Master Off: the game is as before. Try a save while a cheat is on: it must fail, not write. Hold
+                        ZL+ZR+Minus for a second: everything reverts, the master reads Off, the badge is gone. In the diag:
+                        CHEATS lines (master, killed by chord, saves blocked); the disc hash is not printed.
+[ ] D. Help lines       Every row shows its help under the list; with Settings > General > Large text it wraps to two lines and
+                        the list shrinks, nothing overlaps.
+
 What is new in RC12 (0.9.0-rc12, since the final rc11 build ca5b25a6)
 --------------------------------------------------------------------
 RC12 REPLACES rc11 (same title ID): install it over rc11 the same way (saves, settings and the shader cache stay).
