@@ -32,6 +32,7 @@
 
 #include "../../pgraph/gpu_backend.hpp"
 #include "dk_cmd_mem.hpp"
+#include "dk_present_slots.hpp"
 #include "../../pgraph/movie_ring.hpp"
 #include "../../pgraph/raw_draw.hpp"
 #include "../../pgraph/stage_info.hpp"
@@ -137,8 +138,17 @@ public:
     bool gpu_pass_profiling() const override { return false; }
     pgraph::GpuPassTable& gpu_pass_table() override { return pass_table_; }
     const std::string& gpu_timestamp_status() const override { return ts_status_; }
-    bool snapshot_frame(const gfx::NvSurface&, pgraph::GpuFrameHandle*, std::uint64_t) override { return false; }
-    bool snapshots() const override { return false; }
+    // Zero-copy present (dk_present.hpp): copies the surface into one of PresentSlots::kSlots images and hands it out as
+    // a GpuFrameHandle (kind Deko3d, image = DkImage*, aux[0] = DkFence* signalled after the copy, aux[1] = slot). Only
+    // while a deko3d consumer is active (set_consumer); otherwise snapshots() is false and the owner uses read().
+    // False when the surface was never drawn, or every slot is held by the presenter (the frame is dropped).
+    bool snapshot_frame(const gfx::NvSurface& s, pgraph::GpuFrameHandle* out, std::uint64_t avoid) override;
+    bool snapshots() const override { return consumer_.load(std::memory_order_acquire); }
+    // Presenter side (dk_present.cpp). set_consumer(true) turns snapshots on; set_consumer(false) turns them off, waits
+    // for a snapshot in progress and for the presenter's queue (it must not submit while this runs), frees every slot.
+    void set_consumer(bool on, DkQueue present_queue);
+    PresentSlots& present_slots() { return pslots_; }
+    DkDevice device() const { return dev_; }
 
     std::uint64_t submits() const { return submits_; }
     // Command memory: the most one submitted list used (slice granularity), and the submits forced by it.
@@ -308,6 +318,18 @@ private:
     Img* bound_color_ = nullptr;
     Img* bound_z_ = nullptr;
     gfx::NvQuality quality_;
+    // Zero-copy present images (snapshot_frame), their fences and pool.
+    struct PresentImg {
+        Img im;
+        bool live = false;
+        DkFence fence{};
+    };
+    PresentImg pimg_[PresentSlots::kSlots];
+    std::vector<Chunk> present_pool_;
+    PresentSlots pslots_;
+    std::atomic<bool> consumer_{false};
+    std::mutex snap_mu_;   // a snapshot in progress vs set_consumer(false)
+    std::uint64_t present_seq_ = 0;
     std::uint64_t submits_ = 0, tex_bytes_ = 0, tex_budget_ = kDefaultTexBudget, target_bytes_ = 0;
     std::vector<std::uint32_t> words_;
     pgraph::GpuWorkCounters work_;
