@@ -281,3 +281,56 @@ TEST(raised_irql_spin_waits_for_the_device) {
     }
 }
 
+
+TEST(device_waits_are_split_by_kind) {
+    // RC13 C2 (counters only): with a device_wait_kind hook every device wait's wall time lands in the kind the hook
+    // reported when the wait started; the split sums to the waits' wall time. The device switches from kind 1 to kind
+    // 2 halfway; out-of-range kinds count as 0. Without the hook nothing is split.
+    FOR_EACH_BACKEND(b) {
+        struct KindDevice : FakeDevice {
+            std::atomic<int> kind{1};
+            static int kind_of(void* u) { return static_cast<KindDevice*>(u)->kind.load(std::memory_order_relaxed); }
+        } d;
+        Config c = device_cfg(b, d);
+        c.device_user = &d;
+        c.device_wait_kind = &KindDevice::kind_of;
+        Scheduler s(c);
+        ngb_handle t, h;
+        s.create_timer(false, &t);
+        s.set_timer_ns(t, 16'666'667, 0, nullptr, nullptr);
+        std::thread dev([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            d.kind.store(2, std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            d.kind.store(7, std::memory_order_relaxed);   // out of range: counted as kind 0
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            d.busy.store(false, std::memory_order_release);
+        });
+        s.create_thread([&] { s.wait_ns(t, ms(100)); }, 8, &h);
+        CHECK(s.run() == RunResult::AllExited);
+        dev.join();
+        const Stats& st = s.stats();
+        CHECK(st.device_waits > 0);
+        int64_t sum = 0;
+        for (int64_t v : st.device_wait_kind_ns) sum += v;
+        CHECK(sum == s.live_clock().device_wait_ns);
+        CHECK(st.device_wait_kind_ns[1] >= 5'000'000 && st.device_wait_kind_ns[2] >= 5'000'000);
+        CHECK(st.device_wait_kind_ns[0] > 0 && st.device_wait_kind_ns[3] == 0);
+    }
+    FOR_EACH_BACKEND(b) {   // no hook: the split stays empty
+        FakeDevice d;
+        Scheduler s(device_cfg(b, d));
+        ngb_handle t, h;
+        s.create_timer(false, &t);
+        s.set_timer_ns(t, 16'666'667, 0, nullptr, nullptr);
+        std::thread dev([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            d.busy.store(false, std::memory_order_release);
+        });
+        s.create_thread([&] { s.wait_ns(t, ms(100)); }, 8, &h);
+        CHECK(s.run() == RunResult::AllExited);
+        dev.join();
+        CHECK(s.stats().device_waits > 0);
+        for (int64_t v : s.stats().device_wait_kind_ns) CHECK(v == 0);
+    }
+}

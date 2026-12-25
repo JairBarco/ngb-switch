@@ -1224,7 +1224,11 @@ void Nv2a::pusher_main() {
             prog_cv_.notify_all();
         }
         if (flip) {
-            if (MethodTap* tap = method_tap()) tap->after_flip(stop_);
+            if (MethodTap* tap = method_tap()) {
+                in_flip_wait_.store(true, std::memory_order_relaxed);
+                tap->after_flip(stop_);
+                in_flip_wait_.store(false, std::memory_order_relaxed);
+            }
         }
     }
     flush_idle();

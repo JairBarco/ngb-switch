@@ -16,7 +16,8 @@ M3  pusher share: top-of-stack samples of the pusher symbols (--pusher-re) over 
 
 Report: when RUN_DIR has the harness `report` (stdout) or --report names it, its device-wait counters are added for
 the whole run (not the window): dev_wait_ms (guest time held behind a busy pusher, #403), dev_waits,
-hold_releases, lock_wait_ms (pusher device lock) and flip_wait_ms (guest waits on the renderer's flip).
+hold_releases, lock_wait_ms (pusher device lock) and flip_wait_ms (guest waits on the renderer's flip), and the
+dev_wait_ms split dev_wait_{decode,flip,uber,submit}_ms (RC13 C2; what the pusher was doing while guest time was held).
 
 Window: the flip log covers the real-time part of the run; the profiler covers all of it. The two are aligned at the
 end (the last flip is taken as the profiler's end), so the default window is the flip log's span; --from-s / --to-s
@@ -43,7 +44,12 @@ SAMPLE_ROW_RE = re.compile(r"^\s+(.+?)\s+(\d+)\s*$")
 # report counters: output name -> (line prefix, field name)
 REPORT_FIELDS = {"dev_wait_ms": ("nv2a:", "device_wait_ms"), "dev_waits": ("nv2a:", "device_waits"),
                  "hold_releases": ("nv2a:", "device_hold_releases"), "lock_wait_ms": ("pusher:", "lock_wait_ms"),
-                 "flip_wait_ms": ("pgraph: waits", "flip_wait_ms")}
+                 "flip_wait_ms": ("pgraph: waits", "flip_wait_ms"),
+                 # RC13 C2: dev_wait_ms split by what the pusher was doing (rt_boot device_wait_kind_of): parsing,
+                 # waiting for the renderer to take a flip, that flip wait while a draw waits for its pipeline (uber)
+                 # or while the renderer submits. Absent in reports from builds before the split.
+                 "dev_wait_decode_ms": ("nv2a:", "device_wait_decode_ms"), "dev_wait_flip_ms": ("nv2a:", "device_wait_flip_ms"),
+                 "dev_wait_uber_ms": ("nv2a:", "device_wait_uber_ms"), "dev_wait_submit_ms": ("nv2a:", "device_wait_submit_ms")}
 
 
 class InputError(Exception):
@@ -222,7 +228,8 @@ def summarize(rows):
 
 
 # Lower is better for M1 and M3, higher for M2.
-KEYS = (("m1_ms", -1), ("m2_pct", 1), ("m3_pct", -1), ("mean_flip_ms", -1), ("dev_wait_ms", -1))
+KEYS = (("m1_ms", -1), ("m2_pct", 1), ("m3_pct", -1), ("mean_flip_ms", -1), ("dev_wait_ms", -1),
+        ("dev_wait_decode_ms", -1), ("dev_wait_flip_ms", -1), ("dev_wait_uber_ms", -1), ("dev_wait_submit_ms", -1))
 
 
 def ab_table(a_runs, b_runs):

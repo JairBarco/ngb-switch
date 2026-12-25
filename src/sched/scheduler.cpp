@@ -1690,11 +1690,14 @@ bool Scheduler::device_wait_step() {
     }
     ++stats_.device_waits;
     live_device_waits_.fetch_add(1, std::memory_order_relaxed);
+    const int kind = cfg_.device_wait_kind ? cfg_.device_wait_kind(cfg_.device_user) : -1;
     {
         ngb::etrace::HoldScope hold;   // RC12 event trace: guest time held for the device (flag + span; nothing while off)
         cfg_.device_wait(cfg_.device_user, 1'000'000);
     }
-    live_device_wait_ns_.fetch_add(host_now_ns() - now, std::memory_order_relaxed);
+    const int64_t waited = host_now_ns() - now;
+    live_device_wait_ns_.fetch_add(waited, std::memory_order_relaxed);
+    if (kind >= 0) stats_.device_wait_kind_ns[kind < Config::kDeviceWaitKinds ? kind : 0] += waited;
     const bool still_busy = cfg_.device_busy(cfg_.device_user);
     const uint64_t after = cfg_.device_progress ? cfg_.device_progress(cfg_.device_user)
                                                 : stats_.isrs + stats_.dpcs + stats_.timers_fired;
