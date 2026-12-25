@@ -56,6 +56,18 @@ class T(unittest.TestCase):
             self.assertTrue(10000 <= int(at) < 20000 and 100 <= int(hold) <= 600 and ctl)
         self.assertEqual(text, st.fuzz_script(random.Random(3), {"fuzz_extra": ["start"]}, 10, 20))
 
+    def test_fuzz_exclude_keeps_confirm_and_skip_out(self):
+        import random
+        sc = {"fuzz_exclude": ["a", "b", "x", "y", "start"], "fuzz_extra": ["start"]}
+        text = st.fuzz_script(random.Random(7), sc, 0, 600)
+        used = {c for line in text.split("\n") if line for c in line.split()[2].split("+")}
+        self.assertTrue(used)
+        self.assertFalse(used & {"a", "b", "x", "y", "start"})
+        # the shipped menu and movie windows must not confirm or skip by chance
+        ids = {s["id"]: s for s in st.load_scenes()["scenes"]}
+        for sid in ("movie-intro", "menu-title"):
+            self.assertTrue({"a", "start"} <= set(ids[sid].get("fuzz_exclude", [])), sid)
+
     def test_capture_vblanks_are_not_frame_cost(self):
         # rc11: a PNG dump / ref-diff interval puts 1.5 s of process CPU on a vblank the guest ran in 6 ms: the suite's own
         # work, not a frame (chapter1-walk "17.8 s frame" at 250 s). It is left out and counted; a slow frame the guest
