@@ -13,6 +13,9 @@ Console load speed
 - #533: host-boot: slow-storage model (--io-model) and open-sequence recorder
 - #534: kshim: per-scene open-sequence prefetch module (OpenPrefetch, opt-in NGB_IO_PREFETCH)
 - #536: kshim: OpenPrefetch reads NGB_IO_OPEN_PREFETCH (NGB_IO_PREFETCH is the zpack read-ahead)
+- #538: kshim io: opt-in name-only folder listings for name resolution (NGB_IO_FAST_LIST)
+- #539: kshim io: wire the open-sequence prefetch (NGB_IO_OPEN_PREFETCH)
+- #542: kshim io: load caches on by default (RC14), kill switches and IO_CACHES boot line
 
 Diagnostics
 - #511: perf: split the decode part of the device-hold time by pusher phase (RC13 C2, counters only)
@@ -21,6 +24,7 @@ Diagnostics
 Lab test rows (opt-in)
 - #525: Lab: Shadow PCF test row (Off / 4096) writes NGB_PGRAPH_SHADOW_PCF_MIN_PX
 - #528: Lab: Device hold cap (test) and Dyn-res cadence (test) rows
+- #541: Lab: Load caches (test) row (Default / Off) writes NGB_IO_WR_CACHE, NGB_IO_FAST_LIST, NGB_IO_HDR_KEEP = 0
 
 Graphics
 - #516: gfx: opt-in shadow PCF by screen size (NGB_PGRAPH_SHADOW_PCF_MIN_PX, G5a), both backends
@@ -34,6 +38,9 @@ Tools, CI and docs
 - #522: ci: advisory line-coverage report of the host tests (Lex audit R28)
 - #523: R27: .reset(new T) becomes std::make_unique in the harness-built and present sources not in other PRs (class A, step 2)
 - #529: docs: Lex audit status after RC13 (R27/R28 progress, why the Vulkan extension list stays as is)
+
+Other changes
+- #535: kshim zpack: opt-in container keep cache (NGB_IO_HDR_KEEP=N)
 
 ## Not in this build yet (open; moves up when merged)
 
