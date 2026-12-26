@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "boot_progress.h"
+#include "load_io.hpp"
 #include "boot_runtime.h"
 #include "boot_exit.hpp"
 #include "boot_fail_log.hpp"
@@ -67,6 +68,7 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "dyn_res_cadence.hpp"
 #include "movie_cap.hpp"
 #include "cadence_follow.hpp"
 #include "present_scheduler.hpp"
@@ -1608,6 +1610,10 @@ int main(int argc, char** argv) {
     int movie_fsr_logged = -1;
     std::string fsr_failure;   // set once when the compositor's FSR objects failed (linear from then on)
     gfx::DynResController dyn_res;
+    // rc13 fix 2 (gfx/dyn_res_cadence.hpp, opt-in NGB_DYN_RES_CADENCE): restart at the floor after a Stable 30 pin, and a
+    // budget that follows the game's ticks per frame. Off: never touches dyn_res.
+    gfx::DynResCadence dyn_cadence;
+    double dyn_plan_budget = 16.7;
     gfx::NvQuality quality_base;
     // Stable 30 (settings v16 `stable30`, opt-in; NGB_STABLE30=1 / =0 in ngb-env.txt forces it): a graded controller on the
     // measured game-frame time (gfx::Stable30Controller). While gameplay frames miss the 30 fps slot it steps the
@@ -1658,6 +1664,7 @@ int main(int argc, char** argv) {
             const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy, dyn_res_headroom);
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
+            dyn_plan_budget = plan.budget_ms;
             dyn_res.set_fence_at_ms(dyn_res_legacy ? 0.0 : dyn_res_fence);
             dyn_res.set_down_at(plan.down_at);
             dyn_res.set_panic_at(plan.panic_at);
@@ -2130,7 +2137,20 @@ int main(int argc, char** argv) {
             diag_note(platform::format_pipeline_counters(d));
         }
         char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
-        diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
+        const bool io_counted = ngb_boot_io_summary(io, sizeof io) != 0;
+        diag_note(io_counted ? std::string("IO ") + io : std::string("IO not counted yet"));
+        {   // RC13 LOAD_IO: this block's share of the IO summary, per scene (boot stage or zpack scene switch). Log only;
+            // NGB_LOAD_IO=0 turns it off.
+            static ngb::loadio::Scenes load_io_scenes = [] {
+                ngb::loadio::Scenes sc;
+                sc.set_enabled(ngb::loadio::enabled_from_env(std::getenv("NGB_LOAD_IO")));
+                return sc;
+            }();
+            if (io_counted)
+                for (const std::string& l : load_io_scenes.sample(io, boot_stage_name(boot_progress_get().stage),
+                                                                  boot_progress_now_ms()))
+                    diag_note(l);
+        }
         {
             char ic[96] = {};
             if (ngb_boot_icall_summary(ic, sizeof ic)) diag_note(std::string("ICALL ") + ic);
@@ -2227,6 +2247,15 @@ int main(int argc, char** argv) {
                           "device_wait_timeouts=%lld hold_releases=%lld",
                           gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
             diag_note(b);
+            {   // RC13 C2: device_wait_ms above split by what the pusher was doing (same cadence, cumulative, log only)
+                long long dw[NGB_BOOT_DEV_WAIT] = {};
+                ngb_boot_dev_wait(dw);
+                std::snprintf(b, sizeof b,
+                              "DEV_WAIT decode_ms=%lld lock_ms=%lld reserve_ms=%lld idle_ms=%lld flip_ms=%lld uber_ms=%lld "
+                              "submit_ms=%lld run_wall_ms=%lld run_cpu_ms=%lld",
+                              dw[0], dw[4], dw[5], dw[6], dw[1], dw[2], dw[3], dw[7], dw[8]);
+                diag_note(b);
+            }
             {   // RC12 diagnostic, NGB_ENTRY_GAPS=1 only: lifted-code stretches the guest clock never saw (cumulative)
                 char eg[1200];
                 if (ngb_boot_entry_gaps(eg, sizeof eg)) diag_note(eg);
@@ -2583,6 +2612,12 @@ int main(int argc, char** argv) {
                     if (dyn_res_on && rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds && !movie_binds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
                         const double fence = (rp.fence_ns - dyn_prev.fence_ns) / 1e6 / static_cast<double>(rp.flips - dyn_prev.flips);
+                        if (dyn_cadence.on()) {   // rc13 fix 2 (b): the budget of the game's own cadence
+                            unsigned long long gcf = 0, gct = 0;
+                            unsigned gcn = 1;
+                            ngb_boot_game_speed(&gcf, &gct, &gcn);
+                            dyn_cadence.apply(dyn_res, dyn_plan_budget, gcn);
+                        }
                         if (dyn_res.feed(gpu, static_cast<double>(t), fence)) {
                             const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
@@ -2830,6 +2865,8 @@ int main(int argc, char** argv) {
             }
             const int s30_before = stable30.level(), s30_reverts = stable30.reverts();
             if (stable30.tick(static_cast<double>(s30_now) / 1e6)) {
+                // rc13 fix 2 (a), opt-in: the pin released, dynamic resolution climbs from its floor (not its stale step).
+                if (dyn_res_on) dyn_cadence.on_stable30_step(s30_before, stable30.level(), dyn_res, static_cast<double>(now_ms()));
                 const gfx::NvQuality q = quality_now();
                 frames.set_quality(q);
                 char sb[512];

@@ -1252,6 +1252,20 @@ GuestClock guest_clock() {
     return c;
 }
 
+DevWaitSplit dev_wait_split() {
+    DevWaitSplit d;
+    if (!g || !g->sched) return d;
+    const sched::Scheduler::LiveClock l = g->sched->live_clock();
+    for (int k = 0; k < kDevWaitKinds; ++k) d.kind_ns[k] = l.device_wait_kind_ns[k];
+    const dev::Nv2a& n = g->devices.nv2a;
+    d.cpu_time = n.cpu_time();
+    if (d.cpu_time) {
+        d.run_wall_ns = n.run_wall_ns();
+        d.run_cpu_ns = n.run_cpu_ns();
+    }
+    return d;
+}
+
 void set_game_speed_mode(rt::GameSpeedMode m) {
     if (g) g->gs_mode_req.store(static_cast<int>(m), std::memory_order_release);
 }

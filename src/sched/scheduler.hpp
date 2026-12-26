@@ -246,6 +246,7 @@ public:
         int64_t idle_ns = 0;
         int64_t device_wait_ns = 0;
         uint64_t device_waits = 0, device_wait_timeouts = 0, device_hold_releases = 0;
+        int64_t device_wait_kind_ns[Config::kDeviceWaitKinds] = {};   // Stats::device_wait_kind_ns, live (relaxed copies)
     };
     LiveClock live_clock() const;
     std::string deadlock_report() const;
@@ -371,6 +372,7 @@ private:
     TraceRecorder trace_;
     Stats stats_;
     std::atomic<int64_t> live_idle_ns_{0}, live_device_wait_ns_{0};
+    std::atomic<int64_t> live_device_wait_kind_ns_[Config::kDeviceWaitKinds] = {};   // see LiveClock
     std::atomic<uint64_t> live_device_waits_{0}, live_device_timeouts_{0}, live_device_holds_{0};
     struct IdleWait;
     std::unique_ptr<IdleWait> idle_;

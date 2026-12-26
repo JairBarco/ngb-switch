@@ -47,6 +47,45 @@ def guest_clock_lines(r):
     return out
 
 
+DEV_WAIT_KEYS = ("decode_ms", "lock_ms", "reserve_ms", "idle_ms", "flip_ms", "uber_ms", "submit_ms")
+
+
+def dev_wait_lines(r):
+    """RC13 C2: per block, the device-wait wall time split by what the pusher was doing (cumulative DEV_WAIT lines)."""
+    out = []
+    prev = {}
+    for g in r.dev_wait:
+        d = {k: num(g.get(k)) - num(prev.get(k)) for k in DEV_WAIT_KEYS}
+        line = "dev wait block: " + " | ".join("%s +%.0f" % (k[:-3], d[k]) for k in DEV_WAIT_KEYS) + " ms"
+        if num(g.get("run_cpu_ms"), -1) >= 0:   # NGB_PUSHER_CPU_TIME=1 builds: the pusher's chunks, wall vs thread cpu
+            line += " | pusher chunks wall +%.0f ms, cpu +%.0f ms" % (
+                num(g.get("run_wall_ms")) - max(num(prev.get("run_wall_ms")), 0.0),
+                num(g.get("run_cpu_ms")) - max(num(prev.get("run_cpu_ms")), 0.0))
+        out.append(line)
+        prev = g
+    return out
+
+
+def load_io_lines(r):
+    """RC13 LOAD_IO: one row per scene (its last line: closed, or the running total), where the open and read time went."""
+    last = {}
+    for g in r.load_io:
+        last[g.get("scene", "?")] = g
+    out = []
+    for sid in sorted(last, key=lambda k: num(k)):
+        g = last[sid]
+        out.append("load io scene %s (%s, t %s ms%s): opens %s = %s ms (resolve %s, stat %s, vfs open %s, kshim %s) | "
+                   "dir lists %s = %s ms | query dir %s info %s attr %s | reads %s %s MB blocked %s ms | zpack decode %s ms "
+                   "read %s ms hdr %s live %s" % (
+                       sid, g.get("stage", "?"), g.get("t_ms", "?"), "" if g.get("closed") == "1" else ", running",
+                       g.get("opens", "0"), g.get("open_ms", "0"), g.get("resolve_ms", "0"), g.get("stat_ms", "0"),
+                       g.get("vfs_ms", "0"), g.get("kshim_ms", "0"), g.get("lists", "0"), g.get("list_ms", "0"),
+                       g.get("qdir", "0"), g.get("qinfo", "0"), g.get("qattr", "0"), g.get("reads", "0"), g.get("mb", "0"),
+                       g.get("blocked_ms", "0"), g.get("zp_decode_ms", "0"), g.get("zp_read_ms", "0"), g.get("zp_hdr", "0"),
+                       g.get("zp_live", "0")))
+    return out
+
+
 def num(s, default=0.0):
     try:
         return float(s)
@@ -98,6 +137,8 @@ class Run:
         self.game_speed = None  # last GAME_SPEED line (diag log, ADR 0040: logic ticks per second, 60 = real time)
         self.gs_backoff = None  # last GAME_SPEED_BACKOFF line (rc7: the controller's step-down backoff)
         self.waits_line = None  # last WAITS line (diag log)
+        self.load_io = []  # LOAD_IO lines (RC13: per-scene open/read cost; the last line of a scene wins)
+        self.dev_wait = []  # DEV_WAIT lines (RC13 C2: device_wait_ms split by what the pusher did), cumulative
         self.guest_clock = []  # GUEST_CLOCK lines (RC12: where guest time came from), cumulative, one per block
         self.phases = []        # RENDER_PHASES lines with flips (per-block per-flip render-thread times, ADR 0041)
         self.pusher_line = None  # last PUSHER line (ADR 0041)
@@ -240,6 +281,10 @@ def parse(name, text):
             r.gs_backoff = rest
         elif word == "WAITS":
             r.waits_line = rest
+        elif word == "LOAD_IO":
+            r.load_io.append(kv(rest))
+        elif word == "DEV_WAIT":
+            r.dev_wait.append(kv(rest))
         elif word == "GUEST_CLOCK":
             r.guest_clock.append(kv(rest))
         elif word == "RENDER_PHASES":
@@ -715,6 +760,10 @@ def render(r, syms=None, top=8):
     for line in under30_lines(r):
         p(line)
     for line in guest_clock_lines(r):
+        p(line)
+    for line in dev_wait_lines(r):
+        p(line)
+    for line in load_io_lines(r):
         p(line)
     if r.game_speed:
         gd = kv(r.game_speed)

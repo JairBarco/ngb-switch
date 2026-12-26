@@ -3,6 +3,7 @@
 // pixel count) stands in for the console; its numbers come from the rc6 console log (balanced handheld, scale 1.5,
 // 21.3 GPU ms per flip), the split between the two parts is an assumption.
 #include "../../src/gfx/dyn_res.hpp"
+#include "../../src/gfx/dyn_res_cadence.hpp"
 #include "test_util.hpp"
 
 using namespace ngb::gfx;
@@ -220,6 +221,117 @@ TEST(performance_drops_to_its_floor_and_counts_time) {
     CHECK(c.time_at_ms(0.6) > 0);
     DynResController idle;
     CHECK(idle.time_at_summary() == "none");
+}
+
+// rc13 cadence fix (dyn_res_cadence.hpp). The RC12 console's GPU time barely follows the scale (diag-009: 18.84 ms at
+// 1.0, 19.59 at 1.25, 23.67 at 1.5); interpolated beyond that as +4 ms per step.
+namespace {
+double rc12_gpu(double s) {
+    if (s <= 1.0 + 1e-9) return 18.84;
+    if (s <= 1.25 + 1e-9) return 19.59;
+    if (s <= 1.5 + 1e-9) return 23.67;
+    return 23.67 + (s - 1.5) * 16.0;
+}
+double run_rc12(DynResController& c, const DynResCadence& cad, unsigned ticks, int windows, double* t) {
+    for (int i = 0; i < windows; ++i) {
+        *t += 500;
+        cad.apply(c, 16.7, ticks);
+        c.feed(rc12_gpu(c.scale()), *t);
+    }
+    return c.scale();
+}
+DynResController balanced_docked() {   // ceiling 2.0, floor 1.0, start 1.0 (dyn_res_plan_for above 720p)
+    DynResController c;
+    c.reset(2.0, 1.0, 1.0);
+    c.set_budget_ms(16.7);
+    c.set_down_at(kDynResDownAt60);
+    return c;
+}
+}  // namespace
+
+TEST(restart_at_floor_moves_down_and_waits) {
+    DynResController c;
+    c.reset(2.0, 1.0, 2.0);
+    CHECK_NEAR(c.scale(), 2.0, 1e-9);
+    const int ch = c.changes();
+    CHECK(c.restart_at_floor(1000));
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
+    CHECK_EQ(c.changes(), ch + 1);
+    CHECK(!c.restart_at_floor(1500));                   // already there
+    // The cooldown counts from the restart: no step within it, however much headroom.
+    CHECK(!c.feed(2.0, 2000));
+    CHECK_NEAR(c.ceiling(), 2.0, 1e-9);
+}
+
+TEST(cadence_off_changes_nothing) {
+    unsetenv("NGB_DYN_RES_CADENCE");
+    const DynResCadence cad;
+    CHECK(!cad.on());
+    DynResController c;
+    c.reset(2.0, 1.0, 2.0);
+    CHECK(!cad.on_stable30_step(1, 0, c, 1000));
+    CHECK_NEAR(c.scale(), 2.0, 1e-9);
+    c.set_budget_ms(16.7);
+    CHECK(!cad.apply(c, 16.7, 2));
+    CHECK_NEAR(c.budget_ms(), 16.7, 1e-9);
+    CHECK_NEAR(c.up_at(), kDynResUpAt, 1e-12);
+    CHECK_NEAR(cad.budget_ms(16.7, 2), 16.7, 1e-12);
+    // Off, the RC12 cadence keeps the controller at 1.0 (the F4 symptom).
+    DynResController b = balanced_docked();
+    double t = 0;
+    CHECK_NEAR(run_rc12(b, cad, 2, 200, &t), 1.0, 1e-9);
+}
+
+TEST(cadence_env) {
+    setenv("NGB_DYN_RES_CADENCE", "1", 1);
+    CHECK(DynResCadence().on());
+    setenv("NGB_DYN_RES_CADENCE", "0", 1);
+    CHECK(!DynResCadence().on());
+    setenv("NGB_DYN_RES_CADENCE", "", 1);
+    CHECK(!DynResCadence().on());
+    unsetenv("NGB_DYN_RES_CADENCE");
+}
+
+TEST(cadence_stable30_release_restarts_at_floor) {
+    const DynResCadence cad(true);
+    DynResController c;
+    c.reset(2.0, 1.0, 2.0);   // the stale 2.0 of the RC12 log
+    CHECK(!cad.on_stable30_step(0, 1, c, 1000));   // a step down: the pin itself sets the scale
+    CHECK(!cad.on_stable30_step(2, 1, c, 1000));   // still pinned
+    CHECK_NEAR(c.scale(), 2.0, 1e-9);
+    CHECK(cad.on_stable30_step(1, 0, c, 2000));    // released: the floor, not 2.0
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
+}
+
+TEST(cadence_budget_follows_ticks) {
+    const DynResCadence cad(true);
+    CHECK_NEAR(cad.budget_ms(16.7, 1), 16.7, 1e-12);
+    CHECK_NEAR(cad.budget_ms(16.7, 2), 1000.0 / 30.0, 1e-9);
+    CHECK_NEAR(cad.budget_ms(20.0, 2), 1000.0 / 30.0, 1e-9);
+    CHECK_NEAR(cad.budget_ms(40.0, 2), 40.0, 1e-12);   // never below the plan's own
+    CHECK_NEAR(cad.up_at(1), kDynResUpAt, 1e-12);
+    CHECK_NEAR(cad.up_at(2), kDynResCadenceUpAt, 1e-12);
+    DynResController c = balanced_docked();
+    CHECK(cad.apply(c, 16.7, 2));
+    CHECK(!cad.apply(c, 16.7, 2));
+    CHECK(cad.apply(c, 16.7, 1));                     // back at 60: the plan's budget and rule
+    CHECK_NEAR(c.budget_ms(), 16.7, 1e-12);
+    CHECK_NEAR(c.up_at(), kDynResUpAt, 1e-12);
+}
+
+TEST(cadence_rc12_climbs_to_1_5_and_holds) {
+    const DynResCadence cad(true);
+    DynResController c = balanced_docked();
+    double t = 0;
+    const double s = run_rc12(c, cad, 2, 200, &t);   // 100 s at two ticks per frame
+    CHECK_MSG(s >= 1.5 - 1e-9 && s <= 2.0 + 1e-9, "scale " + std::to_string(s));
+    CHECK(rc12_gpu(s) < c.budget_ms() * c.down_at());   // fits the game's frame
+    const int ch = c.changes();
+    run_rc12(c, cad, 2, 200, &t);
+    CHECK_EQ(c.changes(), ch);                         // stable, no hunting
+    // Back to one tick per frame: the 16.7 budget steps it down again.
+    run_rc12(c, cad, 1, 40, &t);
+    CHECK_NEAR(c.scale(), 1.0, 1e-9);
 }
 
 TEST_MAIN("dyn_res")

@@ -82,6 +82,42 @@ TEST(method_runs_match_single_methods) {
     CHECK_EQ(tap.counters().flip_waits, 1u);
 }
 
+// The fused single-pass methods(): the consumer sees exactly what per-method calls give, whatever the ring offset and
+// wherever the flip sits in the run (first, middle, last, none), including runs that do not fit the free room.
+TEST(method_runs_equal_per_method_calls_at_every_offset_and_flip_position) {
+    for (std::uint32_t offset : {0u, 1u, 100u, 250u, 255u}) {
+        for (int flip_at : {-1, 0, 3, 7}) {
+            PgraphTap a(PgraphTap::Options{8, 1000}), b(PgraphTap::Options{8, 1000});   // 256 records
+            Collect ca, cb;
+            a.start(&ca);
+            b.start(&cb);
+            std::uint32_t next = 0;
+            for (std::uint32_t i = 0; i < offset; ++i, ++next) {   // move both heads to the offset
+                a.method(meth(0x1818, next));
+                b.method(meth(0x1818, next));
+            }
+            for (int r = 0; r < 12; ++r) {
+                std::vector<ngb::dev::Nv2aMethod> run;
+                const std::uint32_t n = r < 6 ? 8 : 90 + 40 * (r - 6);   // later runs do not fit the free room
+                for (std::uint32_t i = 0; i < n; ++i, ++next)
+                    run.push_back(meth(flip_at >= 0 && r == 4 && int(i) == flip_at ? 0x012C : 0x1818, next));
+                a.methods(run.data(), run.size());
+                for (const auto& m : run) b.method(m);
+            }
+            for (int spin = 0; spin < 3000 && (a.counters().consumed < a.counters().pushed ||
+                                               b.counters().consumed < b.counters().pushed); ++spin)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            a.stop();
+            b.stop();
+            CHECK(ca.params == cb.params);
+            CHECK_EQ(ca.flips.load(), cb.flips.load());
+            CHECK_EQ(a.counters().pushed, b.counters().pushed);
+            CHECK_EQ(a.counters().dropped, b.counters().dropped);
+            CHECK_EQ(a.counters().flip_waits, b.counters().flip_waits);
+        }
+    }
+}
+
 TEST(flip_waits_for_the_render_thread) {
     PgraphTap tap(PgraphTap::Options{10, 1000});
     Collect c;

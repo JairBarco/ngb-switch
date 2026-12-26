@@ -147,6 +147,26 @@ def main():
         r = run([gc])
         check("guest clock block: guest +7000 ms | guest-thread cpu +25000 ms | idle jumps +1000 ms | device waits +40180 "
               "(40000 ms wall, guest time still) | hold releases +2" in r.stdout, "GUEST_CLOCK deltas")
+        dw = os.path.join(d, "diag-006b.txt")   # RC13 C2: DEV_WAIT per block (cumulative), deltas printed
+        open(dw, "w").write("BUILD x\nDEV_WAIT decode_ms=100 lock_ms=10 reserve_ms=0 idle_ms=20 flip_ms=400 uber_ms=5 submit_ms=15 "
+                            "run_wall_ms=-1 run_cpu_ms=-1\n"
+                            "DEV_WAIT decode_ms=700 lock_ms=60 reserve_ms=0 idle_ms=120 flip_ms=900 uber_ms=25 submit_ms=45 "
+                            "run_wall_ms=900 run_cpu_ms=640\n")
+        r = run([dw])
+        check("dev wait block: decode +600 | lock +50 | reserve +0 | idle +100 | flip +500 | uber +20 | submit +30 ms | "
+              "pusher chunks wall +900 ms, cpu +640 ms" in r.stdout, "DEV_WAIT deltas")
+        lio = os.path.join(d, "diag-006c.txt")   # RC13 LOAD_IO: the last line of each scene is printed
+        open(lio, "w").write("BUILD x\nLOAD_IO scene=0 stage=Files t_ms=1000..2000 closed=0 opens=10 open_ms=50.0 max_open_ms=9.00 "
+                             "resolve_ms=20.0 stat_ms=10.0 vfs_ms=15.0 kshim_ms=5.0 lists=3 list_ms=1.5 fails=0 fail_ms=0.0 wr=0 "
+                             "wr_ms=0.0 qdir=2/0.5 qinfo=4/1.0 qattr=1/0.2 reads=4 mb=8.0 blocked_ms=7.0 zp_reads=4 zp_decode_ms=2.0 "
+                             "zp_read_ms=3.0 zp_hdr=1/0.4 zp_live=2 zp_scene_switches=0\n"
+                             "LOAD_IO scene=0 stage=Files t_ms=1000..3000 closed=1 opens=30 open_ms=90.0 max_open_ms=12.00 "
+                             "resolve_ms=40.0 stat_ms=20.0 vfs_ms=25.0 kshim_ms=5.0 lists=3 list_ms=1.5 fails=0 fail_ms=0.0 wr=0 "
+                             "wr_ms=0.0 qdir=2/0.5 qinfo=4/1.0 qattr=1/0.2 reads=10 mb=20.0 blocked_ms=17.0 zp_reads=4 zp_decode_ms=2.0 "
+                             "zp_read_ms=3.0 zp_hdr=1/0.4 zp_live=2 zp_scene_switches=0\n")
+        r = run([lio])
+        check("load io scene 0 (Files, t 1000..3000 ms): opens 30 = 90.0 ms (resolve 40.0, stat 20.0, vfs open 25.0, kshim 5.0)"
+              in r.stdout and "opens 10 = 50.0" not in r.stdout, "LOAD_IO last line per scene")
         st = os.path.join(d, "diag-007.txt")   # RC12 stall watchdog (docs/perf/EVENT_TRACE.md)
         open(st, "w").write("BUILD x\nSTALL_CFG v=1 stall_ms=100\n"
                             "STALL_EVENT n=1 t_s=12.5 dur_ms=150 trigger=guest+present cause=storage share=0.90 mix=storage:90,execution:10 "
