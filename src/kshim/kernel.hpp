@@ -235,7 +235,7 @@ public:
         // Calls into the host backend (below zpack; on the console each is one or more FS IPCs: romfs for the game tree,
         // sdmc for saves/ and cache/). list_entries = entries the backend's listings returned (the POSIX backend stats each).
         uint64_t be_stats = 0, be_opens = 0, be_reads = 0, be_writes = 0, be_lists = 0, be_list_entries = 0, be_other = 0;
-        uint64_t wr_cache_hits = 0, wr_cache_misses = 0;  // NGB_IO_WR_CACHE lookups (listings, drive roots, shadow checks)
+        uint64_t wr_cache_hits = 0, wr_cache_misses = 0, wr_dir_hits = 0, wr_dir_misses = 0;  // NGB_IO_WR_CACHE lookups (listings, drive roots, shadow checks)
         uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;

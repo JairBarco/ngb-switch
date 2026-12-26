@@ -770,6 +770,12 @@ void wr_script(WrEnv& e) {
     e.list("\\??\\Z:\\sub");
     e.list("\\??\\Z:\\");
     for (int i = 0; i < 10; ++i) e.read("\\??\\Z:\\a.afs");
+    for (int i = 0; i < 3; ++i) e.list("\\??\\Z:\\");    // the game's z:\ checks: same answer each time
+    h = e.op("\\??\\Z:\\a.afs", W, fa::OPEN);              // grow a.afs in place: the next listing must see it
+    e.write(h, "longer than before");
+    e.list("\\??\\Z:\\");                                   // while open, after the write
+    k.NtClose(h);
+    e.list("\\??\\Z:\\");
 }
 }  // namespace
 
@@ -782,6 +788,8 @@ TEST(wr_cache_is_invisible_to_the_guest_and_saves_backend_calls) {
     CHECK(off.t.find("bytes new") != std::string::npos && off.t.find("entry y.bin") != std::string::npos);
     const Kernel::IoStats a = off.k.io_stats(), b = on.k.io_stats();
     CHECK(a.wr_cache_hits == 0 && b.wr_cache_hits > 0);
+    CHECK(a.wr_dir_hits == 0 && b.wr_dir_hits >= 2);  // the repeated z:\ listings
+    CHECK(off.t.find("entry a.afs 18") != std::string::npos);  // the grown size reached the listing
     CHECK(b.be_stats < a.be_stats && b.be_lists < a.be_lists);
     CHECK(b.be_opens == a.be_opens && b.be_reads == a.be_reads && b.be_writes == a.be_writes);
     CHECK(off.k.io_summary().find(" wr_cache=0 ") != std::string::npos && on.k.io_summary().find(" wr_cache=1 ") != std::string::npos);

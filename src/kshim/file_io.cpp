@@ -40,6 +40,7 @@ struct Kernel::FileState {
     std::string shadow_path;
     bool is_dir = false, can_read = false, can_write = false, writable_drive = false, delete_on_close = false;
     bool dvd = false;
+    bool wr_cached = false;   // on a cache drive with NGB_IO_WR_CACHE on (IoState::wr_entries)
     bool synchronous = true;  // opened with FILE_SYNCHRONOUS_IO_ALERT/NONALERT (or not by create_file)
     uint32_t trace_id = 0;    // I/O trace file id (0 = not yet named in the trace)
     IVfs::Fd fd = 0;
@@ -61,25 +62,28 @@ public:
     // Calls that may add, remove or rename a name (mkdir, remove, rename, an open that may create or truncate), bumped
     // before the call: a cache of names filled under generation g is valid while this still reads g.
     std::atomic<uint64_t> mutations{0};
+    // Calls that may change what a listing reports (names as above, plus sizes and times: write, truncate).
+    std::atomic<uint64_t> changes{0};
     VfsError stat(const std::string& p, VfsStat& o) override { return bump(stats), v_.stat(p, o); }
     VfsError open(const std::string& p, bool w, bool c, bool t, Fd& fd) override {
-        if (c || t) bump(mutations);
+        if (c || t) bump(mutations), bump(changes);
         return bump(opens), v_.open(p, w, c, t, fd);
     }
     VfsError close(Fd fd) override { return bump(other), v_.close(fd); }
     VfsError read(Fd fd, uint64_t off, void* d, uint32_t n, uint32_t& got) override { return bump(reads), v_.read(fd, off, d, n, got); }
     VfsError write(Fd fd, uint64_t off, const void* s, uint32_t n, uint32_t& put) override {
-        return bump(writes), v_.write(fd, off, s, n, put);
+        return bump(changes), bump(writes), v_.write(fd, off, s, n, put);
     }
     VfsError size(Fd fd, uint64_t& o) override { return bump(other), v_.size(fd, o); }
-    VfsError truncate(Fd fd, uint64_t n) override { return bump(other), v_.truncate(fd, n); }
+    VfsError truncate(Fd fd, uint64_t n) override { return bump(changes), bump(other), v_.truncate(fd, n); }
     VfsError flush(Fd fd) override { return bump(other), v_.flush(fd); }
-    VfsError mkdir(const std::string& p) override { return bump(mutations), bump(other), v_.mkdir(p); }
-    VfsError remove(const std::string& p) override { return bump(mutations), bump(other), v_.remove(p); }
+    VfsError mkdir(const std::string& p) override { return bump(mutations), bump(changes), bump(other), v_.mkdir(p); }
+    VfsError remove(const std::string& p) override { return bump(mutations), bump(changes), bump(other), v_.remove(p); }
     VfsError rename(const std::string& a, const std::string& b) override {
-        return bump(mutations), bump(other), v_.rename(a, b);
+        return bump(mutations), bump(changes), bump(other), v_.rename(a, b);
     }
     uint64_t generation() const { return mutations.load(std::memory_order_acquire); }
+    uint64_t content_generation() const { return changes.load(std::memory_order_acquire); }
     VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override {
         bump(lists);
         const VfsError e = v_.list_dir(p, o);
@@ -152,6 +156,12 @@ struct Kernel::IoState {
     std::unordered_map<std::string, std::vector<std::string>> wr_dirs;
     std::unordered_set<std::string> wr_ensured, wr_checked;
     uint64_t wr_hits = 0, wr_misses = 0;
+    // NtQueryDirectoryFile on a cache drive: the backend listing (names, sizes, times) of a folder, kept while
+    // CountingBackend::changes is unchanged (any write, truncate or name change drops it). Each handle still takes its
+    // own copy at its first query or restart, as before.
+    uint64_t wr_entries_gen = 0;
+    std::unordered_map<std::string, std::vector<VfsEntry>> wr_entries;
+    uint64_t wr_dir_hits = 0, wr_dir_misses = 0;
     // dir_mu held: drops the cache if a mutation happened since it was filled; returns the current generation.
     uint64_t wr_sync() {
         const uint64_t g = be->generation();
@@ -435,6 +445,23 @@ struct FileOps {
         k.io_->wr_sync();
         (k.io_.get()->*set).insert(key);
     }
+    // The backend listing of a cache-drive folder for NtQueryDirectoryFile, shared while nothing changed (wr_entries).
+    static VfsError list_entries_cached(Kernel& k, const std::string& dir, std::vector<VfsEntry>& out) {
+        uint64_t g0;
+        {
+            std::lock_guard<std::mutex> g(k.io_->dir_mu);
+            g0 = k.io_->be->content_generation();
+            if (g0 != k.io_->wr_entries_gen) k.io_->wr_entries.clear(), k.io_->wr_entries_gen = g0;
+            auto it = k.io_->wr_entries.find(dir);
+            if (it != k.io_->wr_entries.end()) return ++k.io_->wr_dir_hits, out = it->second, VfsError::Ok;
+            ++k.io_->wr_dir_misses;
+        }
+        const VfsError e = k.vfs.list_dir(dir, out);
+        if (e != VfsError::Ok) return e;  // errors are not kept: the next query asks the backend again
+        std::lock_guard<std::mutex> g(k.io_->dir_mu);
+        if (k.io_->be->content_generation() == g0 && k.io_->wr_entries_gen == g0) k.io_->wr_entries.emplace(dir, out);
+        return e;
+    }
     static void ensure_drive_root_once(Kernel& k, const Resolved& r) {
         if (!r.wr_cached) return ensure_drive_root(k, r.drive_root);
         once(k, &Kernel::IoState::wr_ensured, r.drive_root, [&] { ensure_drive_root(k, r.drive_root); });
@@ -547,6 +574,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     fs->xbox_path = r.device_path;
     fs->host_path = r.host_path;
     fs->writable_drive = r.writable;
+    fs->wr_cached = r.wr_cached;
     fs->dvd = r.dvd;
     fs->can_read = true;
     fs->can_write = want_write;
@@ -879,7 +907,8 @@ NTSTATUS Kernel::NtQueryDirectoryFile(uint32_t h, uint32_t event, uint32_t apc, 
     if (apc) diag.error("NtQueryDirectoryFile: APC completion routine is not supported");
     if (!f->listed || (restart & 0xFF)) {
         f->entries.clear();
-        const VfsError e = vfs.list_dir(f->host_path, f->entries);
+        const VfsError e = f->wr_cached ? FileOps::list_entries_cached(*this, f->host_path, f->entries)
+                                        : vfs.list_dir(f->host_path, f->entries);
         if (e != VfsError::Ok && e != VfsError::NotFound) return from_vfs(e);
         // Shadow files are ours: finish an interrupted save whose target is gone, then hide them all.
         bool recovered = false;
@@ -1419,6 +1448,8 @@ Kernel::IoStats Kernel::io_stats() const {
         std::lock_guard<std::mutex> d(io_->dir_mu);
         s.wr_cache_hits = io_->wr_hits;
         s.wr_cache_misses = io_->wr_misses;
+        s.wr_dir_hits = io_->wr_dir_hits;
+        s.wr_dir_misses = io_->wr_dir_misses;
     }
     return s;
 }
@@ -1447,7 +1478,8 @@ std::string Kernel::io_summary() const {
                            "open_fails=%llu open_fail_ms=%.3f open_wr=%llu open_wr_ms=%.3f query_dirs=%llu "
                            "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f "
                            "writes=%llu write_mb=%.1f write_ms=%.3f be_stats=%llu be_opens=%llu be_reads=%llu "
-                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu",
+                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu "
+                           "wr_dir_hits=%llu wr_dir_misses=%llu",
                            s.open_resolve_ns / 1e6, s.open_stat_ns / 1e6, s.open_vfs_ns / 1e6,
                            (unsigned long long)s.open_lists, s.open_list_ns / 1e6, (unsigned long long)s.open_fails,
                            s.open_fail_ns / 1e6, (unsigned long long)s.open_writable, s.open_writable_ns / 1e6,
@@ -1457,7 +1489,8 @@ std::string Kernel::io_summary() const {
                            (unsigned long long)s.be_stats, (unsigned long long)s.be_opens, (unsigned long long)s.be_reads,
                            (unsigned long long)s.be_writes, (unsigned long long)s.be_lists,
                            (unsigned long long)s.be_list_entries, (unsigned long long)s.be_other, io_->wr_cache ? 1 : 0,
-                           (unsigned long long)s.wr_cache_hits, (unsigned long long)s.wr_cache_misses);
+                           (unsigned long long)s.wr_cache_hits, (unsigned long long)s.wr_cache_misses,
+                           (unsigned long long)s.wr_dir_hits, (unsigned long long)s.wr_dir_misses);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
