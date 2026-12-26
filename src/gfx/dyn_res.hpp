@@ -20,7 +20,7 @@ struct DynResConfig {
     double down_at = 0.95;         // step down when the window mean is above budget * down_at ...
     int down_windows = 2;          // ... for this many windows in a row
     double jump_at = 1.5;          // far over (mean above budget * jump_at): two steps at once
-    double up_at = 0.75;           // step up when the predicted cost at the next scale is below budget * up_at ...
+    double up_at = 0.75;           // (kDynResUpAt) step up when the predicted cost at the next scale is below budget * up_at ...
     int up_windows = 8;            // ... for this many windows in a row
     double cooldown_ms = 2000;     // no change sooner than this after the previous one
     double up_lockout_ms = 10000;  // after a step up undone within this time, step-ups wait this long (doubles, capped)
@@ -45,6 +45,7 @@ constexpr double kDynResGpuKneeMs = 20.0;
 // rc11b values): at a 60 fps target the GPU may use 85 % of the frame, not 95 % (0.8 ms was all that was left for what
 // the timestamps do not cover); a window at 1.5 x budget steps at once; 4 ms of fence wait per flip counts as over.
 constexpr double kDynResDownAt = 0.95, kDynResDownAt60 = 0.85, kDynResPanicAt = 1.5, kDynResFenceMs = 4.0;
+constexpr double kDynResUpAt = 0.75;   // DynResConfig::up_at's default
 inline double dyn_res_budget_ms(int fps_cap, double knee_ms = kDynResGpuKneeMs) {
     const double frame = 1000.0 / (fps_cap > 0 ? fps_cap : 60);
     return knee_ms > 0 && knee_ms < frame ? knee_ms : frame;
@@ -67,6 +68,13 @@ public:
     void set_fence_at_ms(double ms) { cfg_.fence_at_ms = ms > 0 ? ms : 0; }
     void set_down_at(double f) { cfg_.down_at = f > 0 ? f : kDynResDownAt; }
     void set_panic_at(double f) { cfg_.panic_at = f > 0 ? f : 0; }
+    void set_up_at(double f) { cfg_.up_at = f > 0 ? f : kDynResUpAt; }
+    double up_at() const { return cfg_.up_at; }
+    // rc13 cadence fix (dyn_res_cadence.hpp, opt-in): back to the floor step with clean windows, as if a change had
+    // just happened (the cooldown spaces the climb), keeping the ladder, the lockout and the time-at-scale history. For a
+    // resume after a stretch the controller was not fed (a Stable 30 pin): its own step is stale by then. True when the
+    // scale changed.
+    bool restart_at_floor(double now_ms);
     double down_at() const { return cfg_.down_at; }
     double panic_at() const { return cfg_.panic_at; }
     double fence_at_ms() const { return cfg_.fence_at_ms; }

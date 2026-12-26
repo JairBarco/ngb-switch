@@ -131,6 +131,9 @@ struct ZpackStats {
     // the host time inside zstd, and the host time readers spent in read() (blocked on the request; the worst one too).
     uint64_t reads = 0, bytes_requested = 0, bytes_physical = 0, bytes_decoded = 0;
     uint64_t decode_ns = 0, read_ns = 0, max_read_ns = 0;
+    // RC13 open cost: container headers read from the backend (header + block table + parse, on open, stat probe or
+    // base resolve) and their host time; opens and probes served by a container that was still live (no header read).
+    uint64_t header_reads = 0, header_ns = 0, live_hits = 0;
     // RC12 5.2 request table (ZpackOptions::request_states): its counters, when on.
     bool req_on = false;
     io::ReqStats req;
@@ -309,7 +312,7 @@ private:
     std::vector<std::string> deferred_errors_;
     ZpackStats st_;
     // Updated outside mu_ (decodes run unlocked): folded into stats().
-    std::atomic<uint64_t> phys_bytes_{0}, decoded_bytes_{0}, decode_ns_{0};
+    std::atomic<uint64_t> phys_bytes_{0}, decoded_bytes_{0}, decode_ns_{0}, header_reads_{0}, header_ns_{0};
     std::unique_ptr<io::RequestTable> req_;  // opt_.request_states only
 };
 

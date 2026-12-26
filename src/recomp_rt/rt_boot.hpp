@@ -191,6 +191,15 @@ struct GuestClock {
     uint64_t device_waits = 0, device_wait_timeouts = 0, device_hold_releases = 0;
 };
 GuestClock guest_clock();
+// The device-wait split for the console diag (DEV_WAIT line, RC13 C2): wall ns of device waits by DeviceWaitKind
+// (decode, flip, uber, submit, lock, reserve, idle; they sum to GuestClock::device_wait_ns), and, with
+// NGB_PUSHER_CPU_TIME=1, the wall and thread CPU ns of the pusher's chunks (cpu_time false = both 0). Any thread.
+struct DevWaitSplit {
+    int64_t kind_ns[kDevWaitKinds] = {};
+    bool cpu_time = false;
+    uint64_t run_wall_ns = 0, run_cpu_ns = 0;
+};
+DevWaitSplit dev_wait_split();
 // ADR 0040: the game-speed controller's counters (racy reads; zeros when off or before the boot). frames: guest flips
 // it saw; ticks: logic ticks those frames ran; ticks_now: ticks per frame in effect.
 void game_speed_counters(uint64_t* frames, uint64_t* ticks, uint32_t* ticks_now);
