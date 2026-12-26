@@ -249,7 +249,9 @@ public:
         uint64_t be_stats = 0, be_opens = 0, be_reads = 0, be_writes = 0, be_lists = 0, be_list_entries = 0, be_other = 0;
         uint64_t be_name_lists = 0;  // of be_lists: name-only listings (IVfs::list_names)
         uint64_t opf_warms = 0;      // open-sequence prefetch: paths handed to the zpack layer to warm
-        uint64_t wr_cache_hits = 0, wr_cache_misses = 0, wr_dir_hits = 0, wr_dir_misses = 0;  // NGB_IO_WR_CACHE lookups (listings, drive roots, shadow checks)
+        // NGB_IO_WR_CACHE lookups: listings, drive roots and shadow checks; NtQueryDirectoryFile listings; create_file stats
+        uint64_t wr_cache_hits = 0, wr_cache_misses = 0, wr_dir_hits = 0, wr_dir_misses = 0;
+        uint64_t wr_stat_hits = 0, wr_stat_misses = 0;
         uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;

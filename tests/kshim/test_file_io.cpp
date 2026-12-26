@@ -790,6 +790,7 @@ TEST(wr_cache_is_invisible_to_the_guest_and_saves_backend_calls) {
     const Kernel::IoStats a = off.k.io_stats(), b = on.k.io_stats();
     CHECK(a.wr_cache_hits == 0 && b.wr_cache_hits > 0);
     CHECK(a.wr_dir_hits == 0 && b.wr_dir_hits >= 2);  // the repeated z:\ listings
+    CHECK(a.wr_stat_hits == 0 && b.wr_stat_hits > 0);  // repeated opens of a.afs and of absent names
     CHECK(off.t.find("entry a.afs 18") != std::string::npos);  // the grown size reached the listing
     CHECK(b.be_stats < a.be_stats && b.be_lists < a.be_lists);
     CHECK(b.be_opens == a.be_opens && b.be_reads == a.be_reads && b.be_writes == a.be_writes);
