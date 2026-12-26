@@ -720,6 +720,7 @@ struct WrEnv : FileEnv {
         k.NtClose(d);
     }
     explicit WrEnv(bool cache) : FileEnv(cfg(cache)) {}
+    explicit WrEnv(const KernelConfig& c) : FileEnv(c) {}
 };
 
 void wr_script(WrEnv& e) {
@@ -819,4 +820,23 @@ TEST(wr_cache_env_flag_turns_it_on) {
     h = e.op("\\??\\Z:\\", R, fa::OPEN, fa::DIRECTORY_FILE);
     if (h) e.k.NtClose(h);
     CHECK(e.k.io_stats().wr_cache_hits > 0);
+}
+
+// RC13 NGB_IO_FAST_LIST: name resolution by names only changes nothing the guest sees (the WrEnv script, both
+// caches off, plus game-tree opens) and lists without the per-entry data.
+TEST(fast_list_is_invisible_to_the_guest) {
+    KernelConfig cf = WrEnv::cfg(false);
+    cf.io_fast_list = true;
+    WrEnv off(false), on(cf);
+    for (WrEnv* e : {&off, &on}) {
+        wr_script(*e);
+        e->read("\\Device\\CdRom0\\media\\STAGE1.DAT");
+        e->read("\\Device\\CdRom0\\Media\\nothing.dat");
+        e->list("\\Device\\CdRom0\\Media");
+    }
+    CHECK(!off.t.empty() && off.t == on.t);
+    CHECK(off.t.find("bytes xxxx") != std::string::npos);  // the case-variant game file was found and read
+    CHECK(off.k.io_stats().be_name_lists == 0 && on.k.io_stats().be_name_lists > 0);
+    CHECK(on.k.io_stats().be_list_entries < off.k.io_stats().be_list_entries);
+    CHECK(on.k.io_summary().find(" fast_list=1 ") != std::string::npos);
 }

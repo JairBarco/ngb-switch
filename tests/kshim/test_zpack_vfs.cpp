@@ -888,3 +888,19 @@ TEST(header_keep_makes_reopen_a_live_hit_with_identical_bytes) {
     for (int i = 0; i < 3; ++i) CHECK(read_all(l, "sd/game/f" + std::to_string(i) + ".bin") == data[i]);
     CHECK(l.stats().header_reads == 3 && l.stats().live_hits == 3);
 }
+
+// RC13 NGB_IO_FAST_LIST: a name-only listing of the game tree probes nothing (the list_dir probe opened and read the
+// header of every container: 217 in the console's game/ at boot).
+TEST(list_names_probes_no_container) {
+    CountingVfs inner;
+    Diag diag;
+    diag.sink = [](Sev, const std::string&) {};
+    ZpackVfs z(inner, {"sd/game"}, 8, &diag);
+    for (int i = 0; i < 10; ++i) inner.mem.put_file("sd/game/c" + std::to_string(i) + ".bin", zt::pack(zt::synth(9000, 'c'), 3));
+    std::vector<std::string> n;
+    CHECK(z.list_names("sd/game", n) == VfsError::Ok && n.size() == 10);
+    CHECK(inner.opens == 0 && inner.reads == 0 && z.stats().header_reads == 0);
+    std::vector<VfsEntry> e;
+    CHECK(z.list_dir("sd/game", e) == VfsError::Ok && e.size() == 10 && z.stats().header_reads == 10);
+    for (size_t i = 0; i < e.size(); ++i) CHECK(e[i].name == n[i]);
+}

@@ -207,6 +207,19 @@ VfsError PosixVfs::list_dir(const std::string& path, std::vector<VfsEntry>& out)
     return VfsError::Ok;
 }
 
+VfsError PosixVfs::list_names(const std::string& path, std::vector<std::string>& out) {
+    DIR* d = ::opendir(path.c_str());
+    if (!d) return from_errno(errno);
+    out.clear();
+    while (const dirent* e = ::readdir(d)) {
+        const std::string n = e->d_name;
+        if (n == "." || n == "..") continue;
+        out.push_back(n);
+    }
+    ::closedir(d);
+    return VfsError::Ok;
+}
+
 uint64_t PosixVfs::free_bytes(const std::string& path) {
     struct statvfs v;
     if (::statvfs(path.c_str(), &v) != 0) return 0;

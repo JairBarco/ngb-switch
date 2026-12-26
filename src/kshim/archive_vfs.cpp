@@ -330,6 +330,12 @@ VfsError ArchiveVfs::rename(const std::string& from, const std::string& to) {
     return (rel_of(from, a) || rel_of(to, b)) ? VfsError::ReadOnly : inner_.rename(from, to);
 }
 
+VfsError ArchiveVfs::list_names(const std::string& path, std::vector<std::string>& out) {
+    std::string rel;
+    if (!rel_of(path, rel)) return inner_.list_names(path, out);
+    return IVfs::list_names(path, out);  // the archive's own folders: list_dir is in memory already
+}
+
 VfsError ArchiveVfs::list_dir(const std::string& path, std::vector<VfsEntry>& out) {
     std::string rel;
     if (!rel_of(path, rel)) return inner_.list_dir(path, out);

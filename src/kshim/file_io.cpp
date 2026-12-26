@@ -58,7 +58,7 @@ namespace {
 class CountingBackend final : public IVfs {
 public:
     explicit CountingBackend(IVfs& v) : v_(v) {}
-    std::atomic<uint64_t> stats{0}, opens{0}, reads{0}, writes{0}, lists{0}, list_entries{0}, other{0};
+    std::atomic<uint64_t> stats{0}, opens{0}, reads{0}, writes{0}, lists{0}, list_entries{0}, other{0}, name_lists{0};
     // Calls that may add, remove or rename a name (mkdir, remove, rename, an open that may create or truncate), bumped
     // before the call: a cache of names filled under generation g is valid while this still reads g.
     std::atomic<uint64_t> mutations{0};
@@ -89,6 +89,9 @@ public:
         const VfsError e = v_.list_dir(p, o);
         if (e == VfsError::Ok) list_entries.fetch_add(o.size(), std::memory_order_relaxed);
         return e;
+    }
+    VfsError list_names(const std::string& p, std::vector<std::string>& o) override {
+        return bump(lists), bump(name_lists), v_.list_names(p, o);
     }
     uint64_t free_bytes(const std::string& p) override { return bump(other), v_.free_bytes(p); }
     uint64_t total_bytes(const std::string& p) override { return bump(other), v_.total_bytes(p); }
@@ -324,14 +327,16 @@ struct Resolved {
 
 
 // Counts the listings that reach the VFS (diagnostic: the open-cost split in the IO line).
+// NGB_IO_FAST_LIST (`names_only`): asks the VFS for names only (IVfs::list_names), same names in the same order.
 struct CountingLister final : platform::IDirLister {
-    platform::IDirLister& inner;
+    IVfs& inner;
     uint64_t& n;
     uint64_t& ns;
-    CountingLister(platform::IDirLister& i, uint64_t& count, uint64_t& time) : inner(i), n(count), ns(time) {}
+    bool names_only;
+    CountingLister(IVfs& i, uint64_t& count, uint64_t& time, bool fast) : inner(i), n(count), ns(time), names_only(fast) {}
     bool list(const std::string& dir, std::vector<std::string>& names) override {
         const int64_t t0 = steady_ns_io();
-        const bool ok = inner.list(dir, names);
+        const bool ok = names_only ? inner.list_names(dir, names) == VfsError::Ok : inner.list(dir, names);
         ++n;
         ns += static_cast<uint64_t>(steady_ns_io() - t0);
         return ok;
@@ -364,7 +369,7 @@ struct FileOps {
         r.drive_root = (m.drive == platform::Drive::D && !k.cfg.roots.game_dir.empty()) ? k.cfg.roots.game_dir
                                                                                          : root + "/" + m.host_dir_prefix;
         // The game tree (read-only drive) goes through the listing cache; writable drives always list afresh.
-        CountingLister counted(k.vfs, r.lists, r.list_ns);
+        CountingLister counted(k.vfs, r.lists, r.list_ns, k.cfg.io_fast_list);
         struct CachedLister final : platform::IDirLister {
             Kernel& k;
             platform::IDirLister& miss;
@@ -1201,6 +1206,7 @@ public:
     VfsError remove(const std::string& p) override { NGB_LOCKED(v_.remove(p)); }
     VfsError rename(const std::string& a, const std::string& b) override { NGB_LOCKED(v_.rename(a, b)); }
     VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override { NGB_LOCKED(v_.list_dir(p, o)); }
+    VfsError list_names(const std::string& p, std::vector<std::string>& o) override { NGB_LOCKED(v_.list_names(p, o)); }
     uint64_t free_bytes(const std::string& p) override { NGB_LOCKED(v_.free_bytes(p)); }
     uint64_t total_bytes(const std::string& p) override { NGB_LOCKED(v_.total_bytes(p)); }
 #undef NGB_LOCKED
@@ -1254,6 +1260,7 @@ void apply_io_env(KernelConfig& c) {
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_flag("NGB_IO_WR_CACHE", c.io_wr_cache);
+    env_flag("NGB_IO_FAST_LIST", c.io_fast_list);
     env_u32("NGB_IO_HDR_KEEP", c.io_hdr_keep);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
     env_str("NGB_IO_PREFETCH_LIST", c.io_prefetch_list);
@@ -1449,6 +1456,7 @@ Kernel::IoStats Kernel::io_stats() const {
         s.be_lists = be->lists.load(std::memory_order_relaxed);
         s.be_list_entries = be->list_entries.load(std::memory_order_relaxed);
         s.be_other = be->other.load(std::memory_order_relaxed);
+        s.be_name_lists = be->name_lists.load(std::memory_order_relaxed);
     }
     {
         std::lock_guard<std::mutex> d(io_->dir_mu);
@@ -1484,7 +1492,7 @@ std::string Kernel::io_summary() const {
                            "open_fails=%llu open_fail_ms=%.3f open_wr=%llu open_wr_ms=%.3f query_dirs=%llu "
                            "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f "
                            "writes=%llu write_mb=%.1f write_ms=%.3f be_stats=%llu be_opens=%llu be_reads=%llu "
-                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu "
+                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu fast_list=%d be_name_lists=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu "
                            "wr_dir_hits=%llu wr_dir_misses=%llu",
                            s.open_resolve_ns / 1e6, s.open_stat_ns / 1e6, s.open_vfs_ns / 1e6,
                            (unsigned long long)s.open_lists, s.open_list_ns / 1e6, (unsigned long long)s.open_fails,
@@ -1494,7 +1502,8 @@ std::string Kernel::io_summary() const {
                            (unsigned long long)s.writes, s.write_bytes / 1048576.0, s.write_ns / 1e6,
                            (unsigned long long)s.be_stats, (unsigned long long)s.be_opens, (unsigned long long)s.be_reads,
                            (unsigned long long)s.be_writes, (unsigned long long)s.be_lists,
-                           (unsigned long long)s.be_list_entries, (unsigned long long)s.be_other, io_->wr_cache ? 1 : 0,
+                           (unsigned long long)s.be_list_entries, (unsigned long long)s.be_other, cfg.io_fast_list ? 1 : 0,
+                           (unsigned long long)s.be_name_lists, io_->wr_cache ? 1 : 0,
                            (unsigned long long)s.wr_cache_hits, (unsigned long long)s.wr_cache_misses,
                            (unsigned long long)s.wr_dir_hits, (unsigned long long)s.wr_dir_misses);
 #if defined(NGB_HAVE_ZSTD)
