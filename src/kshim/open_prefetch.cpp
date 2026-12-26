@@ -39,7 +39,7 @@ std::string OpenPrefetch::normalize_path(const std::string& path, const std::str
 }
 
 bool OpenPrefetch::enabled_from_env() {
-    const char* e = std::getenv("NGB_IO_PREFETCH");
+    const char* e = std::getenv("NGB_IO_OPEN_PREFETCH");
     return e && *e && *e != '0';
 }
 
