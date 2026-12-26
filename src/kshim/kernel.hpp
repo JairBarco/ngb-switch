@@ -99,6 +99,9 @@ struct KernelConfig {
     bool io_prefetch = true;        // zpack read-ahead on the I/O worker (sequential + recorded list)
     bool io_zpack_legacy = false;   // zpack as before (m): 1 MiB cache, no hot tier, no worker (A/B baseline)
     uint32_t io_cache_mb = 16, io_hot_mb = 4;  // decoded-block cache tiers (general, small files)
+    // RC13 (NGB_IO_WR_CACHE): cache the names resolution learns on the cache drives (X: Y: Z: C:) until the next
+    // name-changing call through the I/O stack (file_io.cpp IoState::wr_cache). Off by default.
+    bool io_wr_cache = false;
     uint32_t io_readahead_blocks = 4;          // sequential read-ahead base window (doubles up to 4x)
     bool io_prefetch_learn = true;  // record the first-touch order of demand reads and write the list (NGB_IO_PREFETCH_LEARN=0 off)
     std::string io_prefetch_list;   // recorded prefetch list; "" = <root>/ngb-io-prefetch.txt when present
@@ -232,6 +235,7 @@ public:
         // Calls into the host backend (below zpack; on the console each is one or more FS IPCs: romfs for the game tree,
         // sdmc for saves/ and cache/). list_entries = entries the backend's listings returned (the POSIX backend stats each).
         uint64_t be_stats = 0, be_opens = 0, be_reads = 0, be_writes = 0, be_lists = 0, be_list_entries = 0, be_other = 0;
+        uint64_t wr_cache_hits = 0, wr_cache_misses = 0;  // NGB_IO_WR_CACHE lookups (listings, drive roots, shadow checks)
         uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
