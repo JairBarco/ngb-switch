@@ -67,6 +67,7 @@
 #include "nv_renderer.hpp"
 #include "effective_state.hpp"
 #include "dyn_res.hpp"
+#include "dyn_res_cadence.hpp"
 #include "movie_cap.hpp"
 #include "cadence_follow.hpp"
 #include "present_scheduler.hpp"
@@ -1608,6 +1609,10 @@ int main(int argc, char** argv) {
     int movie_fsr_logged = -1;
     std::string fsr_failure;   // set once when the compositor's FSR objects failed (linear from then on)
     gfx::DynResController dyn_res;
+    // rc13 fix 2 (gfx/dyn_res_cadence.hpp, opt-in NGB_DYN_RES_CADENCE): restart at the floor after a Stable 30 pin, and a
+    // budget that follows the game's ticks per frame. Off: never touches dyn_res.
+    gfx::DynResCadence dyn_cadence;
+    double dyn_plan_budget = 16.7;
     gfx::NvQuality quality_base;
     // Stable 30 (settings v16 `stable30`, opt-in; NGB_STABLE30=1 / =0 in ngb-env.txt forces it): a graded controller on the
     // measured game-frame time (gfx::Stable30Controller). While gameplay frames miss the 30 fps slot it steps the
@@ -1658,6 +1663,7 @@ int main(int argc, char** argv) {
             const gfx::DynResPlan plan = gfx::dyn_res_plan_for(g, dyn_res_knee, dyn_res_legacy, dyn_res_headroom);
             dyn_res.reset(plan.ceiling, plan.floor, plan.start);
             dyn_res.set_budget_ms(plan.budget_ms);
+            dyn_plan_budget = plan.budget_ms;
             dyn_res.set_fence_at_ms(dyn_res_legacy ? 0.0 : dyn_res_fence);
             dyn_res.set_down_at(plan.down_at);
             dyn_res.set_panic_at(plan.panic_at);
@@ -2592,6 +2598,12 @@ int main(int argc, char** argv) {
                     if (dyn_res_on && rp.valid && rp.flips > dyn_prev.flips && dyn_prev.at_ms && !s30_holds && !movie_binds) {
                         const double gpu = (rp.gpu_us - dyn_prev.gpu_us) / 1000.0 / static_cast<double>(rp.flips - dyn_prev.flips);
                         const double fence = (rp.fence_ns - dyn_prev.fence_ns) / 1e6 / static_cast<double>(rp.flips - dyn_prev.flips);
+                        if (dyn_cadence.on()) {   // rc13 fix 2 (b): the budget of the game's own cadence
+                            unsigned long long gcf = 0, gct = 0;
+                            unsigned gcn = 1;
+                            ngb_boot_game_speed(&gcf, &gct, &gcn);
+                            dyn_cadence.apply(dyn_res, dyn_plan_budget, gcn);
+                        }
                         if (dyn_res.feed(gpu, static_cast<double>(t), fence)) {
                             const gfx::NvQuality q = quality_now();
                             frames.set_quality(q);
@@ -2839,6 +2851,8 @@ int main(int argc, char** argv) {
             }
             const int s30_before = stable30.level(), s30_reverts = stable30.reverts();
             if (stable30.tick(static_cast<double>(s30_now) / 1e6)) {
+                // rc13 fix 2 (a), opt-in: the pin released, dynamic resolution climbs from its floor (not its stale step).
+                if (dyn_res_on) dyn_cadence.on_stable30_step(s30_before, stable30.level(), dyn_res, static_cast<double>(now_ms()));
                 const gfx::NvQuality q = quality_now();
                 frames.set_quality(q);
                 char sb[512];
