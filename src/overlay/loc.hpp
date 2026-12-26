@@ -56,6 +56,8 @@ namespace ngb::overlay {
     X(CameraSens, "Camera sensitivity", "Sensibilidad de cámara") \
     X(InvertY, "Invert camera Y", "Invertir cámara en Y") \
     X(InfoClocks, "Clocks", "Relojes") \
+    X(InfoClockMgr, "Clock manager", "Gestor de relojes") \
+    X(InfoClockMgrHeld, "{0} holds {1}; ngb's overclock can't raise it", "{0} mantiene {1}; el overclock de ngb no puede subirlo") \
     X(InfoGameSpeed, "Game speed", "Velocidad del juego") \
     X(InfoGameSpeedAuto, "60 / 30 lock", "60 / 30 fijo") \
     X(InfoGameSpeedAutoWhy, "60 when light scenes allow, 30 locked otherwise", "60 si la escena es ligera; si no, fijo a 30") \

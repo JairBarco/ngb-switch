@@ -209,6 +209,10 @@ public:
     // OC-2: the overclock line for the Info page, from the controller's read-back ("overclock active: CPU 1428 MHz, GPU 614 MHz",
     // "overclock failed rc=..."). Technical text, not localised; empty = the nominal "stock" / "overclock <profile>" text.
     void set_overclock_status(std::string s) { oc_status_ = std::move(s); }
+    // RC15: an external clock manager (sys-clk) holds clocks ngb's overclock can't raise: its name and "GPU 614 MHz, CPU 1785 MHz".
+    // Empty `held` = no note. The Info page shows one extra row.
+    void set_ext_clocks(std::string who, std::string held) { ext_who_ = std::move(who); ext_held_ = std::move(held); }
+    const std::string& ext_clocks_held() const { return ext_held_; }
     // The cheats of the detected disc (empty: none for this version). The front end calls it once the disc is known.
     void set_cheat_rows(std::vector<CheatText> rows) { cheat_rows_ = std::move(rows); if (cheat_rows_.size() > kMaxCheatRows) cheat_rows_.resize(kMaxCheatRows); }
     bool cheats_master() const { return cheats_master_; }
@@ -295,6 +299,7 @@ private:
     std::string status_;
     std::string notice_;
     std::string oc_status_;
+    std::string ext_who_, ext_held_;
     int notice_left_ms_ = 0;
     std::string build_id_;
     int status_left_ms_ = 0;

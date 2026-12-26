@@ -87,15 +87,16 @@ void OverclockController::plan(OverclockProfile p, OpMode mode, uint32_t out[kCl
         uint32_t t = 0;
         int n_num = num, n_den = den;
         if (i == 2) { n_den = 2; n_num = p == OverclockProfile::Mild ? 0 : p == OverclockProfile::Boosted ? 1 : 2; }   // memory: none / half / top
-        if (have_list) t = ladder_pick(rates, d_[i].stock, cap_hz[i], n_num, n_den);
+        const uint32_t floor_hz = std::max(d_[i].stock, d_[i].ext_floor);   // RC15: never plan under what a manager holds
+        if (have_list) t = ladder_pick(rates, floor_hz, cap_hz[i], n_num, n_den);
         else t = tab_hz[i];
         if (i == 2 && !have_list) t = 0;   // no list, no memory change
         out[i] = t;
         if (p != OverclockProfile::Off) {
             uint32_t above = 0;
-            for (uint32_t r : rates) if (r > d_[i].stock && r <= cap_hz[i]) ++above;
+            for (uint32_t r : rates) if (r > floor_hz && r <= cap_hz[i]) ++above;
             events_.push_back(std::string("OC_PLAN profile=") + e.name + " dom=" + kDomName[i] + " source=" + (have_list ? "rates" : "table") +
-                              " stock_mhz=" + mhz_str(d_[i].stock) + " rungs_above=" + std::to_string(above) + " cap_mhz=" + mhz_str(cap_hz[i]) +
+                              " stock_mhz=" + mhz_str(d_[i].stock) + " floor_mhz=" + mhz_str(floor_hz) + " rungs_above=" + std::to_string(above) + " cap_mhz=" + mhz_str(cap_hz[i]) +
                               " target_mhz=" + (t ? mhz_str(t) : std::string("-")));
         }
     }
@@ -300,6 +301,14 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
     have_hw_ = be_.hardware(&hw_);
     for (Dom& d : d_) { d.clamp = 0; d.clamp_logged = false; }
     ext_held_gpu_ = 0;
+    // RC15: with an external manager (sys-clk) the clocks may already sit above the official stock. Where none of our own changes
+    // is applied the reading is that manager's: it is the floor (replaced at each selection, so a lowered manager profile lowers it).
+    for (int i = 0; i < kClockDomains; ++i) {
+        Dom& d = d_[i];
+        if (d.changed) continue;   // our own rate is on the clock: keep the floor measured before it
+        uint32_t cur = 0;
+        d.ext_floor = ext_found_ && !(i == 2 && d.stock == 0) && be_.get_hz(kDoms[i], &cur) && cur != 0 && above(cur, d.stock) ? cur : 0;
+    }
     uint32_t t[kClockDomains];
     plan(p, mode, t);
     bool failed = false;
@@ -309,8 +318,9 @@ bool OverclockController::select(OverclockProfile p, OpMode mode, std::string* e
         if (i == 2 && d.stock == 0) continue;
         // Never below the stock reading: a target under it leaves that clock alone (it goes back to stock if a previous
         // profile had raised it).
-        const uint32_t want = std::max(t[i], d.stock);
-        if (want != d.stock || d.changed) {
+        const uint32_t floor_hz = std::max(d.stock, d.ext_floor);
+        const uint32_t want = std::max(t[i], floor_hz);
+        if (want != floor_hz || d.changed) {
             if (!apply(i, want)) failed = true;
         } else {
             d.applied = want;
@@ -346,6 +356,7 @@ bool OverclockController::on_mode_change(OpMode m) {
         if (d_[i].changed && be_.get_hz(kDoms[i], &now) && now == d_[i].applied)
             be_.set_hz(kDoms[i], base_.valid() && base_.hz[i] ? base_.hz[i] : d_[i].stock);
         d_[i].changed = false;
+        d_[i].ext_floor = 0;   // the system reconfigured its clocks: measured again at the selection below
     }
     have_stock_ = false;
     active_ = OverclockProfile::Off;
@@ -422,6 +433,7 @@ bool OverclockController::verify(OpMode mode) {
         note_revert(kDomName[i], d.applied, cur[i], sn, have_sn);
         if (i == 1 && ext_found_ && cur[i] < d.target) ext_held_gpu_ = cur[i];   // what the other manager keeps putting back
         if (!base_.valid() || base_.hz[i] == 0) d.stock = cur[i];   // with the official baseline the stock stays put (rc10.1)
+        if (ext_found_ && cur[i] > d.applied && above(cur[i], d.stock)) d.ext_floor = std::max(d.ext_floor, cur[i]);   // moved UP by the manager
         uint32_t tgt = d.target;
         if (d.clamp != 0 && tgt > d.clamp) tgt = d.clamp;
         const uint32_t want = std::max(tgt, cur[i]);
@@ -459,6 +471,9 @@ OverclockStatus OverclockController::status() const {
     if (ext_found_) { s.ext_name = ext_.name; s.ext_api = ext_.api; }
     s.charging = charging_;
     s.ext_held_gpu = ext_held_gpu_;
+    s.ext_floor_cpu = d_[0].ext_floor;
+    s.ext_floor_gpu = d_[1].ext_floor;
+    s.ext_floor_emc = d_[2].ext_floor;
     s.handheld = handheld_;
     return s;
 }
@@ -469,6 +484,15 @@ std::string overclock_ext_cap_text(const std::string& who, uint32_t gpu_hz, bool
     const std::string where = !handheld ? "" : charging ? " (handheld, not the official charger)" : " (handheld on battery)";
     return "GPU capped at " + std::to_string((gpu_hz + 500000u) / 1000000u) + " MHz by " + who + where +
            ": use the official charger or change the " + who + " settings";
+}
+
+std::string overclock_ext_hold_text(const OverclockStatus& s) {
+    if (s.ext_name.empty() || s.profile == OverclockProfile::Off) return std::string();
+    auto mhz = [](uint32_t hz) { return std::to_string((hz + 500000u) / 1000000u); };
+    std::string out;
+    if (const uint32_t g = s.ext_cap_gpu()) out = "GPU " + mhz(g) + " MHz";
+    if (const uint32_t c = s.ext_hold_cpu()) out += (out.empty() ? "" : ", ") + std::string("CPU ") + mhz(c) + " MHz";
+    return out;
 }
 
 std::string overclock_status_text(const OverclockStatus& s) {

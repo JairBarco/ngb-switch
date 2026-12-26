@@ -178,6 +178,11 @@ struct OverclockStatus {
     bool charging = false;                     // at the last sensor read (sys-clk's handheld cap depends on it)
     bool handheld = false;                     // the mode of the last select
     uint32_t ext_held_gpu = 0;                 // the GPU rate found in place of ours at the last revert, with a manager present
+    // RC15: the rate an external manager already holds per domain above the official stock (0 = none seen). The planner treats it as
+    // the stock it must not go below: Boosted never targets a rate under it, and a profile with no rung above it leaves the clock alone.
+    uint32_t ext_floor_cpu = 0, ext_floor_gpu = 0, ext_floor_emc = 0;
+    // The manager keeps the CPU above anything this profile would set (Info page note). 0 = not held / no manager / profile off.
+    uint32_t ext_hold_cpu() const { return !ext_name.empty() && profile != OverclockProfile::Off && ext_floor_cpu != 0 ? ext_floor_cpu : 0; }
     // Another clock manager holds the GPU under the target (sys-clk's cap): the rate it puts back, 0 = not capped by it.
     uint32_t ext_cap_gpu() const { return !ext_name.empty() && profile != OverclockProfile::Off && ext_held_gpu != 0 && ext_held_gpu < target_gpu ? ext_held_gpu : 0; }
     bool holds() const { return eff_cpu >= target_cpu && eff_gpu >= target_gpu && eff_cpu != 0; }
@@ -187,6 +192,9 @@ struct OverclockStatus {
 std::string overclock_status_text(const OverclockStatus& s);
 // "GPU capped at 614 MHz by sys-clk (handheld on battery): use the official charger or change the sys-clk settings".
 std::string overclock_ext_cap_text(const std::string& who, uint32_t gpu_hz, bool handheld, bool charging);
+// RC15, Info page: the domains an external clock manager holds that ngb's overclock can't raise, "GPU 614 MHz, CPU 1785 MHz"
+// (only the held ones); empty when no manager is found, the profile is Off, or nothing is held. Technical text, not localised.
+std::string overclock_ext_hold_text(const OverclockStatus& s);
 
 // rc11b: OC_SAMPLE, one diag line a minute while the game runs (always on, overclock or not), so a console log shows whether
 // something outside the game (the OS, another clock tool) moves the clocks during play.
@@ -298,6 +306,7 @@ private:
         uint32_t eff = 0;         // last read-back
         uint32_t target = 0;      // the profile's target (0 = untouched)
         uint32_t clamp = 0;       // highest rate the OS honoured when we asked for more
+        uint32_t ext_floor = 0;   // RC15: the highest rate an external manager (sys-clk) holds above stock while none of ours is applied
         bool changed = false;
         bool clamp_logged = false;
     };

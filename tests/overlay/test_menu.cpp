@@ -1230,6 +1230,21 @@ TEST(info_page_shows_the_effective_rows_when_given) {
     CHECK(value_ok);
 }
 
+// RC15: an external clock manager that holds clocks ngb's overclock can't raise gets one Info row; none, no row.
+TEST(rc15_info_page_notes_clocks_held_by_sys_clk) {
+    Menu m = make(Settings(), OperationMode::Handheld);
+    auto row = [&](const char* label) -> std::string {
+        for (const ItemView& v : m.items(Page::Info))
+            if (v.label == label) return v.value;
+        return "<none>";
+    };
+    CHECK(row("Clock manager") == "<none>");
+    m.set_ext_clocks("sys-clk", "GPU 614 MHz, CPU 1785 MHz");
+    CHECK(row("Clock manager") == "sys-clk holds GPU 614 MHz, CPU 1785 MHz; ngb's overclock can't raise it");
+    m.set_ext_clocks("sys-clk", "");
+    CHECK(row("Clock manager") == "<none>");
+}
+
 TEST(rc10_1_info_page_explains_the_game_speed_cadence) {
     auto label_of = [](const std::vector<ItemView>& v, const std::string& label) -> const ItemView* {
         for (const ItemView& i : v) if (i.label == label) return &i;

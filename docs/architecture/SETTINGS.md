@@ -222,7 +222,7 @@ game starts. Optimising for a stable 30-60 fps at stock clocks stays the priorit
   runs now and at or below the ceiling (CPU docked 2295 / handheld 2091, GPU 921.6 both modes, EMC 2131.2 on a Mariko and 1600 on anything else
   or unknown). Mild is the rung a third of the way up, Boosted two thirds, Max the top rung (EMC: Mild untouched, Boosted half way, Max top).
   Only listed rates are ever requested, so a CPU above 1785 MHz is asked for only if the list contains it. Each choice is logged as
-  `OC_PLAN profile= dom= source=rates|table stock_mhz= rungs_above= cap_mhz= target_mhz=`.
+  `OC_PLAN profile= dom= source=rates|table stock_mhz= floor_mhz= rungs_above= cap_mhz= target_mhz=`.
 
   OC-2 (2026-12-18): the first table (handheld Mild GPU 384, Boosted 460.8 MHz) sat at or below the rates the system holds in
   application mode, and the controller never lowers a clock, so on a console (firmware 23.5.0, handheld) selecting a profile changed
