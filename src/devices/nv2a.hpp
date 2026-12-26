@@ -203,13 +203,32 @@ class MethodRecorder final : public MethodSink {
 public:
     static constexpr unsigned kRing = 256;
     void method(const Nv2aMethod& m) override { record(m); }
+    // A run of methods in one update (RC13 C1 follow-up): the same state as record() on each in turn. Only the last
+    // kRing methods reach the ring, the per-subchannel and Kelvin counts are summed in locals, and the distinct-method
+    // bitmap is set without a branch (distinct_methods() counts its bits when read, diagnostics only).
     void methods(const Nv2aMethod* m, std::size_t n) override {
-        for (std::size_t i = 0; i < n; ++i) record(m[i]);
+        if (n == 0) return;
+        const std::size_t first = n > kRing ? n - kRing : 0;
+        for (std::size_t i = first; i < n; ++i) ring_[(total_ + i) % kRing] = m[i];
+        uint64_t sub[8] = {}, kel = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            ++sub[m[i].subchannel & 7];
+            kel += m[i].grclass == nv2a::kKelvin;
+            const uint32_t k = (m[i].method >> 2) & 0x7FF;
+            seen_[k >> 5] |= 1u << (k & 31);
+        }
+        for (unsigned s = 0; s < 8; ++s) per_subch_[s] += sub[s];
+        kelvin_ += kel;
+        total_ += n;
     }
     uint64_t total() const { return total_; }
     uint64_t kelvin() const { return kelvin_; }
     uint64_t subchannel(unsigned s) const { return per_subch_[s & 7]; }
-    unsigned distinct_methods() const { return distinct_; }
+    unsigned distinct_methods() const {
+        unsigned d = 0;
+        for (uint32_t w : seen_) d += unsigned(__builtin_popcount(w));
+        return d;
+    }
     // k-th most recent (0 = newest); valid for k < min(total, kRing).
     const Nv2aMethod& recent(unsigned k) const { return ring_[(total_ - 1 - k) % kRing]; }
 
@@ -220,15 +239,11 @@ private:
         ++per_subch_[m.subchannel & 7];
         if (m.grclass == nv2a::kKelvin) ++kelvin_;
         const uint32_t i = (m.method >> 2) & 0x7FF;
-        if (!(seen_[i >> 5] & (1u << (i & 31)))) {
-            seen_[i >> 5] |= 1u << (i & 31);
-            ++distinct_;
-        }
+        seen_[i >> 5] |= 1u << (i & 31);
     }
     Nv2aMethod ring_[kRing] = {};
     uint64_t total_ = 0, kelvin_ = 0, per_subch_[8] = {};
     uint32_t seen_[64] = {};
-    unsigned distinct_ = 0;
 };
 
 class Nv2a;
