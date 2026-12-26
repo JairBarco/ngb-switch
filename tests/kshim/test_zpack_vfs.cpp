@@ -920,6 +920,10 @@ TEST(warm_prepares_a_container_without_changing_its_bytes) {
     e.worker.wait_idle();
     const ZpackStats s0 = e.z.stats();
     CHECK(s0.warm_requests == 2 && s0.header_reads == 2);  // w.bin and plain.bin (read and found plain)
+    e.z.warm("sd/game/plain.bin", 1);  // known plain now, and w.bin is kept: neither is read again
+    e.z.warm("sd/game/w.bin", 1);
+    e.worker.wait_idle();
+    CHECK(e.z.stats().warm_requests == 2 && e.z.stats().header_reads == 2);
     const IVfs::Fd fd = e.open("sd/game/w.bin");
     const ZpackStats s1 = e.z.stats();
     CHECK(s1.header_reads == s0.header_reads && s1.live_hits == s0.live_hits + 1);
