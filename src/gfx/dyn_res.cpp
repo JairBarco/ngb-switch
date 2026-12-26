@@ -34,6 +34,18 @@ void DynResController::reset(double ceiling, double floor_scale, double start) {
     last_was_up_ = false;
 }
 
+bool DynResController::restart_at_floor(double now_ms) {
+    if (steps_.empty()) return false;
+    const std::size_t before = idx_;
+    idx_ = steps_.size() - 1;
+    over_ = under_ = 0;
+    last_change_ = now_ms;
+    last_was_up_ = false;
+    if (idx_ == before) return false;
+    ++changes_;
+    return true;
+}
+
 double DynResController::time_at_ms(double scale) const {
     for (const auto& e : time_at_)
         if (std::fabs(e.first - scale) < 1e-6) return e.second;
