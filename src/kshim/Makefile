@@ -9,7 +9,7 @@ BUILD ?= build
 T := ../../tests/kshim
 P := ../platform
 
-LIB_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
+LIB_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp open_prefetch.cpp ke.cpp rtl.cpp \
            hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp posix_vfs.cpp archive_vfs.cpp xbe_image.cpp
 LIB_HDR := $(wildcard *.hpp) sched_iface.h exports.def $(P)/path_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC)) $(BUILD)/obj/path_map.o

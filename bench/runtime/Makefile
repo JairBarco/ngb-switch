@@ -13,7 +13,7 @@ ROUNDS ?= 7
 K := ../../src/kshim
 P := ../../src/platform
 PF := ../../src/perf
-KSRC := $(addprefix $(K)/,diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp \
+KSRC := $(addprefix $(K)/,diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp open_prefetch.cpp \
         ke.cpp rtl.cpp hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp) $(P)/path_map.cpp
 ASRC := $(addprefix $(P)/,audio_mixer.cpp audio_resample.cpp audio_ring.cpp adpcm_xbox.cpp)
 INC := -I$(K) -I$(P) -I$(PF) -I.

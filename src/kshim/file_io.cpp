@@ -24,6 +24,7 @@
 #include <unordered_set>
 
 #include "kernel.hpp"
+#include "open_prefetch.hpp"
 #include "wait_watch.hpp"
 #if defined(NGB_HAVE_ZSTD)
 #include "zpack_vfs.hpp"
@@ -149,6 +150,7 @@ struct Kernel::IoState {
     std::mutex dir_mu;
     std::unordered_map<std::string, std::vector<std::string>> game_dirs;
     CountingBackend* be = nullptr;  // the backend counter (owned by Kernel::io_backend_counter)
+    std::unique_ptr<OpenPrefetch> opf;  // NGB_IO_OPEN_PREFETCH with a loaded list (null: off)
     // RC13 (NGB_IO_WR_CACHE, off by default): the cache drives (X: Y: Z: C:, partition 0; host cache/) are written only
     // through this kernel, so what name resolution learns about them stays true until the next call through the I/O
     // stack that may change a name (CountingBackend::mutations): folder listings, drive roots already created, and
@@ -450,6 +452,40 @@ struct FileOps {
         k.io_->wr_sync();
         (k.io_.get()->*set).insert(key);
     }
+#if defined(NGB_HAVE_ZSTD)
+    // NGB_IO_OPEN_PREFETCH: the game opened `r` (game tree); warm the next files of its learned sequence. Paths come back
+    // normalised (lower case, below "d:"); their host spelling is taken from the folder cache when it knows it (no I/O
+    // here), else the normalised name is used as is (a miss on a case-sensitive host only skips the warm-up).
+    static void open_prefetch(Kernel& k, const Resolved& r) {
+        if (!k.io_->zpack || r.host_path.size() <= r.drive_root.size() || r.host_path.compare(0, r.drive_root.size(), r.drive_root) != 0)
+            return;
+        const std::string rel = r.host_path.substr(r.drive_root.size() + 1);
+        const std::vector<std::string> next = k.io_->opf->on_open("d:/" + rel, k.sched.interrupt_time() * 100);
+        for (const std::string& p : next) {
+            std::string host = r.drive_root;
+            size_t i = 0;
+            while (i <= p.size()) {
+                size_t j = p.find('/', i);
+                if (j == std::string::npos) j = p.size();
+                const std::string want = p.substr(i, j - i);
+                std::string chosen = want;
+                {
+                    std::lock_guard<std::mutex> g(k.io_->dir_mu);
+                    auto it = k.io_->game_dirs.find(host);
+                    if (it != k.io_->game_dirs.end())
+                        for (const auto& n : it->second)
+                            if (platform::fold_equal(n, want)) { chosen = n; break; }
+                }
+                host += "/" + chosen;
+                i = j + 1;
+            }
+            k.io_->zpack->warm(host, 1);
+            std::lock_guard<std::mutex> g(k.io_->mu);
+            ++k.io_->st.opf_warms;
+        }
+    }
+#endif
+
     // The backend listing of a cache-drive folder for NtQueryDirectoryFile, shared while nothing changed (wr_entries).
     static VfsError list_entries_cached(Kernel& k, const std::string& dir, std::vector<VfsEntry>& out) {
         uint64_t g0;
@@ -668,6 +704,9 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
         mem.wr32(iosb_va + 4, info);
     }
     open_timer.ok = true;
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->opf && r.dvd && !fs->is_dir) FileOps::open_prefetch(*this, r);
+#endif
     return st::SUCCESS;
 }
 
@@ -1261,6 +1300,9 @@ void apply_io_env(KernelConfig& c) {
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_flag("NGB_IO_WR_CACHE", c.io_wr_cache);
     env_flag("NGB_IO_FAST_LIST", c.io_fast_list);
+    env_flag("NGB_IO_OPEN_PREFETCH", c.io_open_prefetch);
+    env_str("NGB_IO_OPEN_PREFETCH_LIST", c.io_open_prefetch_list);
+    env_u32("NGB_IO_OPEN_PREFETCH_AHEAD", c.io_open_prefetch_ahead);
     env_u32("NGB_IO_HDR_KEEP", c.io_hdr_keep);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
     env_str("NGB_IO_PREFETCH_LIST", c.io_prefetch_list);
@@ -1381,6 +1423,31 @@ IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
         io_->zpack = z.get();
         io_->st.zpack_enabled = true;
         io_->st.prefetch_enabled = prefetch;
+        if (cfg.io_open_prefetch && prefetch) {
+            const std::string list =
+                cfg.io_open_prefetch_list.empty() ? root + "/ngb-open-prefetch.txt" : cfg.io_open_prefetch_list;
+            IVfs::Fd fd = 0;
+            std::string text;
+            if (backend.open(list, false, false, false, fd) == VfsError::Ok) {
+                uint64_t n = 0;
+                backend.size(fd, n);
+                text.assign(static_cast<size_t>(std::min<uint64_t>(n, 8u << 20)), '\0');
+                uint32_t got = 0;
+                if (!text.empty()) backend.read(fd, 0, &text[0], static_cast<uint32_t>(text.size()), got);
+                backend.close(fd);
+                text.resize(got);
+            }
+            auto op = std::make_unique<OpenPrefetch>("d:", std::min<uint32_t>(cfg.io_open_prefetch_ahead, OpenPrefetch::kMaxAhead));
+            if (op->load_text(text)) {
+                diag.info("io: open-sequence prefetch " + list + ": " + std::to_string(op->sequences()) + " sequences, " +
+                          std::to_string(op->entries()) + " paths");
+                io_->opf = std::move(op);
+            } else {
+                diag.warn("io: open-sequence prefetch: no usable list at " + list + " (off)");
+            }
+        } else if (cfg.io_open_prefetch) {
+            diag.warn("io: open-sequence prefetch needs zpack read-ahead (off)");
+        }
         io_vfs = std::move(z);
         top = io_vfs.get();
         io_->thread_safe = true;
@@ -1516,7 +1583,7 @@ std::string Kernel::io_summary() const {
                       "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
                       "scene_cancelled=%llu zp_reads=%llu zp_req_mb=%.1f zp_phys_mb=%.1f zp_decoded_mb=%.1f "
                       "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f zp_hdr_reads=%llu zp_hdr_ms=%.3f "
-                      "zp_live_hits=%llu zp_kept=%llu hdr_keep=%llu",
+                      "zp_live_hits=%llu zp_kept=%llu hdr_keep=%llu zp_warms=%llu",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
@@ -1527,7 +1594,16 @@ std::string Kernel::io_summary() const {
                       (unsigned long long)z.reads, z.bytes_requested / 1048576.0, z.bytes_physical / 1048576.0,
                       z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6,
                       (unsigned long long)z.header_reads, z.header_ns / 1e6, (unsigned long long)z.live_hits,
-                      (unsigned long long)z.kept, (unsigned long long)io_->zpack->options().keep_headers);
+                      (unsigned long long)z.kept, (unsigned long long)io_->zpack->options().keep_headers,
+                      (unsigned long long)z.warm_requests);
+        if (io_->opf) {
+            const OpenPrefetch::Stats o = io_->opf->stats();
+            const size_t m2 = std::strlen(b);
+            if (m2 < sizeof b)
+                std::snprintf(b + m2, sizeof b - m2, " opf=1 opf_opens=%llu opf_matched=%llu opf_suggested=%llu opf_contended=%llu opf_warms=%llu",
+                              (unsigned long long)o.opens, (unsigned long long)o.matched, (unsigned long long)o.suggested,
+                              (unsigned long long)o.contended, (unsigned long long)s.opf_warms);
+        }
         const size_t m = std::strlen(b);
         if (z.req_on && m < sizeof b)
             std::snprintf(b + m, sizeof b - m,

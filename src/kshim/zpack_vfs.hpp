@@ -135,6 +135,7 @@ struct ZpackStats {
     // base resolve) and their host time; opens and probes served by a container that was still live (no header read).
     uint64_t header_reads = 0, header_ns = 0, live_hits = 0;
     uint64_t kept = 0;  // containers held by the keep cache now (ZpackOptions::keep_headers)
+    uint64_t warm_requests = 0;  // warm() calls queued (open-sequence prefetch)
     // RC12 5.2 request table (ZpackOptions::request_states): its counters, when on.
     bool req_on = false;
     io::ReqStats req;
@@ -207,6 +208,11 @@ public:
     // Errors met on the I/O worker are queued and reported here, on a thread that may use the Diag.
     void flush_diag();
     const ZpackOptions& options() const { return opt_; }
+    // Warms a container the guest has not opened yet (RC13 open-sequence prefetch, NGB_IO_PREFETCH): on the I/O worker,
+    // its header is read and the container kept like a list prefetch target, and its first `first_blocks` blocks are
+    // queued for read-ahead. Only fills caches: the bytes a read returns never depend on it. No-op without a worker,
+    // or for a path outside the sniffed prefixes. Never waits for I/O.
+    void warm(const std::string& host_path, uint32_t first_blocks = 1);
 
     VfsError stat(const std::string& path, VfsStat& out) override;
     VfsError open(const std::string& path, bool write, bool create, bool truncate, Fd& fd) override;
@@ -270,6 +276,7 @@ private:
     // `gen` != 0: a scene prefetch of scene generation `gen`, dropped if the scene changed before the worker got to it.
     void queue_block(const std::shared_ptr<Container>& c, uint32_t i, uint64_t gen = 0);
     void queue_path(const std::string& rel, std::vector<uint32_t> blocks, uint64_t gen = 0);
+    void queue_host_path(const std::string& path, std::vector<uint32_t> blocks, uint64_t gen);  // mu_ held
     void queue_items(const std::shared_ptr<Container>& c, const std::string& rel, const std::vector<io::PatternList::Item>& next,
                      uint64_t gen);
     void prefetch_task(const std::weak_ptr<Container>& wc, uint64_t id, uint32_t i, uint64_t gen, bool cancelled);

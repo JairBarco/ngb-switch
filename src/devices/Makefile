@@ -22,7 +22,7 @@ INC := -I. -I$(M) -I$(P)
 DEV_SRC := ac97.cpp apu.cpp apu_mixer.cpp apu_audio.cpp nv2a.cpp stub_device.cpp usb_ohci.cpp xid_gamepad.cpp xbox_devices.cpp
 MEM_SRC := a64_ldst.cpp mmio_bus.cpp mmio_fault.cpp posix_fault_host.cpp
 PLAT_SRC := xbox_pad_bridge.cpp input_map.cpp adpcm_xbox.cpp audio_mixer.cpp audio_resample.cpp audio_ring.cpp audio_sink.cpp
-KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
+KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp open_prefetch.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 HDR := $(wildcard *.hpp $(M)/*.hpp) $(wildcard $(P)/audio_*.hpp $(P)/adpcm_xbox.hpp)
 KHDR := $(wildcard $(K)/*.hpp) $(K)/sched_iface.h $(K)/exports.def $(P)/path_map.hpp
