@@ -10,7 +10,7 @@ using namespace kt;
 namespace {
 
 struct FileEnv : Env {
-    FileEnv() {
+    explicit FileEnv(const KernelConfig& c = small_config()) : Env(c) {
         vfs.put_file("sd/game/default.xbe", "XBEH-synthetic");
         vfs.put_file("sd/game/Media/Title.XPR", std::string("0123456789ABCDEF"));
         vfs.put_file("sd/game/Media/Stage1.dat", std::string(5000, 'x'));
@@ -678,4 +678,145 @@ TEST(NtDeviceIoControlFile_partition_geometry_and_info) {
     k.NtClose(h);
     CHECK(k.NtDeviceIoControlFile(0x1234, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 24) == st::INVALID_HANDLE);
     CHECK(k.NtDeviceIoControlFile(h, 0, 0, 0, iosb, 0x00070000, 0, 0, out, 24) == st::INVALID_HANDLE);  // closed
+}
+
+// RC13 NGB_IO_WR_CACHE: the cache-drive name cache must not change anything the guest sees. Two kernels, cache off and
+// on, run the game's Z: pattern plus every kind of name change (create, overwrite through a shadow, delete, mkdir,
+// rename, delete-on-close, a case variant, a missing name) and must produce the same transcript of statuses, IOSB
+// information, file bytes and directory listings; the cached one makes fewer backend calls.
+namespace {
+struct WrEnv : FileEnv {
+    static KernelConfig cfg(bool cache) {
+        KernelConfig c = small_config();
+        c.io_wr_cache = cache;
+        return c;
+    }
+    std::string t;  // transcript
+    void note(const std::string& what, NTSTATUS s) { t += what + " " + hex32(s) + " " + std::to_string(info()) + "\n"; }
+    uint32_t op(const std::string& path, uint32_t access, uint32_t disp, uint32_t opts = 0) {
+        uint32_t h = 0;
+        note("open " + path + " d" + std::to_string(disp), open(path, access, disp, opts, h));
+        return h;
+    }
+    void write(uint32_t h, const std::string& bytes) {
+        const uint32_t b = cstr(bytes), wiosb = buf(8);
+        t += "write " + hex32(k.NtWriteFile(h, 0, 0, 0, wiosb, b, static_cast<uint32_t>(bytes.size()), 0)) + "\n";
+    }
+    void read(const std::string& path) {
+        const uint32_t h = op(path, R, fa::OPEN);
+        if (h) t += "bytes " + read_all(h, 64) + "\n", k.NtClose(h);
+    }
+    void list(const std::string& dir) {
+        const uint32_t d = op(dir, R, fa::OPEN, fa::DIRECTORY_FILE);
+        if (!d) return;
+        const uint32_t qiosb = buf(8), qinfo = buf(0x200);
+        for (int restart = 1;; restart = 0) {
+            const NTSTATUS s = k.NtQueryDirectoryFile(d, 0, 0, 0, qiosb, qinfo, 0x200, 1, 0, restart);
+            if (s != st::SUCCESS) { t += "end " + hex32(s) + "\n"; break; }
+            std::string nm(k.mem.rd32(qinfo + 0x3C), '\0');
+            k.mem.read(qinfo + 0x40, &nm[0], static_cast<uint32_t>(nm.size()));
+            t += "entry " + nm + " " + std::to_string(k.mem.rd32(qinfo + 0x28)) + "\n";  // name, end of file
+        }
+        k.NtClose(d);
+    }
+    explicit WrEnv(bool cache) : FileEnv(cfg(cache)) {}
+};
+
+void wr_script(WrEnv& e) {
+    Kernel& k = e.k;
+    uint32_t h = e.op("\\??\\Z:\\", R, fa::OPEN, fa::DIRECTORY_FILE);  // Z: root created on first use
+    if (h) k.NtClose(h);
+    e.read("\\??\\Z:\\a.afs");                                  // missing
+    h = e.op("\\??\\Z:\\a.afs", W, fa::OVERWRITE_IF);           // the game's cache copy: create
+    e.write(h, "AAAA");
+    k.NtClose(h);
+    for (int i = 0; i < 5; ++i) e.read(i % 2 ? "\\??\\Z:\\A.AFS" : "\\??\\z:\\a.afs");  // hot reopens, a case variant
+    h = e.op("\\??\\Z:\\a.afs", W, fa::OVERWRITE_IF);           // overwrite: shadow file, moved over on close
+    e.write(h, "new");
+    e.read("\\??\\Z:\\a.afs");                                  // old bytes until the close
+    e.list("\\??\\Z:\\");                                       // the shadow stays hidden
+    k.NtClose(h);
+    e.read("\\??\\Z:\\a.afs");
+    h = e.op("\\??\\Z:\\b.afs", W, fa::CREATE);
+    e.write(h, "bee");
+    k.NtClose(h);
+    e.op("\\??\\Z:\\B.afs", W, fa::CREATE);                     // collision through a case variant
+    e.list("\\??\\Z:\\");
+    e.t += "delete " + hex32(k.NtDeleteFile(e.oa("\\??\\Z:\\b.afs"))) + "\n";
+    e.read("\\??\\Z:\\b.afs");                                  // gone
+    h = e.op("\\??\\Z:\\Sub", R, fa::CREATE, fa::DIRECTORY_FILE);
+    if (h) k.NtClose(h);
+    h = e.op("\\??\\Z:\\sub\\x.bin", W, fa::OVERWRITE_IF);
+    e.write(h, "xx");
+    k.NtClose(h);
+    e.read("\\??\\Z:\\SUB\\X.BIN");
+    // Rename x.bin -> y.bin (FileRenameInformation: ReplaceIfExists, RootDirectory, FileName ANSI_STRING).
+    h = e.op("\\??\\Z:\\sub\\x.bin", W | fa::DELETE, fa::OPEN);
+    if (h) {
+        const uint32_t ri = e.buf(16), riosb = e.buf(8), nm = e.cstr("\\??\\Z:\\sub\\y.bin");
+        k.mem.wr8(ri, 0);
+        k.mem.wr32(ri + 4, 0);
+        k.mem.wr16(ri + 8, 16);
+        k.mem.wr16(ri + 10, 17);
+        k.mem.wr32(ri + 12, nm);
+        e.t += "rename " + hex32(k.NtSetInformationFile(h, riosb, ri, 16, 10)) + "\n";
+        k.NtClose(h);
+    }
+    e.read("\\??\\Z:\\sub\\x.bin");
+    e.read("\\??\\Z:\\sub\\Y.bin");
+    h = e.op("\\??\\Z:\\tmp.bin", W, fa::OVERWRITE_IF, fa::DELETE_ON_CLOSE);
+    if (h) e.write(h, "t"), k.NtClose(h);
+    e.read("\\??\\Z:\\tmp.bin");                                // deleted on close
+    e.list("\\??\\Z:\\sub");
+    e.list("\\??\\Z:\\");
+    for (int i = 0; i < 10; ++i) e.read("\\??\\Z:\\a.afs");
+    for (int i = 0; i < 3; ++i) e.list("\\??\\Z:\\");    // the game's z:\ checks: same answer each time
+    h = e.op("\\??\\Z:\\a.afs", W, fa::OPEN);              // grow a.afs in place: the next listing must see it
+    e.write(h, "longer than before");
+    e.list("\\??\\Z:\\");                                   // while open, after the write
+    k.NtClose(h);
+    e.list("\\??\\Z:\\");
+}
+}  // namespace
+
+TEST(wr_cache_is_invisible_to_the_guest_and_saves_backend_calls) {
+    WrEnv off(false), on(true);
+    wr_script(off);
+    wr_script(on);
+    CHECK(!off.t.empty() && off.t == on.t);
+    if (off.t != on.t) std::printf("--- off\n%s--- on\n%s", off.t.c_str(), on.t.c_str());
+    CHECK(off.t.find("bytes new") != std::string::npos && off.t.find("entry y.bin") != std::string::npos);
+    const Kernel::IoStats a = off.k.io_stats(), b = on.k.io_stats();
+    CHECK(a.wr_cache_hits == 0 && b.wr_cache_hits > 0);
+    CHECK(a.wr_dir_hits == 0 && b.wr_dir_hits >= 2);  // the repeated z:\ listings
+    CHECK(off.t.find("entry a.afs 18") != std::string::npos);  // the grown size reached the listing
+    CHECK(b.be_stats < a.be_stats && b.be_lists < a.be_lists);
+    CHECK(b.be_opens == a.be_opens && b.be_reads == a.be_reads && b.be_writes == a.be_writes);
+    CHECK(off.k.io_summary().find(" wr_cache=0 ") != std::string::npos && on.k.io_summary().find(" wr_cache=1 ") != std::string::npos);
+}
+
+// The cache stays off for the save drives (the front end may change them) and needs nothing from the backend to
+// notice a change made through the kernel: a name created by one open is seen by the next.
+TEST(wr_cache_leaves_save_drives_alone) {
+    WrEnv e(true);
+    uint32_t h = e.op("\\??\\T:\\s.dat", W, fa::OVERWRITE_IF);
+    e.write(h, "s");
+    e.k.NtClose(h);
+    const uint64_t hits = e.k.io_stats().wr_cache_hits, misses = e.k.io_stats().wr_cache_misses;
+    e.read("\\??\\T:\\s.dat");
+    CHECK(e.k.io_stats().wr_cache_hits == hits && e.k.io_stats().wr_cache_misses == misses);
+    CHECK(e.t.find("bytes s") != std::string::npos);
+}
+
+// The harness turns the cache on through the environment (the console through its config): both must reach it.
+TEST(wr_cache_env_flag_turns_it_on) {
+    ::setenv("NGB_IO_WR_CACHE", "1", 1);
+    WrEnv e(false);
+    ::unsetenv("NGB_IO_WR_CACHE");
+    CHECK(e.k.io_summary().find(" wr_cache=1 ") != std::string::npos);
+    uint32_t h = e.op("\\??\\Z:\\", R, fa::OPEN, fa::DIRECTORY_FILE);
+    if (h) e.k.NtClose(h);
+    h = e.op("\\??\\Z:\\", R, fa::OPEN, fa::DIRECTORY_FILE);
+    if (h) e.k.NtClose(h);
+    CHECK(e.k.io_stats().wr_cache_hits > 0);
 }
