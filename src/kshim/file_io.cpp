@@ -50,6 +50,41 @@ struct Kernel::FileState {
     std::string mask = "*";
 };
 
+namespace {
+// Counts every call into the host backend (the bottom of the stack; see "File I/O stack"). Forwards unchanged: the
+// callers above keep their own locking, so the counters are atomic.
+class CountingBackend final : public IVfs {
+public:
+    explicit CountingBackend(IVfs& v) : v_(v) {}
+    std::atomic<uint64_t> stats{0}, opens{0}, reads{0}, writes{0}, lists{0}, list_entries{0}, other{0};
+    VfsError stat(const std::string& p, VfsStat& o) override { return bump(stats), v_.stat(p, o); }
+    VfsError open(const std::string& p, bool w, bool c, bool t, Fd& fd) override { return bump(opens), v_.open(p, w, c, t, fd); }
+    VfsError close(Fd fd) override { return bump(other), v_.close(fd); }
+    VfsError read(Fd fd, uint64_t off, void* d, uint32_t n, uint32_t& got) override { return bump(reads), v_.read(fd, off, d, n, got); }
+    VfsError write(Fd fd, uint64_t off, const void* s, uint32_t n, uint32_t& put) override {
+        return bump(writes), v_.write(fd, off, s, n, put);
+    }
+    VfsError size(Fd fd, uint64_t& o) override { return bump(other), v_.size(fd, o); }
+    VfsError truncate(Fd fd, uint64_t n) override { return bump(other), v_.truncate(fd, n); }
+    VfsError flush(Fd fd) override { return bump(other), v_.flush(fd); }
+    VfsError mkdir(const std::string& p) override { return bump(other), v_.mkdir(p); }
+    VfsError remove(const std::string& p) override { return bump(other), v_.remove(p); }
+    VfsError rename(const std::string& a, const std::string& b) override { return bump(other), v_.rename(a, b); }
+    VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override {
+        bump(lists);
+        const VfsError e = v_.list_dir(p, o);
+        if (e == VfsError::Ok) list_entries.fetch_add(o.size(), std::memory_order_relaxed);
+        return e;
+    }
+    uint64_t free_bytes(const std::string& p) override { return bump(other), v_.free_bytes(p); }
+    uint64_t total_bytes(const std::string& p) override { return bump(other), v_.total_bytes(p); }
+
+private:
+    static void bump(std::atomic<uint64_t>& c) { c.fetch_add(1, std::memory_order_relaxed); }
+    IVfs& v_;
+};
+}  // namespace
+
 // Overlapped reads and I/O statistics: see "File I/O stack" at the end of this file.
 struct Kernel::IoState {
     struct Req {
@@ -96,6 +131,7 @@ struct Kernel::IoState {
     // tree cannot change while the game runs, so a listing is read once. Guest side only, but locked anyway.
     std::mutex dir_mu;
     std::unordered_map<std::string, std::vector<std::string>> game_dirs;
+    CountingBackend* be = nullptr;  // the backend counter (owned by Kernel::io_backend_counter)
 #if defined(NGB_HAVE_ZSTD)
     ZpackVfs* zpack = nullptr;
 #endif
@@ -594,6 +630,7 @@ NTSTATUS Kernel::NtReadFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t a
 
 NTSTATUS Kernel::NtWriteFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va, uint32_t buf,
                              uint32_t len, uint32_t offset_va) {
+    NGB_IO_TIMED(writes, write_ns);
     NTSTATUS err;
     FileState* f = file_of(h, err);
     if (!f) return err;
@@ -611,6 +648,10 @@ NTSTATUS Kernel::NtWriteFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t,
     const VfsError e = vfs.write(f->fd, off, src, len, put);
     if (e != VfsError::Ok) return from_vfs(e);
     f->pos = off + put;
+    {
+        std::lock_guard<std::mutex> g(io_->mu);
+        io_->st.write_bytes += put;
+    }
     if (iosb_va) {
         mem.wr32(iosb_va, st::SUCCESS);
         mem.wr32(iosb_va + 4, put);
@@ -1153,8 +1194,12 @@ std::string io_finish() {
     return k->io_summary();
 }
 
-IVfs& Kernel::io_setup(IVfs& backend, ISched& s) {
+IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
     io_.reset(new IoState);
+    auto counter = std::make_unique<CountingBackend>(host_backend);
+    io_->be = counter.get();
+    io_backend_counter = std::move(counter);
+    IVfs& backend = *io_backend_counter;
     apply_io_env(cfg);
     io_worker = std::make_unique<IoWorker>();
     std::string root = cfg.roots.root;
@@ -1280,6 +1325,15 @@ Kernel::IoStats Kernel::io_stats() const {
     s.closes = io_->closes->n.load(std::memory_order_relaxed);
     s.close_ns = io_->closes->ns.load(std::memory_order_relaxed);
     s.max_close_ns = io_->closes->max_ns.load(std::memory_order_relaxed);
+    if (const CountingBackend* be = io_->be) {
+        s.be_stats = be->stats.load(std::memory_order_relaxed);
+        s.be_opens = be->opens.load(std::memory_order_relaxed);
+        s.be_reads = be->reads.load(std::memory_order_relaxed);
+        s.be_writes = be->writes.load(std::memory_order_relaxed);
+        s.be_lists = be->lists.load(std::memory_order_relaxed);
+        s.be_list_entries = be->list_entries.load(std::memory_order_relaxed);
+        s.be_other = be->other.load(std::memory_order_relaxed);
+    }
     return s;
 }
 
@@ -1305,12 +1359,18 @@ std::string Kernel::io_summary() const {
         n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n),
                            " open_resolve_ms=%.3f open_stat_ms=%.3f open_vfs_ms=%.3f open_lists=%llu open_list_ms=%.3f "
                            "open_fails=%llu open_fail_ms=%.3f open_wr=%llu open_wr_ms=%.3f query_dirs=%llu "
-                           "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f",
+                           "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f "
+                           "writes=%llu write_mb=%.1f write_ms=%.3f be_stats=%llu be_opens=%llu be_reads=%llu "
+                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu",
                            s.open_resolve_ns / 1e6, s.open_stat_ns / 1e6, s.open_vfs_ns / 1e6,
                            (unsigned long long)s.open_lists, s.open_list_ns / 1e6, (unsigned long long)s.open_fails,
                            s.open_fail_ns / 1e6, (unsigned long long)s.open_writable, s.open_writable_ns / 1e6,
                            (unsigned long long)s.query_dirs, s.query_dir_ns / 1e6, (unsigned long long)s.query_infos,
-                           s.query_info_ns / 1e6, (unsigned long long)s.query_attrs, s.query_attr_ns / 1e6);
+                           s.query_info_ns / 1e6, (unsigned long long)s.query_attrs, s.query_attr_ns / 1e6,
+                           (unsigned long long)s.writes, s.write_bytes / 1048576.0, s.write_ns / 1e6,
+                           (unsigned long long)s.be_stats, (unsigned long long)s.be_opens, (unsigned long long)s.be_reads,
+                           (unsigned long long)s.be_writes, (unsigned long long)s.be_lists,
+                           (unsigned long long)s.be_list_entries, (unsigned long long)s.be_other);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();

@@ -137,6 +137,9 @@ public:
     GuestMemory mem;
     MemoryManager mm;
     Pool pool;
+    // Backend op counter (file_io.cpp io_setup): the bottom of the I/O stack, every call into the host backend counted
+    // (RC13 open-cost split). Declared before `ob` so it outlives the file objects' close callbacks.
+    std::unique_ptr<IVfs> io_backend_counter;
     ObjectManager ob;
 
 private:
@@ -225,6 +228,10 @@ public:
         // Host time of the other per-file calls the guest makes around opens (same guest-thread, clock-stands-still
         // cost): NtQueryDirectoryFile, NtQueryInformationFile, NtQueryFullAttributesFile (a path stat, no handle).
         uint64_t query_dirs = 0, query_dir_ns = 0, query_infos = 0, query_info_ns = 0, query_attrs = 0, query_attr_ns = 0;
+        uint64_t writes = 0, write_bytes = 0, write_ns = 0;  // NtWriteFile (the game's Z: cache copies, saves)
+        // Calls into the host backend (below zpack; on the console each is one or more FS IPCs: romfs for the game tree,
+        // sdmc for saves/ and cache/). list_entries = entries the backend's listings returned (the POSIX backend stats each).
+        uint64_t be_stats = 0, be_opens = 0, be_reads = 0, be_writes = 0, be_lists = 0, be_list_entries = 0, be_other = 0;
         uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;

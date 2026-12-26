@@ -239,6 +239,8 @@ TEST(NtWriteFile_and_append) {
     CHECK(k.NtWriteFile(h, 0, 0, 0, iosb, e.cstr("J"), 1, off) == st::SUCCESS);
     std::string got;
     CHECK(e.vfs.get_file("sd/saves/UDATA/note.txt", got) && got == "Jello world");
+    CHECK(k.io_stats().writes == 3 && k.io_stats().write_bytes == 12 && k.io_stats().be_writes == 3);  // RC13 counters
+    CHECK(k.io_stats().open_writable >= 2);
     CHECK(k.NtFlushBuffersFile(h, iosb) == st::SUCCESS);
     k.NtClose(h);
     // Read-only handle cannot write.

@@ -460,6 +460,8 @@ TEST(io_stats_split_open_cost_by_phase_listing_and_result) {
     CHECK(h2 != 0);
     const Kernel::IoStats s2 = e.k.io_stats();
     CHECK(s2.opens == s1.opens + 1 && s2.open_lists == s1.open_lists);  // same folder: served by the cache
+    CHECK(s1.be_opens > s0.be_opens && s1.be_stats > s0.be_stats && s1.be_lists > s0.be_lists);  // backend calls
+    CHECK(s2.be_lists == s1.be_lists);
     CHECK(e.open("D:\\Media\\missing.dat", 0) == 0);
     const Kernel::IoStats s3 = e.k.io_stats();
     CHECK(s3.opens == s2.opens + 1 && s3.open_fails == s2.open_fails + 1 && s3.open_fail_ns > 0);
@@ -468,7 +470,7 @@ TEST(io_stats_split_open_cost_by_phase_listing_and_result) {
     CHECK(e.k.io_stats().query_infos == s3.query_infos + 1);
     const std::string line = e.k.io_summary();
     for (const char* f : {" open_resolve_ms=", " open_stat_ms=", " open_vfs_ms=", " open_lists=", " open_list_ms=",
-                          " open_fails=", " open_wr=", " query_dir_ms=", " query_info_ms=", " query_attr_ms="})
+                          " open_fails=", " open_wr=", " query_dir_ms=", " query_info_ms=", " query_attr_ms=", " write_ms=", " be_stats=", " be_list_entries="})
         CHECK(line.find(f) != std::string::npos);
     e.k.NtClose(h);
     e.k.NtClose(h2);
