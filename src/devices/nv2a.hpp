@@ -203,13 +203,32 @@ class MethodRecorder final : public MethodSink {
 public:
     static constexpr unsigned kRing = 256;
     void method(const Nv2aMethod& m) override { record(m); }
+    // A run of methods in one update (RC13 C1 follow-up): the same state as record() on each in turn. Only the last
+    // kRing methods reach the ring, the per-subchannel and Kelvin counts are summed in locals, and the distinct-method
+    // bitmap is set without a branch (distinct_methods() counts its bits when read, diagnostics only).
     void methods(const Nv2aMethod* m, std::size_t n) override {
-        for (std::size_t i = 0; i < n; ++i) record(m[i]);
+        if (n == 0) return;
+        const std::size_t first = n > kRing ? n - kRing : 0;
+        for (std::size_t i = first; i < n; ++i) ring_[(total_ + i) % kRing] = m[i];
+        uint64_t sub[8] = {}, kel = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            ++sub[m[i].subchannel & 7];
+            kel += m[i].grclass == nv2a::kKelvin;
+            const uint32_t k = (m[i].method >> 2) & 0x7FF;
+            seen_[k >> 5] |= 1u << (k & 31);
+        }
+        for (unsigned s = 0; s < 8; ++s) per_subch_[s] += sub[s];
+        kelvin_ += kel;
+        total_ += n;
     }
     uint64_t total() const { return total_; }
     uint64_t kelvin() const { return kelvin_; }
     uint64_t subchannel(unsigned s) const { return per_subch_[s & 7]; }
-    unsigned distinct_methods() const { return distinct_; }
+    unsigned distinct_methods() const {
+        unsigned d = 0;
+        for (uint32_t w : seen_) d += unsigned(__builtin_popcount(w));
+        return d;
+    }
     // k-th most recent (0 = newest); valid for k < min(total, kRing).
     const Nv2aMethod& recent(unsigned k) const { return ring_[(total_ - 1 - k) % kRing]; }
 
@@ -220,15 +239,11 @@ private:
         ++per_subch_[m.subchannel & 7];
         if (m.grclass == nv2a::kKelvin) ++kelvin_;
         const uint32_t i = (m.method >> 2) & 0x7FF;
-        if (!(seen_[i >> 5] & (1u << (i & 31)))) {
-            seen_[i >> 5] |= 1u << (i & 31);
-            ++distinct_;
-        }
+        seen_[i >> 5] |= 1u << (i & 31);
     }
     Nv2aMethod ring_[kRing] = {};
     uint64_t total_ = 0, kelvin_ = 0, per_subch_[8] = {};
     uint32_t seen_[64] = {};
-    unsigned distinct_ = 0;
 };
 
 class Nv2a;
@@ -365,6 +380,17 @@ public:
     // True while the async pusher waits for the renderer to take a flip (MethodTap::after_flip, outside the device
     // lock), runnable_ still set. Counters only (RC13 C2: what a device wait is waiting on); always false in sync mode.
     bool in_flip_wait() const { return in_flip_wait_.load(std::memory_order_relaxed); }
+    // What the async pusher thread is doing right now (racy, any thread, counters only; RC13 C2 decode split): Other =
+    // idle, between chunks or waking; Reserve = waiting in the tap's reserve() for ring room; LockWait = waiting for the
+    // device lock; Run = inside run_pusher_l holding the lock. Flip waits are in_flip_wait() (phase Other then).
+    enum PusherPhase : uint8_t { kPhaseOther = 0, kPhaseReserve = 1, kPhaseLockWait = 2, kPhaseRun = 3 };
+    uint8_t pusher_phase() const { return phase_.load(std::memory_order_relaxed); }
+    // Thread CPU time vs wall time of the chunks run under the device lock (off by default: two clock reads per chunk).
+    // run_cpu_ns < run_wall_ns means the pusher was descheduled or spinning inside a chunk. Counters only.
+    void set_cpu_time(bool on) { cpu_time_ = on; }
+    bool cpu_time() const { return cpu_time_; }
+    uint64_t run_wall_ns() const { return run_wall_ns_.load(std::memory_order_relaxed); }
+    uint64_t run_cpu_ns() const { return run_cpu_ns_.load(std::memory_order_relaxed); }
     // Waits up to max_wall_ns of wall time for quiescent(); acquire ordering on success (every sink call and RAM store
     // of the work done happens-before the return). max_wall_ns <= 0 only probes.
     bool wait_quiescent(int64_t max_wall_ns);
@@ -500,6 +526,9 @@ private:
     std::atomic<bool> gpu_gate_passed_{false};
     std::atomic<MethodTap*> attached_tap_{nullptr};   // the tap attach() was last called on
     std::atomic<bool> in_flip_wait_{false};  // see in_flip_wait()
+    std::atomic<uint8_t> phase_{kPhaseOther};  // see pusher_phase()
+    bool cpu_time_ = false;                    // set before the pusher starts (set_cpu_time)
+    std::atomic<uint64_t> run_wall_ns_{0}, run_cpu_ns_{0};
     std::atomic<bool> async_{false};     // the pusher thread owns the parse (set by set_pusher, cleared by stop_pusher)
     std::atomic<bool> stop_{false};      // stop request; also the cancel flag the tap's reserve()/after_flip() watch
     std::atomic<bool> runnable_{false};  // async: the pusher has (or may have) work; written under mu_

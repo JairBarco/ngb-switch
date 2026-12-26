@@ -305,6 +305,18 @@ TEST(device_wait_kind_split) {
     CHECK(boot::device_wait_kind_of(true, kRenderIdle, kSubmit) == boot::kDevWaitSubmit);
     CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitDecode), "decode") == 0);
     CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitSubmit), "submit") == 0);
+    // Not in a flip wait, the pusher's phase splits the rest: Run = decode; lock wait, tap reserve and idle (between
+    // chunks) are the time the pusher was not decoding. In a flip wait the phase does not matter.
+    using D = ngb::dev::Nv2a;
+    CHECK(boot::device_wait_kind_of(false, kRenderIdle, kRenderIdle, D::kPhaseRun) == boot::kDevWaitDecode);
+    CHECK(boot::device_wait_kind_of(false, kRenderIdle, kRenderIdle, D::kPhaseLockWait) == boot::kDevWaitLock);
+    CHECK(boot::device_wait_kind_of(false, kRenderIdle, kRenderIdle, D::kPhaseReserve) == boot::kDevWaitReserve);
+    CHECK(boot::device_wait_kind_of(false, kPipeWait, kSubmit, D::kPhaseOther) == boot::kDevWaitIdle);
+    CHECK(boot::device_wait_kind_of(true, kRenderIdle, kRenderIdle, D::kPhaseLockWait) == boot::kDevWaitFlip);
+    CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitLock), "lock") == 0);
+    CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitReserve), "reserve") == 0);
+    CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitIdle), "idle") == 0);
+    CHECK(boot::kDevWaitKinds == 7);
     CHECK(std::strcmp(boot::device_wait_kind_name(boot::kDevWaitKinds), "?") == 0);
 }
 

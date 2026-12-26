@@ -63,7 +63,7 @@ struct Config {
     // (the meaning is the device's: rt_boot names them). Each wait's wall time is added to
     // Stats::device_wait_kind_ns[kind]; out-of-range kinds count as 0. Null = no split (Stats unchanged). Same
     // threading rule as the hooks above; it must not block.
-    static constexpr int kDeviceWaitKinds = 4;
+    static constexpr int kDeviceWaitKinds = 7;
     int (*device_wait_kind)(void* device_user) = nullptr;
     void* device_user = nullptr;
     // < 0: never give up while the device is busy (progress only). Deterministic captures use it: a wall-clock give-up

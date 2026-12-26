@@ -22,6 +22,9 @@ TESTS += test_transform_ab
 # Per-draw replay probe (tests/gfx/draw_probe.hpp); generic test_% rule.
 TESTS += test_draw_probe
 
+# G5a shadow PCF by screen size (shadow_pcf_size.hpp); generic test_% rule.
+TESTS += test_shadow_pcf_size
+
 all: $(addprefix $(BUILD)/,$(TESTS)) $(BUILD)/ngb-scene-tool
 
 $(BUILD)/obj/%.o: %.cpp $(LIB_HDR)

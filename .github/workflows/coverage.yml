@@ -1,0 +1,51 @@
+# Line coverage of the host tests (Lex audit R28). Advisory only: it never fails a build and gates nothing. It builds the CMake
+# targets with gcov instrumentation, runs ctest, and writes a per-directory summary to the job summary plus the full report
+# (gcovr JSON and HTML) as an artifact. No game data: only synthetic test programs run. Runs on pushes to main, by hand, and
+# when this file changes.
+name: coverage
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - ".github/workflows/coverage.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  coverage:
+    name: host tests line coverage (advisory)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install gcovr
+        run: sudo apt-get update && sudo apt-get install -y gcovr
+      - name: Build instrumented and run the tests
+        run: |
+          cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="--coverage -fprofile-update=atomic -O0" -DCMAKE_CXX_FLAGS="--coverage -fprofile-update=atomic -O0" -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          cmake --build build-cov -j "$(nproc)"
+          ctest --test-dir build-cov -j "$(nproc)" --output-on-failure || echo "tests failed: coverage below is of what ran"
+      - name: Report
+        run: |
+          mkdir -p cov-out
+          gcovr -r . --object-directory build-cov --filter 'src/' --exclude 'src/switch/' --gcov-ignore-parse-errors --gcov-ignore-errors all --exclude-directories 'build-cov/CMakeFiles/3\.' \
+            --json cov-out/coverage.json --html-details cov-out/index.html --txt cov-out/summary.txt || echo "gcovr failed: see the log above"
+          {
+            echo "## Host test line coverage (advisory)"
+            echo
+            echo '```'
+            head -n 80 cov-out/summary.txt 2>/dev/null || echo "no report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-report
+          path: cov-out
+          if-no-files-found: ignore
