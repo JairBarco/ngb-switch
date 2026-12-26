@@ -44,6 +44,9 @@ public:
     virtual VfsError remove(const std::string& path) = 0;  // file or empty directory
     virtual VfsError rename(const std::string& from, const std::string& to) = 0;
     virtual VfsError list_dir(const std::string& path, std::vector<VfsEntry>& out) = 0;
+    // The names list_dir would return, same order, without what the entries carry (no stat per entry, no container
+    // probe). Default: list_dir. RC13 (NGB_IO_FAST_LIST): name resolution only needs names.
+    virtual VfsError list_names(const std::string& path, std::vector<std::string>& out);
     virtual uint64_t free_bytes(const std::string& path) = 0;
     virtual uint64_t total_bytes(const std::string& path) = 0;
     // IDirLister (path_map::resolve_case)

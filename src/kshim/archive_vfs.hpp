@@ -54,6 +54,7 @@ public:
     VfsError remove(const std::string& path) override;
     VfsError rename(const std::string& from, const std::string& to) override;
     VfsError list_dir(const std::string& path, std::vector<VfsEntry>& out) override;
+    VfsError list_names(const std::string& path, std::vector<std::string>& out) override;
     uint64_t free_bytes(const std::string& path) override { return inner_.free_bytes(path); }
     uint64_t total_bytes(const std::string& path) override { return inner_.total_bytes(path); }
 

@@ -299,3 +299,35 @@ TEST(first_boot_failures_name_the_file) {
         CHECK(r.find("game.zpk.") == 0);
     }
 }
+
+// RC13 NGB_IO_FAST_LIST: list_names returns list_dir's names in list_dir's order, on the POSIX backend (readdir
+// only), through the archive (its own folders and pass-through) and through ZpackVfs (no container probe).
+TEST(list_names_matches_list_dir_names) {
+    Dir d;
+    const auto items = sample();
+    d.put_parts(build_stream(items, 4096), 4096);
+    for (int i = 0; i < 12; ++i) d.put("loose" + std::to_string(i) + ".bin", "x");
+    PosixVfs posix;
+    auto names_of = [](const std::vector<VfsEntry>& e) {
+        std::vector<std::string> n;
+        for (const auto& x : e) n.push_back(x.name);
+        return n;
+    };
+    std::vector<VfsEntry> e;
+    std::vector<std::string> n;
+    CHECK(posix.list_dir(d.path, e) == VfsError::Ok && posix.list_names(d.path, n) == VfsError::Ok);
+    CHECK(n == names_of(e) && n.size() >= 12);
+    CHECK(posix.list_names(d.path + "/nothing", n) == posix.list_dir(d.path + "/nothing", e));
+    ArchiveVfs a(posix, d.path + "/game");
+    CHECK(a.open_archive(d.path).empty());
+    for (const std::string& p : {d.path, d.path + "/game", d.path + "/game/media"}) {
+        CHECK(a.list_dir(p, e) == VfsError::Ok && a.list_names(p, n) == VfsError::Ok);
+        CHECK(n == names_of(e));
+    }
+    ZpackVfs z(a, {d.path + "/game"}, 8, nullptr);
+    for (const std::string& p : {d.path, d.path + "/game", d.path + "/game/media"}) {
+        CHECK(z.list_names(p, n) == VfsError::Ok);
+        CHECK(z.list_dir(p, e) == VfsError::Ok && n == names_of(e));
+    }
+    rmdir((d.path + "/game").c_str());
+}

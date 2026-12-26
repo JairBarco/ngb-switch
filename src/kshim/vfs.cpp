@@ -23,6 +23,15 @@ const char* to_string(VfsError e) {
     return "?";
 }
 
+VfsError IVfs::list_names(const std::string& path, std::vector<std::string>& out) {
+    std::vector<VfsEntry> e;
+    const VfsError r = list_dir(path, e);
+    if (r != VfsError::Ok) return r;
+    out.clear();
+    for (auto& x : e) out.push_back(std::move(x.name));
+    return VfsError::Ok;
+}
+
 bool IVfs::list(const std::string& dir, std::vector<std::string>& names) {
     std::vector<VfsEntry> e;
     if (list_dir(dir, e) != VfsError::Ok) return false;
