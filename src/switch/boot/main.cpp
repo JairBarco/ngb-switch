@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "boot_progress.h"
+#include "load_io.hpp"
 #include "boot_runtime.h"
 #include "boot_exit.hpp"
 #include "boot_fail_log.hpp"
@@ -2136,7 +2137,20 @@ int main(int argc, char** argv) {
             diag_note(platform::format_pipeline_counters(d));
         }
         char io[1600] = {};  // the whole IO line (512 cut the zpack counters off)
-        diag_note(ngb_boot_io_summary(io, sizeof io) ? std::string("IO ") + io : std::string("IO not counted yet"));
+        const bool io_counted = ngb_boot_io_summary(io, sizeof io) != 0;
+        diag_note(io_counted ? std::string("IO ") + io : std::string("IO not counted yet"));
+        {   // RC13 LOAD_IO: this block's share of the IO summary, per scene (boot stage or zpack scene switch). Log only;
+            // NGB_LOAD_IO=0 turns it off.
+            static ngb::loadio::Scenes load_io_scenes = [] {
+                ngb::loadio::Scenes sc;
+                sc.set_enabled(ngb::loadio::enabled_from_env(std::getenv("NGB_LOAD_IO")));
+                return sc;
+            }();
+            if (io_counted)
+                for (const std::string& l : load_io_scenes.sample(io, boot_stage_name(boot_progress_get().stage),
+                                                                  boot_progress_now_ms()))
+                    diag_note(l);
+        }
         {
             char ic[96] = {};
             if (ngb_boot_icall_summary(ic, sizeof ic)) diag_note(std::string("ICALL ") + ic);
