@@ -472,10 +472,7 @@ std::string ZpackVfs::read_header(Fd ifd, bool& is_c, zpack::Header& h) {
 // The state half (mu_ held): a container object for a parsed header, with its own inner fd, registered by path.
 VfsError ZpackVfs::adopt(const std::string& path, zpack::Header&& h, std::shared_ptr<Container>& c) {
     auto ct = std::make_shared<Container>();
-    {
-        std::lock_guard<std::mutex> ig(inner_mu_);
-        if (inner_.open(path, false, false, false, ct->fd) != VfsError::Ok) return fail(path, "cannot open for decoding");
-    }
+    if (inner_open(path, false, false, false, ct->fd) != VfsError::Ok) return fail(path, "cannot open for decoding");
     ct->owner = this;
     ct->path = path;
     ct->h = std::move(h);
@@ -497,6 +494,26 @@ VfsError ZpackVfs::adopt(const std::string& path, zpack::Header&& h, std::shared
     c = std::move(ct);
     ++st_.opens;
     return VfsError::Ok;
+}
+
+VfsError ZpackVfs::inner_open(const std::string& path, bool write, bool create, bool truncate, Fd& fd) {
+    VfsError e;
+    {
+        std::lock_guard<std::mutex> ig(inner_mu_);
+        e = inner_.open(path, write, create, truncate, fd);
+    }
+    if (e != VfsError::Io || kept_.empty()) return e;
+    // Out of backend handles (EMFILE and the like map to Io): the keep cache holds one fd per container, so give those
+    // back and try once more. Containers a handle still uses stay open.
+    const size_t n = kept_.size();
+    kept_.clear();  // inner_mu_ after mu_, as everywhere
+    ++st_.keep_drops;
+    const std::string m = "zpack: opening " + path + " failed (out of file handles?); dropped " + std::to_string(n) +
+                          " kept containers and retried";
+    if (worker_ && worker_->on_worker_thread()) deferred_errors_.push_back(m);
+    else if (diag_) diag_->warn(m);
+    std::lock_guard<std::mutex> ig(inner_mu_);
+    return inner_.open(path, write, create, truncate, fd);
 }
 
 void ZpackVfs::keep(const std::shared_ptr<Container>& c) {
@@ -542,10 +559,7 @@ VfsError ZpackVfs::probe_size(const std::string& path, bool& is_container, uint6
     }
     if (plain_.count(path)) return VfsError::Ok;   // read before: a plain file
     Fd ifd = 0;
-    {
-        std::lock_guard<std::mutex> ig(inner_mu_);
-        if (inner_.open(path, false, false, false, ifd) != VfsError::Ok) return VfsError::Ok;  // let the caller's
-    }                                                                                           // own call report it
+    if (inner_open(path, false, false, false, ifd) != VfsError::Ok) return VfsError::Ok;  // the caller's own call reports it
     std::shared_ptr<Container> c;
     const VfsError e = load(path, ifd, c);
     close_inner(ifd);
@@ -605,10 +619,7 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
     if (!sniffed(path)) {
         Fd ifd = 0;
         VfsError e;
-        {
-            std::lock_guard<std::mutex> ig(inner_mu_);
-            e = inner_.open(path, write, create, truncate, ifd);
-        }
+        e = inner_open(path, write, create, truncate, ifd);
         if (e == VfsError::Ok) fds_[ifd] = Open{}, fd = ifd;
         return e;
     }
@@ -616,17 +627,11 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
     Fd ifd = 0;
     VfsError e;
     if (!write && !create && !truncate && plain_.count(path)) {   // known plain file: no header read
-        {
-            std::lock_guard<std::mutex> ig(inner_mu_);
-            e = inner_.open(path, false, false, false, ifd);
-        }
+        e = inner_open(path, false, false, false, ifd);
         if (e == VfsError::Ok) fds_[ifd] = Open{}, fd = ifd;
         return e;
     }
-    {
-        std::lock_guard<std::mutex> ig(inner_mu_);
-        e = inner_.open(path, false, false, false, ifd);
-    }
+    e = inner_open(path, false, false, false, ifd);
     if (e == VfsError::Ok) {
         std::shared_ptr<Container> c;
         e = load(path, ifd, c);
@@ -656,10 +661,7 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
     } else if (!create) {
         return e;
     }
-    {
-        std::lock_guard<std::mutex> ig(inner_mu_);
-        e = inner_.open(path, write, create, truncate, ifd);
-    }
+    e = inner_open(path, write, create, truncate, ifd);
     if (e == VfsError::Ok) {
         forget(path);
         fds_[ifd] = Open{};

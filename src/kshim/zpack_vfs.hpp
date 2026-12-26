@@ -135,6 +135,7 @@ struct ZpackStats {
     // base resolve) and their host time; opens and probes served by a container that was still live (no header read).
     uint64_t header_reads = 0, header_ns = 0, live_hits = 0;
     uint64_t kept = 0;  // containers held by the keep cache now (ZpackOptions::keep_headers)
+    uint64_t keep_drops = 0;  // keep cache emptied because a backend open failed (out of handles), then retried
     uint64_t warm_requests = 0;  // warm() calls queued (open-sequence prefetch)
     // RC12 5.2 request table (ZpackOptions::request_states): its counters, when on.
     bool req_on = false;
@@ -322,6 +323,8 @@ private:
     std::deque<std::pair<std::string, std::shared_ptr<Container>>> pinned_;  // list prefetch targets kept open
     std::list<std::shared_ptr<Container>> kept_;  // opt_.keep_headers: recently adopted containers (front = newest)
     void keep(const std::shared_ptr<Container>& c);  // mu_ held
+    // mu_ held, inner_mu_ not: inner_.open, and on VfsError::Io with containers kept, drop the keep cache and retry once.
+    VfsError inner_open(const std::string& path, bool write, bool create, bool truncate, Fd& fd);
     void forget(const std::string& path);             // mu_ held: the path changed on the backend
     size_t outstanding_ = 0;  // worker tasks posted and not finished
     bool closing_ = false;
