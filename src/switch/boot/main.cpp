@@ -2233,6 +2233,15 @@ int main(int argc, char** argv) {
                           "device_wait_timeouts=%lld hold_releases=%lld",
                           gc[0], gcpu >= 0 ? (long long)(gcpu / 1000000) : -1LL, gc[1], gc[2], gc[3], gc[4], gc[5]);
             diag_note(b);
+            {   // RC13 C2: device_wait_ms above split by what the pusher was doing (same cadence, cumulative, log only)
+                long long dw[NGB_BOOT_DEV_WAIT] = {};
+                ngb_boot_dev_wait(dw);
+                std::snprintf(b, sizeof b,
+                              "DEV_WAIT decode_ms=%lld lock_ms=%lld reserve_ms=%lld idle_ms=%lld flip_ms=%lld uber_ms=%lld "
+                              "submit_ms=%lld run_wall_ms=%lld run_cpu_ms=%lld",
+                              dw[0], dw[4], dw[5], dw[6], dw[1], dw[2], dw[3], dw[7], dw[8]);
+                diag_note(b);
+            }
             {   // RC12 diagnostic, NGB_ENTRY_GAPS=1 only: lifted-code stretches the guest clock never saw (cumulative)
                 char eg[1200];
                 if (ngb_boot_entry_gaps(eg, sizeof eg)) diag_note(eg);
