@@ -162,3 +162,6 @@ target_compile_definitions(host_boot_io_model_vfs_test PRIVATE NGB_TEST_NAME="io
 target_include_directories(host_boot_io_model_vfs_test PRIVATE tools/host-boot)
 target_link_libraries(host_boot_io_model_vfs_test PRIVATE ngb_kshim Threads::Threads)
 add_test(NAME host_boot_io_model_vfs COMMAND host_boot_io_model_vfs_test)
+if(NGB_PYTHON3)
+  add_test(NAME host_boot_io_trace_cut COMMAND ${NGB_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/host_boot/test_io_trace_cut.py)
+endif()

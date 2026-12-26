@@ -24,6 +24,8 @@
 #include <memory>
 #include <climits>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include "vblank.hpp"  // ADR 0040: --realtime
 #include "io_model_vfs.hpp"  // --io-model / NGB_HOST_IO_MODEL, NGB_HOST_IO_TRACE
 #ifdef NGB_HOST_PGRAPH
@@ -191,6 +193,41 @@ bool inside_git_checkout(const std::string& path) {
         const size_t s2 = p.rfind('/');
         p = s2 ? p.substr(0, s2) : "/";
     }
+}
+// --prefill-z N (NGB_HOST_PREFILL_Z): seed <root>/cache/Z with N decoy files named zz_prefill_NN.afs, sparse and sized like
+// every k-th game/*.afs, so a writable open scans a console-like Z: (about 70 files after some play, RC12). Decoys, not
+// copies: the game never reads them, so behaviour does not change; only the directory the shim lists and stats grows.
+// Local only: the root is a per-run folder under ~/ngb-local (refused inside a git checkout).
+bool prefill_z(const std::string& root, unsigned n, std::string& msg) {
+    std::string r = root;
+    while (r.size() > 1 && r.back() == '/') r.pop_back();
+    if (inside_git_checkout(r + "/x")) { msg = "refused: root inside a git checkout"; return false; }
+    std::vector<std::pair<std::string, off_t>> afs;
+    if (DIR* d = opendir((r + "/game").c_str())) {
+        while (dirent* e = readdir(d)) {
+            const std::string name = e->d_name;
+            struct stat st;
+            if (name.size() > 4 && name.compare(name.size() - 4, 4, ".afs") == 0 &&
+                ::stat((r + "/game/" + name).c_str(), &st) == 0 && S_ISREG(st.st_mode))
+                afs.emplace_back(name, st.st_size);
+        }
+        closedir(d);
+    }
+    if (afs.empty()) { msg = "no game/*.afs to take sizes from"; return false; }
+    std::sort(afs.begin(), afs.end());
+    ::mkdir((r + "/cache").c_str(), 0755);
+    ::mkdir((r + "/cache/Z").c_str(), 0755);
+    for (unsigned i = 0; i < n; ++i) {
+        char nm[64];
+        std::snprintf(nm, sizeof nm, "/cache/Z/zz_prefill_%02u.afs", i);
+        const int fd = ::open((r + nm).c_str(), O_WRONLY | O_CREAT, 0644);
+        if (fd < 0) { msg = "cannot create Z: decoys"; return false; }
+        const bool ok = ::ftruncate(fd, afs[(size_t(i) * afs.size()) / n].second) == 0;
+        ::close(fd);
+        if (!ok) { msg = "ftruncate failed"; return false; }
+    }
+    msg = std::to_string(n) + " decoys in " + r + "/cache/Z";
+    return true;
 }
 std::string relaunch_suffixed(const std::string& path, int relaunches) {
     if (!relaunches || path.empty()) return path;
@@ -634,6 +671,7 @@ int main(int argc, char** argv) {
     // thread since the previous row, CPU ns of the whole process since the previous row (the difference is the render,
     // audio and pusher threads). The stability suite turns these into estimated frame times; no game data in the file.
     std::string frame_log_path;
+    unsigned prefill_z_n = std::getenv("NGB_HOST_PREFILL_Z") ? static_cast<unsigned>(std::atoi(std::getenv("NGB_HOST_PREFILL_Z"))) : 0;
     std::string io_model_text = std::getenv("NGB_HOST_IO_MODEL") ? std::getenv("NGB_HOST_IO_MODEL") : "";  // --io-model overrides
     int64_t frame_log_from_ms = 0;
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
@@ -698,6 +736,7 @@ int main(int argc, char** argv) {
         else if (a == "--renderer" && v) renderer = argv[++i];
         else if (a == "--frame-log" && v) frame_log_path = argv[++i];
         else if (a == "--io-model" && v) io_model_text = argv[++i];
+        else if (a == "--prefill-z" && v) prefill_z_n = static_cast<unsigned>(std::atoi(argv[++i]));
         else if (a == "--frame-log-from-ms" && v) frame_log_from_ms = std::atoll(argv[++i]);
         else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
@@ -786,7 +825,7 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K] [--renderer vulkan|dk-shim]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--io-model <spec>] [--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
+                                 "[--io-model <spec>] [--prefill-z N] [--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
                                  "[--realtime-from-ms T --load vblank-fixed:N|vblank-jitter:A:B|guest-jitter:A:B|guest-stall:P:L|render:A:B|gpu:A:B ...] [--flip-log <csv>]\n", argv[0]);
             return 2;
         }
@@ -812,6 +851,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         o.pads = &g_pads;
+    }
+    if (prefill_z_n) {
+        std::string m;
+        if (!prefill_z(o.root, prefill_z_n, m)) {
+            std::fprintf(stderr, "--prefill-z: %s\n", m.c_str());
+            return 2;
+        }
+        std::fprintf(stderr, "prefill-z: %s\n", m.c_str());
     }
     // Slow-storage model and open-sequence recorder (io_model_vfs.hpp): both local, both off by default; with neither
     // set no decorator is installed and the run is identical to one without this code.
