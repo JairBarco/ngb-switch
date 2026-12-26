@@ -823,3 +823,68 @@ TEST(header_reads_and_live_hits_are_counted) {
     CHECK(z.stats().header_reads == 2 && inner.reads > reads0);
     CHECK(z.close(f3) == VfsError::Ok);
 }
+
+namespace {
+std::string read_all(IVfs& v, const std::string& path) {
+    IVfs::Fd fd = 0;
+    if (v.open(path, false, false, false, fd) != VfsError::Ok) return "<open failed>";
+    uint64_t n = 0;
+    v.size(fd, n);
+    std::string out(static_cast<size_t>(n), '\0');
+    uint32_t got = 0;
+    if (n) v.read(fd, 0, &out[0], static_cast<uint32_t>(n), got);
+    v.close(fd);
+    out.resize(got);
+    return out;
+}
+}  // namespace
+
+// RC13 (NGB_IO_HDR_KEEP): a reopen after the last close is a live hit (no header/table read, one backend open instead
+// of two); a folder listing's probe seeds the cache; the bytes are those of the cache-off layer; the cap evicts the
+// oldest; removing or renaming a path drops it.
+TEST(header_keep_makes_reopen_a_live_hit_with_identical_bytes) {
+    CountingVfs off_inner, on_inner;
+    Diag diag;
+    diag.sink = [](Sev, const std::string&) {};
+    ZpackOptions on_opt;
+    on_opt.readahead_base = on_opt.readahead_max = 0;
+    on_opt.pattern_lookahead = 0;
+    ZpackOptions off_opt = on_opt;
+    on_opt.keep_headers = 3;
+    ZpackVfs off(off_inner, {"sd/game"}, off_opt, &diag), on(on_inner, {"sd/game"}, on_opt, &diag);
+    std::vector<std::string> data;
+    for (int i = 0; i < 4; ++i) {
+        data.push_back(zt::synth(200000 + 777 * i, static_cast<char>('a' + i)));
+        for (auto* v : {&off_inner, &on_inner}) v->mem.put_file("sd/game/f" + std::to_string(i) + ".bin", zt::pack(data[i], 3));
+    }
+    for (auto* v : {&off_inner, &on_inner}) v->mem.put_file("sd/game/plain.txt", "plain");
+    for (int round = 0; round < 3; ++round)
+        for (int i = 0; i < 3; ++i) {
+            const std::string p = "sd/game/f" + std::to_string(i) + ".bin";
+            CHECK(read_all(on, p) == data[i]);
+            CHECK(read_all(off, p) == data[i]);
+        }
+    CHECK(off.stats().header_reads == 9);  // off: every reopen reads the header again
+    CHECK(on.stats().header_reads == 3);   // on: once per container
+    CHECK(on.stats().live_hits == 6 && on.stats().kept == 3);
+    CHECK(on_inner.opens < off_inner.opens && on_inner.reads < off_inner.reads);
+    // The cap: a fourth container evicts the oldest, which then reads its header again.
+    CHECK(read_all(on, "sd/game/f3.bin") == data[3]);
+    CHECK(on.stats().kept == 3 && on.stats().header_reads == 4);
+    CHECK(read_all(on, "sd/game/f0.bin") == data[0]);
+    CHECK(on.stats().header_reads == 5);
+    // A rename through the layer drops the kept container under the old name.
+    CHECK(on.rename("sd/game/f1.bin", "sd/game/g1.bin") == VfsError::Ok);
+    CHECK(read_all(on, "sd/game/g1.bin") == data[1]);
+    IVfs::Fd fd = 0;
+    CHECK(on.open("sd/game/f1.bin", false, false, false, fd) != VfsError::Ok);
+    // Listing probes seed the cache: opening what was listed reads no header.
+    CountingVfs l_inner;
+    ZpackVfs l(l_inner, {"sd/game"}, on_opt, &diag);
+    for (int i = 0; i < 3; ++i) l_inner.mem.put_file("sd/game/f" + std::to_string(i) + ".bin", zt::pack(data[i], 3));
+    std::vector<VfsEntry> ls;
+    CHECK(l.list_dir("sd/game", ls) == VfsError::Ok && ls.size() == 3);
+    CHECK(l.stats().header_reads == 3);
+    for (int i = 0; i < 3; ++i) CHECK(read_all(l, "sd/game/f" + std::to_string(i) + ".bin") == data[i]);
+    CHECK(l.stats().header_reads == 3 && l.stats().live_hits == 3);
+}

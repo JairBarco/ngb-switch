@@ -264,6 +264,7 @@ ZpackVfs::~ZpackVfs() {
         closing_ = true;  // queued read-ahead becomes a no-op; wait for the tasks already handed to the worker
         cv_.wait(g, [this] { return outstanding_ == 0; });
         pinned_.clear();
+        kept_.clear();
         for (auto& f : fds_) f.second.c.reset();
     }
     for (auto& f : fds_) close_inner(f.first);
@@ -290,6 +291,7 @@ ZpackStats ZpackVfs::stats() const {
     s.decode_ns = decode_ns_.load(std::memory_order_relaxed);
     s.header_reads = header_reads_.load(std::memory_order_relaxed);
     s.header_ns = header_ns_.load(std::memory_order_relaxed);
+    s.kept = kept_.size();
     if (req_) {
         s.req_on = true;
         s.req = req_->stats();
@@ -491,9 +493,25 @@ VfsError ZpackVfs::adopt(const std::string& path, zpack::Header&& h, std::shared
     ct->id = id->second;
     sizes_[path] = ct->h.size;
     live_[path] = ct;
+    keep(ct);
     c = std::move(ct);
     ++st_.opens;
     return VfsError::Ok;
+}
+
+void ZpackVfs::keep(const std::shared_ptr<Container>& c) {
+    if (!opt_.keep_headers) return;
+    kept_.push_front(c);  // adopt runs only for a path with no live container, so c is not in the list yet
+    while (kept_.size() > opt_.keep_headers) kept_.pop_back();  // may close a container: inner_mu_ after mu_
+}
+
+void ZpackVfs::forget(const std::string& path) {
+    sizes_.erase(path);
+    plain_.erase(path);
+    path_ids_.erase(path);
+    live_.erase(path);
+    for (auto it = kept_.begin(); it != kept_.end();)
+        it = (*it)->path == path ? kept_.erase(it) : std::next(it);
 }
 
 VfsError ZpackVfs::load(const std::string& path, Fd ifd, std::shared_ptr<Container>& c) {
@@ -637,10 +655,7 @@ VfsError ZpackVfs::open(const std::string& path, bool write, bool create, bool t
         e = inner_.open(path, write, create, truncate, ifd);
     }
     if (e == VfsError::Ok) {
-        sizes_.erase(path);
-        plain_.erase(path);
-        path_ids_.erase(path);
-        live_.erase(path);
+        forget(path);
         fds_[ifd] = Open{};
         fd = ifd;
     }
@@ -1216,7 +1231,7 @@ VfsError ZpackVfs::remove(const std::string& path) {
         std::lock_guard<std::mutex> ig(inner_mu_);
         e = inner_.remove(path);
     }
-    if (e == VfsError::Ok) sizes_.erase(path), plain_.erase(path), path_ids_.erase(path), live_.erase(path);
+    if (e == VfsError::Ok) forget(path);
     return e;
 }
 
@@ -1228,7 +1243,7 @@ VfsError ZpackVfs::rename(const std::string& from, const std::string& to) {
         e = inner_.rename(from, to);
     }
     if (e == VfsError::Ok) {
-        for (const auto* p : {&from, &to}) sizes_.erase(*p), plain_.erase(*p), path_ids_.erase(*p), live_.erase(*p);
+        for (const auto* p : {&from, &to}) forget(*p);
     }
     return e;
 }

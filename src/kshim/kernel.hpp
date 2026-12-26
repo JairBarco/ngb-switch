@@ -102,6 +102,9 @@ struct KernelConfig {
     // RC13 (NGB_IO_WR_CACHE): cache the names resolution learns on the cache drives (X: Y: Z: C:) until the next
     // name-changing call through the I/O stack (file_io.cpp IoState::wr_cache). Off by default.
     bool io_wr_cache = false;
+    // RC13 (NGB_IO_HDR_KEEP=N, 0 = off): zpack containers kept open after their last close, most recent N (parsed
+    // header and block table plus one backend fd each), so a reopen reads no header and opens no second fd.
+    uint32_t io_hdr_keep = 0;
     uint32_t io_readahead_blocks = 4;          // sequential read-ahead base window (doubles up to 4x)
     bool io_prefetch_learn = true;  // record the first-touch order of demand reads and write the list (NGB_IO_PREFETCH_LEARN=0 off)
     std::string io_prefetch_list;   // recorded prefetch list; "" = <root>/ngb-io-prefetch.txt when present
