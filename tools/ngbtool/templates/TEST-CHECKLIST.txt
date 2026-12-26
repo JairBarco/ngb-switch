@@ -53,6 +53,16 @@ Tests
                         check the change took (ENV_FILE line in boot-ui.log names the key); set it back to Default.
                         Then Export logs: the row shows the path of the ngb-logs file and the file is on the card.
 
+What is new in RC14 (0.9.0-rc14, build @BUILD_ID@)
+--------------------------------------------------------------------
+Check these in addition to the list above (the RC13 block below still applies):
+[ ] H. Load lines      After a run with Export logs: the file has LOAD_IO and DEV_WAIT lines. Send it as always.
+[ ] I. Load speed      Faster loading is ON by default: load one level and note how long the loading screen takes. Then Settings > Lab >
+                        "Load caches (test)" = Off, restart, load the same level and note the time. Set the row back to Default.
+[ ] J. Lab rows        Settings > Lab: "Device hold cap (test)", "Dyn-res cadence (test)", "Shadow PCF test" and "Load caches (test)" show Default / Off, change
+                        to a value, restart, play a fight for 3 minutes: note anything that looks different (stutter, shadows) and set
+                        the row back afterwards.
+
 What is new in RC13 (0.9.0-rc13, build @BUILD_ID@)
 --------------------------------------------------------------------
 Check these in addition to the list above:

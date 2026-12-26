@@ -72,6 +72,21 @@ For the shortcut's icon, copy one of the images in this folder to the SD card if
 Forwarders need Atmosphere with signature patches; installed unsigned titles can be flagged online, so stay offline
 or use emuMMC. Your console, your risk. This package does not include a forwarder.
 
+What is new in RC14 (0.9.0-rc14, build @BUILD_ID@)
+--------------------------------------------------------------------
+RC14 REPLACES rc13 (same title ID): install it over rc13 the same way (saves, settings and the shader cache stay). Marks: [on] on by
+default; [opt-in] off unless you turn it on (in the menu: Settings > Lab, or a line in ngb-env.txt).
+  - [on][Mac] faster loading: writable-folder cache, name-only listings, container header keep (32). Mac model: card-route load
+    193 s -> ~112 s, worst file open 1.9 s -> 0.2 s. Turn off: Lab > Load caches (test) = Off. Not yet measured on a console.
+  - [opt-in] NGB_IO_OPEN_PREFETCH (per-scene open-sequence prefetch) stays off: put NGB_IO_OPEN_PREFETCH=1 in ngb-env.txt to try it.
+  - [on] Two new log lines, nothing else changes: LOAD_IO (per-scene file-open and read cost) and DEV_WAIT (the device wait split
+    by what the GPU command processing was doing) in logs/diag-NNN.txt. Export logs bundles them.
+  - [opt-in] Settings > Lab test rows, each needs a restart and is Off/Default until you pick it: Device hold cap (test) Default /
+    2 ms / 0 ms; Dyn-res cadence (test) Off / On; Shadow PCF test Off / 4096 (small shadows use one compare instead of PCF); Load caches (test)
+    Default / Off (the kill switch for the faster loading above).
+  - The RC13 items remain: deko3d (experimental, Vulkan stays the default), Cheats (your own cheats.toml), the Lab test rows and
+    Export logs.
+
 What is new in RC13 (0.9.0-rc13, build @BUILD_ID@)
 --------------------------------------------------------------------
 RC13 replaces rc12 (same title ID, same install). Marks: [on] on by default; [opt-in] off unless you turn it on.
