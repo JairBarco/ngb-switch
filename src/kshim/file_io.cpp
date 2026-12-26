@@ -1254,6 +1254,7 @@ void apply_io_env(KernelConfig& c) {
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     env_flag("NGB_IO_WR_CACHE", c.io_wr_cache);
+    env_u32("NGB_IO_HDR_KEEP", c.io_hdr_keep);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
     env_str("NGB_IO_PREFETCH_LIST", c.io_prefetch_list);
     env_str("NGB_IO_TRACE", c.io_trace);
@@ -1335,6 +1336,7 @@ IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
         o.scene_gap_ms = cfg.io_scene_gap_ms;
         o.request_states = cfg.io_request_states && prefetch;
         o.slow_block_us = cfg.io_slow_block_us;
+        o.keep_headers = cfg.io_zpack_legacy ? 0 : cfg.io_hdr_keep;
         const std::string game = cfg.roots.game_dir.empty() ? root + "/game" : cfg.roots.game_dir;
         auto z = std::make_unique<ZpackVfs>(backend, std::vector<std::string>{game}, o, &diag);
         if (prefetch) {
@@ -1388,6 +1390,10 @@ IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
         diag.info("io: non-blocking completion on (slice " + std::to_string(cfg.io_nonblock_slice_us) + " us, max " +
                   std::to_string(cfg.io_nonblock_max_us) + " us)");
     if (cfg.io_slow_us) diag.warn("io: slow-storage injection " + std::to_string(cfg.io_slow_us) + " us per read (A/B)");
+#if defined(NGB_HAVE_ZSTD)
+    if (io_->zpack && io_->zpack->options().keep_headers)
+        diag.info("io: zpack header keep on (" + std::to_string(io_->zpack->options().keep_headers) + " containers)");
+#endif
     if (cfg.io_slow_block_us)
         diag.warn("io: slow-storage injection " + std::to_string(cfg.io_slow_block_us) + " us per zpack block read (A/B)");
     g_io_kernel = this;
@@ -1501,7 +1507,7 @@ std::string Kernel::io_summary() const {
                       "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
                       "scene_cancelled=%llu zp_reads=%llu zp_req_mb=%.1f zp_phys_mb=%.1f zp_decoded_mb=%.1f "
                       "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f zp_hdr_reads=%llu zp_hdr_ms=%.3f "
-                      "zp_live_hits=%llu",
+                      "zp_live_hits=%llu zp_kept=%llu hdr_keep=%llu",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
@@ -1511,7 +1517,8 @@ std::string Kernel::io_summary() const {
                       (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled,
                       (unsigned long long)z.reads, z.bytes_requested / 1048576.0, z.bytes_physical / 1048576.0,
                       z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6,
-                      (unsigned long long)z.header_reads, z.header_ns / 1e6, (unsigned long long)z.live_hits);
+                      (unsigned long long)z.header_reads, z.header_ns / 1e6, (unsigned long long)z.live_hits,
+                      (unsigned long long)z.kept, (unsigned long long)io_->zpack->options().keep_headers);
         const size_t m = std::strlen(b);
         if (z.req_on && m < sizeof b)
             std::snprintf(b + m, sizeof b - m,

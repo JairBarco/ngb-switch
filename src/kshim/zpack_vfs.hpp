@@ -134,6 +134,7 @@ struct ZpackStats {
     // RC13 open cost: container headers read from the backend (header + block table + parse, on open, stat probe or
     // base resolve) and their host time; opens and probes served by a container that was still live (no header read).
     uint64_t header_reads = 0, header_ns = 0, live_hits = 0;
+    uint64_t kept = 0;  // containers held by the keep cache now (ZpackOptions::keep_headers)
     // RC12 5.2 request table (ZpackOptions::request_states): its counters, when on.
     bool req_on = false;
     io::ReqStats req;
@@ -161,6 +162,10 @@ struct ZpackOptions {
     size_t pinned_containers = 16;       // containers kept open for list prefetches of files the guest has not opened
     size_t base_containers = 16;         // v2: base containers kept open while their referrers stream (ADR 0034 3.1)
     bool cache_ref_bases = false;        // v2: keep the base blocks a reference decoded in the cache (ADR 0034 3.4)
+    // RC13 open cost (NGB_IO_HDR_KEEP): the most recent `keep_headers` containers stay open after their last close
+    // (header, block table and their own backend fd), including those a folder listing probed, so reopening one is a
+    // live hit: no header or table read, no second backend open. The bytes served never depend on it. 0 = off.
+    size_t keep_headers = 0;
     // RC12 5.2 (NGB_IO_REQ=1, off by default): every read-ahead and demand block goes through an io::RequestTable
     // (io_request.hpp): coalesced, demand over speculative, speculative work bounded by req_cfg (a refused block is
     // simply not read ahead), scene changes drop queued speculative blocks, and each block's states are counted.
@@ -307,6 +312,9 @@ private:
     std::chrono::steady_clock::time_point learn_last_{};
     void write_learned(bool cancelled);
     std::deque<std::pair<std::string, std::shared_ptr<Container>>> pinned_;  // list prefetch targets kept open
+    std::list<std::shared_ptr<Container>> kept_;  // opt_.keep_headers: recently adopted containers (front = newest)
+    void keep(const std::shared_ptr<Container>& c);  // mu_ held
+    void forget(const std::string& path);             // mu_ held: the path changed on the backend
     size_t outstanding_ = 0;  // worker tasks posted and not finished
     bool closing_ = false;
     std::vector<std::string> deferred_errors_;
