@@ -1308,9 +1308,9 @@ IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
     io_->be = counter.get();
     io_backend_counter = std::move(counter);
     IVfs& backend = *io_backend_counter;
-    io_->wr_cache = cfg.io_wr_cache;
-    if (io_->wr_cache) diag.info("io: cache-drive name cache on (NGB_IO_WR_CACHE)");
     apply_io_env(cfg);
+    io_->wr_cache = cfg.io_wr_cache;  // after the env: NGB_IO_WR_CACHE may set it
+    if (io_->wr_cache) diag.info("io: cache-drive name cache on (NGB_IO_WR_CACHE)");
     io_worker = std::make_unique<IoWorker>();
     std::string root = cfg.roots.root;
     while (!root.empty() && root.back() == '/') root.pop_back();

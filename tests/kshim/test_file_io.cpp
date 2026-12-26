@@ -807,3 +807,16 @@ TEST(wr_cache_leaves_save_drives_alone) {
     CHECK(e.k.io_stats().wr_cache_hits == hits && e.k.io_stats().wr_cache_misses == misses);
     CHECK(e.t.find("bytes s") != std::string::npos);
 }
+
+// The harness turns the cache on through the environment (the console through its config): both must reach it.
+TEST(wr_cache_env_flag_turns_it_on) {
+    ::setenv("NGB_IO_WR_CACHE", "1", 1);
+    WrEnv e(false);
+    ::unsetenv("NGB_IO_WR_CACHE");
+    CHECK(e.k.io_summary().find(" wr_cache=1 ") != std::string::npos);
+    uint32_t h = e.op("\\??\\Z:\\", R, fa::OPEN, fa::DIRECTORY_FILE);
+    if (h) e.k.NtClose(h);
+    h = e.op("\\??\\Z:\\", R, fa::OPEN, fa::DIRECTORY_FILE);
+    if (h) e.k.NtClose(h);
+    CHECK(e.k.io_stats().wr_cache_hits > 0);
+}
