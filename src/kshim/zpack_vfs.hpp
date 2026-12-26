@@ -228,6 +228,8 @@ public:
     VfsError rename(const std::string& from, const std::string& to) override;
     VfsError list_dir(const std::string& path, std::vector<VfsEntry>& out) override;
     VfsError list_names(const std::string& path, std::vector<std::string>& out) override;  // no container probe
+    // Outside the sniffed prefixes: forwarded with the hint; inside: open() (the container sniff needs its own open).
+    VfsError open_known(const std::string& path, bool write, bool create, bool truncate, const VfsStat& known, Fd& fd) override;
     uint64_t free_bytes(const std::string& path) override;
     uint64_t total_bytes(const std::string& path) override;
 

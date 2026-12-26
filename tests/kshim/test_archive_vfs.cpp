@@ -331,3 +331,35 @@ TEST(list_names_matches_list_dir_names) {
     }
     rmdir((d.path + "/game").c_str());
 }
+
+// RC15 NGB_IO_OPEN_HINT: PosixVfs::open_known gives open()'s results: a known file opens without a stat and reads the
+// same; a read-only path refuses a write; a directory takes open()'s path; a file that vanished after its stat gets
+// open()'s answer, not the raw host error.
+TEST(posix_open_known_matches_open) {
+    Dir d;
+    d.put("a.bin", "hello");
+    PosixVfs posix;
+    const std::string p = d.path + "/a.bin";
+    VfsStat st;
+    CHECK(posix.stat(p, st) == VfsError::Ok && !st.is_dir);
+    IVfs::Fd f1 = 0, f2 = 0;
+    CHECK(posix.open(p, false, false, false, f1) == VfsError::Ok);
+    CHECK(posix.open_known(p, false, false, false, st, f2) == VfsError::Ok);
+    char a[8] = {}, b[8] = {};
+    uint32_t ga = 0, gb = 0;
+    CHECK(posix.read(f1, 0, a, 5, ga) == VfsError::Ok && posix.read(f2, 0, b, 5, gb) == VfsError::Ok);
+    CHECK(ga == 5 && gb == 5 && std::memcmp(a, b, 5) == 0);
+    posix.close(f1);
+    posix.close(f2);
+    posix.read_only_prefixes.push_back(d.path);
+    CHECK(posix.open_known(p, true, false, false, st, f2) == posix.open(p, true, false, false, f1));
+    posix.read_only_prefixes.clear();
+    VfsStat dst;
+    CHECK(posix.stat(d.path, dst) == VfsError::Ok && dst.is_dir);
+    CHECK(posix.open_known(d.path, false, false, false, dst, f2) == VfsError::Ok);
+    CHECK(posix.read(f2, 0, a, 1, ga) == VfsError::IsDir);  // a directory handle, as open() makes
+    posix.close(f2);
+    unlink(p.c_str());  // gone after the stat: the hint is stale
+    CHECK(posix.open_known(p, false, false, false, st, f2) == posix.open(p, false, false, false, f1));
+    CHECK(posix.open(p, false, false, false, f1) == VfsError::NotFound);
+}

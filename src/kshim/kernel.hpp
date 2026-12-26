@@ -111,6 +111,9 @@ struct KernelConfig {
     // the learned sequence are warmed on the I/O worker (zpack header + first block). Needs zpack read-ahead on and a
     // list: io_open_prefetch_list, "" = <root>/ngb-open-prefetch.txt (local, game-derived). Off by default.
     bool io_open_prefetch = false;
+    // RC15 (NGB_IO_OPEN_HINT): create_file's open of an existing file passes its stat on (IVfs::open_known), so the
+    // POSIX backend skips its own stat, while no name changed since that stat (backend mutation generation).
+    bool io_open_hint = false;
     std::string io_open_prefetch_list;
     uint32_t io_open_prefetch_ahead = 4;
     // RC13 (NGB_IO_HDR_KEEP=N, 0 = off): zpack containers kept open after their last close, most recent N (parsed
@@ -252,6 +255,7 @@ public:
         // sdmc for saves/ and cache/). list_entries = entries the backend's listings returned (the POSIX backend stats each).
         uint64_t be_stats = 0, be_opens = 0, be_reads = 0, be_writes = 0, be_lists = 0, be_list_entries = 0, be_other = 0;
         uint64_t be_name_lists = 0;  // of be_lists: name-only listings (IVfs::list_names)
+        uint64_t be_hinted_opens = 0;  // of be_opens: opens with a known stat (IVfs::open_known)
         uint64_t opf_warms = 0;      // open-sequence prefetch: paths handed to the zpack layer to warm
         // NGB_IO_WR_CACHE lookups: listings, drive roots and shadow checks; NtQueryDirectoryFile listings; create_file stats
         uint64_t wr_cache_hits = 0, wr_cache_misses = 0, wr_dir_hits = 0, wr_dir_misses = 0;

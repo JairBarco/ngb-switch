@@ -607,6 +607,25 @@ VfsError ZpackVfs::list_dir(const std::string& path, std::vector<VfsEntry>& out)
     return VfsError::Ok;
 }
 
+VfsError ZpackVfs::open_known(const std::string& path, bool write, bool create, bool truncate, const VfsStat& known,
+                              Fd& fd) {
+    {
+        std::lock_guard<std::mutex> g(mu_);
+        if (!sniffed(path)) {
+            fd = 0;
+            Fd ifd = 0;
+            VfsError e;
+            {
+                std::lock_guard<std::mutex> ig(inner_mu_);
+                e = inner_.open_known(path, write, create, truncate, known, ifd);
+            }
+            if (e == VfsError::Ok) fds_[ifd] = Open{}, fd = ifd;
+            return e;
+        }
+    }
+    return open(path, write, create, truncate, fd);
+}
+
 VfsError ZpackVfs::list_names(const std::string& path, std::vector<std::string>& out) {
     std::lock_guard<std::mutex> g(mu_);  // same lock order as list_dir
     std::lock_guard<std::mutex> ig(inner_mu_);
