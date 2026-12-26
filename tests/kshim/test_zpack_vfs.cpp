@@ -904,3 +904,31 @@ TEST(list_names_probes_no_container) {
     CHECK(z.list_dir("sd/game", e) == VfsError::Ok && e.size() == 10 && z.stats().header_reads == 10);
     for (size_t i = 0; i < e.size(); ++i) CHECK(e[i].name == n[i]);
 }
+
+// RC13 open-sequence prefetch (NGB_IO_OPEN_PREFETCH): warm() reads a not-yet-opened container's header and its first
+// block on the worker; the guest's open is then a live hit and its first read a cache hit, with the same bytes. No-op
+// for plain files, outside the prefix, and without a worker.
+TEST(warm_prepares_a_container_without_changing_its_bytes) {
+    PEnv e;
+    const std::string data = zt::synth(400000, 'w');
+    e.mem.put_file("sd/game/w.bin", zt::pack(data, 3));
+    e.mem.put_file("sd/game/plain.bin", "plain");
+    e.mem.put_file("sd/other/x.bin", zt::pack(data, 3));
+    e.z.warm("sd/game/w.bin", 1);
+    e.z.warm("sd/game/plain.bin", 1);
+    e.z.warm("sd/other/x.bin", 1);  // outside the sniffed prefix: ignored
+    e.worker.wait_idle();
+    const ZpackStats s0 = e.z.stats();
+    CHECK(s0.warm_requests == 2 && s0.header_reads == 2);  // w.bin and plain.bin (read and found plain)
+    const IVfs::Fd fd = e.open("sd/game/w.bin");
+    const ZpackStats s1 = e.z.stats();
+    CHECK(s1.header_reads == s0.header_reads && s1.live_hits == s0.live_hits + 1);
+    CHECK(e.read(fd, 0, 1000) == data.substr(0, 1000));
+    CHECK(e.z.stats().cache_hits > s1.cache_hits);  // block 0 was decoded ahead
+    CHECK(e.z.close(fd) == VfsError::Ok);
+    MemVfs m2;
+    ZpackVfs nw(m2, {"sd/game"}, 8, nullptr);  // no worker
+    m2.put_file("sd/game/w.bin", zt::pack(data, 3));
+    nw.warm("sd/game/w.bin", 1);
+    CHECK(nw.stats().warm_requests == 0 && nw.stats().header_reads == 0);
+}

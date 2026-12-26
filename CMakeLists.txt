@@ -68,7 +68,7 @@ endforeach()
 # --- kernel shim (docs/architecture/KERNEL_SHIM.md, ADR 0015). `make -C src/kshim test` runs the same tests under
 #     ASan/UBSan; this target set lets IDEs and ctest see them too. ---
 add_library(ngb_kshim STATIC
-  src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp
+  src/kshim/binding.cpp src/kshim/diag.cpp src/kshim/dispatch.cpp src/kshim/exports.cpp src/kshim/file_io.cpp src/kshim/open_prefetch.cpp
   src/kshim/guest_mem.cpp src/kshim/hal.cpp src/kshim/io.cpp src/kshim/ke.cpp src/kshim/kernel.cpp src/kshim/mm.cpp src/kshim/ob.cpp
   src/kshim/pool.cpp src/kshim/rtl.cpp src/kshim/sched_stub.cpp src/kshim/vfs.cpp src/kshim/xcrypt.cpp
   src/kshim/posix_vfs.cpp src/kshim/archive_vfs.cpp src/kshim/xbe_image.cpp)

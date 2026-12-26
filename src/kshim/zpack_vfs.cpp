@@ -1069,9 +1069,21 @@ void ZpackVfs::queue_block(const std::shared_ptr<Container>& c, uint32_t i, uint
 }
 
 void ZpackVfs::queue_path(const std::string& rel, std::vector<uint32_t> blocks, uint64_t gen) {
+    queue_host_path(pattern_base_ + "/" + rel, std::move(blocks), gen);
+}
+
+void ZpackVfs::warm(const std::string& path, uint32_t first_blocks) {
+    std::lock_guard<std::mutex> g(mu_);
+    if (!worker_ || closing_ || !sniffed(path)) return;
+    ++st_.warm_requests;
+    std::vector<uint32_t> blocks;
+    for (uint32_t b = 0; b < first_blocks; ++b) blocks.push_back(b);
+    queue_host_path(path, std::move(blocks), 0);
+}
+
+void ZpackVfs::queue_host_path(const std::string& path, std::vector<uint32_t> blocks, uint64_t gen) {
     // The container may not be open: resolve it on the worker, and read its header without holding mu_ (the guest
     // must never wait on the worker's I/O for a lock).
-    const std::string path = pattern_base_ + "/" + rel;
     ++outstanding_;
     const bool ok = worker_->post(
         [this, path, blocks, gen](bool cancelled) {

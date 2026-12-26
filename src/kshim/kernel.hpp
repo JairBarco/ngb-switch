@@ -105,6 +105,12 @@ struct KernelConfig {
     // RC13 (NGB_IO_FAST_LIST): name resolution lists folders by name only (IVfs::list_names: no stat per entry on the
     // POSIX backend, no zpack container probe). Off by default.
     bool io_fast_list = false;
+    // RC13 open-sequence prefetch (NGB_IO_OPEN_PREFETCH=1, open_prefetch.hpp): after a game-tree open, the next files of
+    // the learned sequence are warmed on the I/O worker (zpack header + first block). Needs zpack read-ahead on and a
+    // list: io_open_prefetch_list, "" = <root>/ngb-open-prefetch.txt (local, game-derived). Off by default.
+    bool io_open_prefetch = false;
+    std::string io_open_prefetch_list;
+    uint32_t io_open_prefetch_ahead = 4;
     // RC13 (NGB_IO_HDR_KEEP=N, 0 = off): zpack containers kept open after their last close, most recent N (parsed
     // header and block table plus one backend fd each), so a reopen reads no header and opens no second fd.
     uint32_t io_hdr_keep = 0;
@@ -242,6 +248,7 @@ public:
         // sdmc for saves/ and cache/). list_entries = entries the backend's listings returned (the POSIX backend stats each).
         uint64_t be_stats = 0, be_opens = 0, be_reads = 0, be_writes = 0, be_lists = 0, be_list_entries = 0, be_other = 0;
         uint64_t be_name_lists = 0;  // of be_lists: name-only listings (IVfs::list_names)
+        uint64_t opf_warms = 0;      // open-sequence prefetch: paths handed to the zpack layer to warm
         uint64_t wr_cache_hits = 0, wr_cache_misses = 0, wr_dir_hits = 0, wr_dir_misses = 0;  // NGB_IO_WR_CACHE lookups (listings, drive roots, shadow checks)
         uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;

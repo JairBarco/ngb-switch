@@ -73,7 +73,7 @@ export CC GEN_OPT geninc out prelude
 # Our runtime (small; always rebuilt).
 rt_src="recomp_rt/rt_runtime.cpp recomp_rt/rt_boot.cpp recomp_rt/rt_fibers.cpp recomp_rt/ngb_mv.cpp
 recomp_rt/ngb_mv_colour.cpp recomp_rt/ngb_mv_coeffs.cpp recomp_rt/ngb_mv_idct.cpp recomp_rt/ngb_mv_mc.cpp recomp_rt/ngb_mv_mb.cpp recomp_rt/ngb_hk.cpp kshim/diag.cpp kshim/guest_mem.cpp kshim/mm.cpp kshim/pool.cpp
-kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
+kshim/ob.cpp kshim/vfs.cpp kshim/exports.cpp kshim/kernel.cpp kshim/file_io.cpp kshim/open_prefetch.cpp kshim/ke.cpp kshim/rtl.cpp kshim/hal.cpp
 kshim/xcrypt.cpp kshim/dispatch.cpp kshim/binding.cpp kshim/io.cpp kshim/posix_vfs.cpp kshim/archive_vfs.cpp kshim/xbe_image.cpp sched/fiber.cpp
 sched/scheduler.cpp sched/trace.cpp sched/ngb_sched_c.cpp glue/sched_adapter.cpp glue/guest_seh.cpp glue/vblank.cpp
 devices/nv2a.cpp devices/ac97.cpp devices/apu.cpp devices/apu_mixer.cpp devices/apu_audio.cpp platform/adpcm_xbox.cpp

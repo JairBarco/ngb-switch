@@ -29,7 +29,7 @@ M := ../platform/mem
 INC := -I. -I$(K) -I$(F) -I../../tests
 BOOT_INC := $(INC) -I$(S) -I$(G) -I$(D) -I$(M) -I$(P)
 
-KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp ke.cpp rtl.cpp \
+KSHIM_SRC := diag.cpp guest_mem.cpp mm.cpp pool.cpp ob.cpp vfs.cpp exports.cpp kernel.cpp file_io.cpp open_prefetch.cpp ke.cpp rtl.cpp \
              hal.cpp xcrypt.cpp dispatch.cpp binding.cpp io.cpp sched_stub.cpp
 BOOT_SRC := $(S)/fiber.cpp $(S)/scheduler.cpp $(S)/trace.cpp $(S)/ngb_sched_c.cpp $(G)/sched_adapter.cpp \
             $(G)/guest_seh.cpp $(G)/vblank.cpp $(D)/nv2a.cpp $(D)/ac97.cpp $(D)/apu.cpp $(D)/stub_device.cpp $(P)/xbox_pad_bridge.cpp $(P)/input_map.cpp $(D)/usb_ohci.cpp $(D)/xid_gamepad.cpp $(D)/xbox_devices.cpp \
