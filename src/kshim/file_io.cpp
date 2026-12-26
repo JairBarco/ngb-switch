@@ -167,6 +167,12 @@ struct Kernel::IoState {
     uint64_t wr_entries_gen = 0;
     std::unordered_map<std::string, std::vector<VfsEntry>> wr_entries;
     uint64_t wr_dir_hits = 0, wr_dir_misses = 0;
+    // create_file's stat of a cache-drive path: an absent name stays absent until a name changes (mutation generation),
+    // a present one keeps its size and times until anything changes (content generation).
+    uint64_t wr_neg_gen = 0, wr_pos_gen = 0;
+    std::unordered_map<std::string, VfsError> wr_neg;
+    std::unordered_map<std::string, VfsStat> wr_pos;
+    uint64_t wr_stat_hits = 0, wr_stat_misses = 0;
     // dir_mu held: drops the cache if a mutation happened since it was filled; returns the current generation.
     uint64_t wr_sync() {
         const uint64_t g = be->generation();
@@ -503,6 +509,30 @@ struct FileOps {
         if (k.io_->be->content_generation() == g0 && k.io_->wr_entries_gen == g0) k.io_->wr_entries.emplace(dir, out);
         return e;
     }
+    static VfsError stat_cached(Kernel& k, const Resolved& r, VfsStat& out) {
+        if (!r.wr_cached) return k.vfs.stat(r.host_path, out);
+        Kernel::IoState& io = *k.io_;
+        uint64_t m0, c0;
+        {
+            std::lock_guard<std::mutex> g(io.dir_mu);
+            m0 = io.be->generation();
+            c0 = io.be->content_generation();
+            if (m0 != io.wr_neg_gen) io.wr_neg.clear(), io.wr_neg_gen = m0;
+            if (c0 != io.wr_pos_gen) io.wr_pos.clear(), io.wr_pos_gen = c0;
+            auto n = io.wr_neg.find(r.host_path);
+            if (n != io.wr_neg.end()) return ++io.wr_stat_hits, n->second;
+            auto p = io.wr_pos.find(r.host_path);
+            if (p != io.wr_pos.end()) return ++io.wr_stat_hits, out = p->second, VfsError::Ok;
+            ++io.wr_stat_misses;
+        }
+        const VfsError e = k.vfs.stat(r.host_path, out);
+        std::lock_guard<std::mutex> g(io.dir_mu);
+        if ((e == VfsError::NotFound || e == VfsError::ParentNotFound) && io.be->generation() == m0 && io.wr_neg_gen == m0)
+            io.wr_neg.emplace(r.host_path, e);
+        else if (e == VfsError::Ok && io.be->content_generation() == c0 && io.wr_pos_gen == c0)
+            io.wr_pos.emplace(r.host_path, out);
+        return e;
+    }
     static void ensure_drive_root_once(Kernel& k, const Resolved& r) {
         if (!r.wr_cached) return ensure_drive_root(k, r.drive_root);
         once(k, &Kernel::IoState::wr_ensured, r.drive_root, [&] { ensure_drive_root(k, r.drive_root); });
@@ -627,7 +657,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     if (r.writable) FileOps::recover_shadow_once(*this, r);
     open_timer.t_resolved = steady_ns_io();  // name, links, mapping, case resolve, writable-drive setup
     VfsStat s;
-    const VfsError se = vfs.stat(r.host_path, s);
+    const VfsError se = FileOps::stat_cached(*this, r, s);
     open_timer.t_statted = steady_ns_io();
     if (se == VfsError::Ok) {
         if (s.is_dir) {
@@ -1531,6 +1561,8 @@ Kernel::IoStats Kernel::io_stats() const {
         s.wr_cache_misses = io_->wr_misses;
         s.wr_dir_hits = io_->wr_dir_hits;
         s.wr_dir_misses = io_->wr_dir_misses;
+        s.wr_stat_hits = io_->wr_stat_hits;
+        s.wr_stat_misses = io_->wr_stat_misses;
     }
     return s;
 }
@@ -1560,7 +1592,7 @@ std::string Kernel::io_summary() const {
                            "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f "
                            "writes=%llu write_mb=%.1f write_ms=%.3f be_stats=%llu be_opens=%llu be_reads=%llu "
                            "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu fast_list=%d be_name_lists=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu "
-                           "wr_dir_hits=%llu wr_dir_misses=%llu",
+                           "wr_dir_hits=%llu wr_dir_misses=%llu wr_stat_hits=%llu wr_stat_misses=%llu",
                            s.open_resolve_ns / 1e6, s.open_stat_ns / 1e6, s.open_vfs_ns / 1e6,
                            (unsigned long long)s.open_lists, s.open_list_ns / 1e6, (unsigned long long)s.open_fails,
                            s.open_fail_ns / 1e6, (unsigned long long)s.open_writable, s.open_writable_ns / 1e6,
@@ -1572,7 +1604,8 @@ std::string Kernel::io_summary() const {
                            (unsigned long long)s.be_list_entries, (unsigned long long)s.be_other, cfg.io_fast_list ? 1 : 0,
                            (unsigned long long)s.be_name_lists, io_->wr_cache ? 1 : 0,
                            (unsigned long long)s.wr_cache_hits, (unsigned long long)s.wr_cache_misses,
-                           (unsigned long long)s.wr_dir_hits, (unsigned long long)s.wr_dir_misses);
+                           (unsigned long long)s.wr_dir_hits, (unsigned long long)s.wr_dir_misses,
+                           (unsigned long long)s.wr_stat_hits, (unsigned long long)s.wr_stat_misses);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
