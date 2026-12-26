@@ -13,13 +13,23 @@
 #include "game_speed.hpp"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "nv2a.hpp"
 #include "pad_source.hpp"
 
+namespace ngb::kshim { class IVfs; }
+
 namespace ngb::boot {
+
+// Host harness only (tools/host-boot io_model_vfs.hpp): what the boot tells a file-system decorator about the guest.
+struct VfsHooks {
+    std::function<bool()> on_guest_thread;          // true on the thread that runs guest code
+    std::function<int64_t()> guest_ns;              // guest clock (guest thread only)
+    std::function<void(uint64_t ns)> charge_guest;  // advance the guest clock (guest thread only)
+};
 
 struct BootOptions {
     std::string xbe_path;   // the title's default.xbe (read into host memory)
@@ -66,6 +76,10 @@ struct BootOptions {
     // Harness only (ADR 0040 A/B): sleep this long on the guest thread for every guest flip, a stand-in for the extra
     // CPU time per frame of a slower machine (0 = off; never set by the game NRO).
     int64_t throttle_flip_ns = 0;
+    // Harness only (tools/host-boot --io-model, NGB_HOST_IO_TRACE): wraps the game file backend (ArchiveVfs or
+    // PosixVfs) in a decorator the kernel then uses. Returns null for no wrapping. nullptr (the default, and always
+    // in the game NRO): the kernel sees the backend itself.
+    std::function<std::unique_ptr<ngb::kshim::IVfs>(ngb::kshim::IVfs& inner, const VfsHooks& hooks)> vfs_wrap;
     // Harness only (tools/host-boot --load guest-jitter): called on the guest thread at every lifted-code entry
     // checkpoint (every 64 function entries), inside the guest's own work, so a sleep there makes the guest's frames
     // longer the way a slower CPU does. nullptr (the default, and always in the game NRO): nothing is called.

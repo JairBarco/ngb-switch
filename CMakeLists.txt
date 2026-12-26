@@ -155,3 +155,10 @@ target_compile_definitions(glue_service_test PRIVATE NGB_TEST_NAME="glue_service
 target_include_directories(glue_service_test PRIVATE src/overlay)
 target_link_libraries(glue_service_test PRIVATE ngb_glue)
 add_test(NAME glue_service COMMAND glue_service_test)
+
+# --- host boot harness decorator (tools/host-boot/io_model_vfs.hpp): slow-storage model and open-sequence trace. ---
+add_executable(host_boot_io_model_vfs_test tests/host_boot/test_io_model_vfs.cpp)
+target_compile_definitions(host_boot_io_model_vfs_test PRIVATE NGB_TEST_NAME="io_model_vfs")
+target_include_directories(host_boot_io_model_vfs_test PRIVATE tools/host-boot)
+target_link_libraries(host_boot_io_model_vfs_test PRIVATE ngb_kshim Threads::Threads)
+add_test(NAME host_boot_io_model_vfs COMMAND host_boot_io_model_vfs_test)

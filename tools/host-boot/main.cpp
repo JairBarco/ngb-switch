@@ -25,6 +25,7 @@
 #include <climits>
 #include <sys/stat.h>
 #include "vblank.hpp"  // ADR 0040: --realtime
+#include "io_model_vfs.hpp"  // --io-model / NGB_HOST_IO_MODEL, NGB_HOST_IO_TRACE
 #ifdef NGB_HOST_PGRAPH
 #include "host_frames.hpp"  // src/pgraph (ADR 0025): --frames
 #ifdef NGB_HOST_DKSHIM
@@ -633,6 +634,7 @@ int main(int argc, char** argv) {
     // thread since the previous row, CPU ns of the whole process since the previous row (the difference is the render,
     // audio and pusher threads). The stability suite turns these into estimated frame times; no game data in the file.
     std::string frame_log_path;
+    std::string io_model_text = std::getenv("NGB_HOST_IO_MODEL") ? std::getenv("NGB_HOST_IO_MODEL") : "";  // --io-model overrides
     int64_t frame_log_from_ms = 0;
     unsigned overlay_chord_frame = 0;  // --overlay-chord-frame K: hold Minus+R from presented frame K (overlay check)
     unsigned prof_hz = 0;   // --profile
@@ -695,6 +697,7 @@ int main(int argc, char** argv) {
         else if (a == "--deterministic-capture") det_capture = true;
         else if (a == "--renderer" && v) renderer = argv[++i];
         else if (a == "--frame-log" && v) frame_log_path = argv[++i];
+        else if (a == "--io-model" && v) io_model_text = argv[++i];
         else if (a == "--frame-log-from-ms" && v) frame_log_from_ms = std::atoll(argv[++i]);
         else if (a == "--prewarm-from" && v) prewarm_from = argv[++i];
         else if (a == "--frames-dir" && v) frames_dir = argv[++i];
@@ -783,7 +786,7 @@ int main(int argc, char** argv) {
                                  "[--frames N [--frames-dir <dir>] [--frames-from-ms T] [--overlay-chord-frame K] [--renderer vulkan|dk-shim]] [--sample-ms N] "
                                  "[--input-script <file>] [--timeline <file>] [--audio-wav <file>] [--audio-out] "
                                  "[--audio-timeline <csv>] [--perf-window-ms N] [--pusher sync|async] [--prewarm-from <recipes file>] "
-                                 "[--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
+                                 "[--io-model <spec>] [--deterministic-capture] [--frame-log <csv> [--frame-log-from-ms N]] [--realtime] [--game-speed off|measure|auto|lock30] [--throttle-flip-ms N] "
                                  "[--realtime-from-ms T --load vblank-fixed:N|vblank-jitter:A:B|guest-jitter:A:B|guest-stall:P:L|render:A:B|gpu:A:B ...] [--flip-log <csv>]\n", argv[0]);
             return 2;
         }
@@ -809,6 +812,38 @@ int main(int argc, char** argv) {
             return 2;
         }
         o.pads = &g_pads;
+    }
+    // Slow-storage model and open-sequence recorder (io_model_vfs.hpp): both local, both off by default; with neither
+    // set no decorator is installed and the run is identical to one without this code.
+    {
+        ngb::hostboot::IoModelSpec io_spec;
+        std::string err;
+        if (!ngb::hostboot::parse_io_model(io_model_text, io_spec, err)) {
+            std::fprintf(stderr, "--io-model: %s\n", err.c_str());
+            return 2;
+        }
+        const char* tp = std::getenv("NGB_HOST_IO_TRACE");
+        std::string io_trace = tp ? relaunch_suffixed(tp, relaunches) : "";
+        if (!io_trace.empty() && inside_git_checkout(io_trace)) {
+            std::fprintf(stderr, "NGB_HOST_IO_TRACE: refused inside a git checkout (the trace names game files); keep it under ~/ngb-local\n");
+            return 2;
+        }
+        if (io_spec.on || !io_trace.empty()) {
+            std::fprintf(stderr, "io-model: %s, trace %s\n", io_spec.on ? io_model_text.c_str() : "off", io_trace.empty() ? "off" : "on");
+            std::string game_prefix = o.root;
+            while (!game_prefix.empty() && game_prefix.back() == '/') game_prefix.pop_back();
+            game_prefix += "/game";
+            o.vfs_wrap = [io_spec, io_trace, relaunches, game_prefix](ngb::kshim::IVfs& inner, const ngb::boot::VfsHooks& h) {
+                std::FILE* tf = nullptr;
+                if (!io_trace.empty() && !(tf = std::fopen(io_trace.c_str(), relaunches ? "a" : "w")))
+                    std::fprintf(stderr, "NGB_HOST_IO_TRACE: cannot write %s\n", io_trace.c_str());
+                ngb::hostboot::IoHooks hk;
+                hk.on_guest_thread = h.on_guest_thread;
+                hk.guest_ns = h.guest_ns;
+                hk.charge_guest = h.charge_guest;
+                return std::unique_ptr<ngb::kshim::IVfs>(new ngb::hostboot::IoModelVfs(inner, io_spec, std::move(hk), tf, game_prefix));
+            };
+        }
     }
     if (!frame_log_path.empty()) {
         static std::FILE* fl = std::fopen(frame_log_path.c_str(), "w");
