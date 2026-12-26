@@ -9,12 +9,26 @@ Per segment: guest range, wall range and span (the load wall time), call counts,
 the modelled latency), opens (count, average, max ms), bytes read and written, and the files written.
 The trace names game files: keep it and the output under ~/ngb-local.   usage: io-trace-cut.py <trace> [--gap S] [--at G,..]
 """
+import os
 import sys
+import tempfile
+
+_ALLOWED_ROOTS = tuple(os.path.realpath(r) for r in (os.path.expanduser("~"), tempfile.gettempdir(), "/tmp"))  # NOSONAR read-only allow-list of roots
+
+
+def checked_path(p):
+    """The one place the CLI path is validated (as tools/stability/stability.py): real path, no NUL, under the home or temp folder."""
+    if not isinstance(p, str) or not p.strip() or "\0" in p:
+        raise SystemExit("io-trace-cut: empty or invalid path")
+    rp = os.path.realpath(os.path.expanduser(p))
+    if not any(rp == r or rp.startswith(r + os.sep) for r in _ALLOWED_ROOTS):
+        raise SystemExit("io-trace-cut: %s is outside the home and temp folders" % rp)
+    return rp
 
 
 def parse(path):
     rows = []
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open(checked_path(path), encoding="utf-8", errors="replace") as f:  # NOSONAR validated by checked_path
         for line in f:
             if line.startswith("#") or not line.strip():
                 continue
