@@ -131,6 +131,10 @@ NTSTATUS from_vfs(VfsError e) {
     return st::UNSUCCESSFUL;
 }
 
+int64_t steady_ns_io() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
 // DOS-style, case-insensitive: '*' any run, '?' one char; "*.*" also matches names without a dot.
@@ -187,6 +191,19 @@ uint64_t alloc_size(uint64_t size) { return (size + 0x3FFF) & ~uint64_t(0x3FFF);
 
 }  // namespace
 
+// Counts the enclosing kernel call's host time into IoStats::count_field / ns_field (diagnostic; every return counts).
+#define NGB_IO_TIMED(count_field, ns_field)                                          \
+    struct IoTimed_ {                                                                \
+        Kernel* k;                                                                   \
+        int64_t t0 = steady_ns_io();                                                 \
+        ~IoTimed_() {                                                                \
+            const auto d = static_cast<uint64_t>(steady_ns_io() - t0);               \
+            std::lock_guard<std::mutex> g(k->io_->mu);                               \
+            ++k->io_->st.count_field;                                                \
+            k->io_->st.ns_field += d;                                                \
+        }                                                                            \
+    } io_timed_{this}
+
 bool Kernel::object_name(uint32_t oa_va, std::string& out, NTSTATUS& err) {
     if (!oa_va || !mem.valid(oa_va, 12)) { err = st::INVALID_PARAMETER; return false; }
     const uint32_t root = mem.rd32(oa_va), name_va = mem.rd32(oa_va + 4);
@@ -224,6 +241,23 @@ struct Resolved {
     NTSTATUS status = st::SUCCESS;
     std::string device_path, host_path, drive_root;
     bool writable = false, dvd = false;
+    uint64_t lists = 0, list_ns = 0;  // folder listings read from the VFS (not from the game-tree cache) and their time
+};
+
+
+// Counts the listings that reach the VFS (diagnostic: the open-cost split in the IO line).
+struct CountingLister final : platform::IDirLister {
+    platform::IDirLister& inner;
+    uint64_t& n;
+    uint64_t& ns;
+    CountingLister(platform::IDirLister& i, uint64_t& count, uint64_t& time) : inner(i), n(count), ns(time) {}
+    bool list(const std::string& dir, std::vector<std::string>& names) override {
+        const int64_t t0 = steady_ns_io();
+        const bool ok = inner.list(dir, names);
+        ++n;
+        ns += static_cast<uint64_t>(steady_ns_io() - t0);
+        return ok;
+    }
 };
 }  // namespace
 
@@ -252,22 +286,24 @@ struct FileOps {
         r.drive_root = (m.drive == platform::Drive::D && !k.cfg.roots.game_dir.empty()) ? k.cfg.roots.game_dir
                                                                                          : root + "/" + m.host_dir_prefix;
         // The game tree (read-only drive) goes through the listing cache; writable drives always list afresh.
+        CountingLister counted(k.vfs, r.lists, r.list_ns);
         struct CachedLister final : platform::IDirLister {
             Kernel& k;
-            explicit CachedLister(Kernel& kk) : k(kk) {}
+            platform::IDirLister& miss;
+            CachedLister(Kernel& kk, platform::IDirLister& m) : k(kk), miss(m) {}
             bool list(const std::string& dir, std::vector<std::string>& names) override {
                 {
                     std::lock_guard<std::mutex> g(k.io_->dir_mu);
                     auto it = k.io_->game_dirs.find(dir);
                     if (it != k.io_->game_dirs.end()) return names = it->second, true;
                 }
-                if (!k.vfs.list(dir, names)) return false;
+                if (!miss.list(dir, names)) return false;
                 std::lock_guard<std::mutex> g(k.io_->dir_mu);
                 k.io_->game_dirs.emplace(dir, names);
                 return true;
             }
-        } cached(k);
-        platform::IDirLister& lister = m.writable ? static_cast<platform::IDirLister&>(k.vfs) : cached;
+        } cached(k, counted);
+        platform::IDirLister& lister = m.writable ? static_cast<platform::IDirLister&>(counted) : cached;
         const platform::CaseResolved cr = platform::resolve_case(r.drive_root, m.components, lister);
         if (cr.ambiguous) k.diag.warn(std::string(who) + ": several case variants of '" + name + "'; using " + cr.path);
         r.host_path = cr.path;
@@ -352,14 +388,29 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     if (disposition > fa::OVERWRITE_IF) return st::INVALID_PARAMETER;
     struct OpenTimer {   // every return below counts: the host time of the open, whatever its result
         Kernel* k;
-        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        int64_t t0 = steady_ns_io();
+        int64_t t_resolved = 0, t_statted = 0, t_opened = 0;  // phase ends reached (0 = returned before)
+        uint64_t lists = 0, list_ns = 0;
+        bool writable = false, ok = false;
         ~OpenTimer() {
-            const auto ns = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            const int64_t t1 = steady_ns_io();
+            const auto ns = static_cast<uint64_t>(t1 - t0);
+            // Phase split: each phase ends where the next starts; a return inside a phase ends it at t1.
+            const int64_t r_end = t_resolved ? t_resolved : t1;
+            const int64_t s_end = t_statted ? t_statted : t1;
+            const int64_t o_end = t_opened ? t_opened : t1;
             std::lock_guard<std::mutex> g(k->io_->mu);
-            ++k->io_->st.opens;
-            k->io_->st.open_ns += ns;
-            if (ns > k->io_->st.max_open_ns) k->io_->st.max_open_ns = ns;
+            IoStats& s = k->io_->st;
+            ++s.opens;
+            s.open_ns += ns;
+            if (ns > s.max_open_ns) s.max_open_ns = ns;
+            s.open_resolve_ns += static_cast<uint64_t>(r_end - t0);
+            if (t_resolved) s.open_stat_ns += static_cast<uint64_t>(s_end - t_resolved);
+            if (t_statted) s.open_vfs_ns += static_cast<uint64_t>(o_end - t_statted);
+            s.open_lists += lists;
+            s.open_list_ns += list_ns;
+            if (!ok) ++s.open_fails, s.open_fail_ns += ns;
+            if (writable) ++s.open_writable, s.open_writable_ns += ns;
         }
     } open_timer{this};
     if ((options & fa::DIRECTORY_FILE) && (options & fa::NON_DIRECTORY_FILE)) return st::INVALID_PARAMETER;
@@ -368,6 +419,9 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     if (!object_name(oa_va, name, err)) return err;
     if (diag.wants(Sev::Debug)) diag.debug(std::string(who) + ": '" + name + "' disposition " + std::to_string(disposition));
     Resolved r = FileOps::resolve(*this, name, who);
+    open_timer.lists = r.lists;
+    open_timer.list_ns = r.list_ns;
+    open_timer.writable = r.writable;
     if (!nt_success(r.status)) return r.status;
 
     const bool want_write = (access & (fa::GENERIC_WRITE | fa::GENERIC_ALL | fa::WRITE_DATA | fa::APPEND_DATA)) != 0;
@@ -388,8 +442,10 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
 
     uint32_t info = fa::OPENED;
     if (r.writable) FileOps::recover_shadow(*this, r.host_path);
+    open_timer.t_resolved = steady_ns_io();  // name, links, mapping, case resolve, writable-drive setup
     VfsStat s;
     const VfsError se = vfs.stat(r.host_path, s);
+    open_timer.t_statted = steady_ns_io();
     if (se == VfsError::Ok) {
         if (s.is_dir) {
             if (options & fa::NON_DIRECTORY_FILE) return st::FILE_IS_A_DIRECTORY;
@@ -424,6 +480,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
         }
         info = fa::CREATED;
     }
+    open_timer.t_opened = steady_ns_io();
 
     uint32_t body = 0, h = 0;
     NTSTATUS s2 = ob.create(ObType::File, "", body);
@@ -463,6 +520,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
         mem.wr32(iosb_va, st::SUCCESS);
         mem.wr32(iosb_va + 4, info);
     }
+    open_timer.ok = true;
     return st::SUCCESS;
 }
 
@@ -563,6 +621,7 @@ NTSTATUS Kernel::NtWriteFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t,
 }
 
 NTSTATUS Kernel::NtQueryInformationFile(uint32_t h, uint32_t iosb_va, uint32_t info, uint32_t len, uint32_t cls) {
+    NGB_IO_TIMED(query_infos, query_info_ns);
     NTSTATUS err;
     FileState* f = file_of(h, err);
     if (!f) return err;
@@ -689,6 +748,7 @@ NTSTATUS Kernel::NtSetInformationFile(uint32_t h, uint32_t iosb_va, uint32_t inf
 
 NTSTATUS Kernel::NtQueryDirectoryFile(uint32_t h, uint32_t event, uint32_t apc, uint32_t, uint32_t iosb_va,
                                       uint32_t info, uint32_t len, uint32_t cls, uint32_t mask_va, uint32_t restart) {
+    NGB_IO_TIMED(query_dirs, query_dir_ns);
     NTSTATUS err;
     FileState* f = file_of(h, err);
     if (!f) return err;
@@ -762,6 +822,7 @@ NTSTATUS Kernel::NtQueryDirectoryFile(uint32_t h, uint32_t event, uint32_t apc, 
 }
 
 NTSTATUS Kernel::NtQueryFullAttributesFile(uint32_t oa_va, uint32_t info_va) {
+    NGB_IO_TIMED(query_attrs, query_attr_ns);
     std::string name;
     NTSTATUS err;
     if (!object_name(oa_va, name, err)) return err;
@@ -1224,7 +1285,7 @@ Kernel::IoStats Kernel::io_stats() const {
 
 std::string Kernel::io_summary() const {
     const IoStats s = io_stats();
-    char b[1600];
+    char b[2400];
     int n = std::snprintf(b, sizeof b,
                           "reads=%llu async=%llu async_stolen=%llu bytes=%llu blocked_ms=%.3f max_stall_ms=%.3f cpu_ms=%.3f "
                           "max_cpu_ms=%.3f worker_waits=%llu worker_wait_ms=%.3f async_mode=%d zpack=%d prefetch=%d "
@@ -1240,6 +1301,16 @@ std::string Kernel::io_summary() const {
                           (unsigned long long)s.nonblock_paced, s.nonblock_paced_ns / 1e6, s.sync_blocked_ns / 1e6,
                           s.stolen_blocked_ns / 1e6, (unsigned long long)s.opens, s.open_ns / 1e6, s.max_open_ns / 1e6,
                           (unsigned long long)s.closes, s.close_ns / 1e6, s.max_close_ns / 1e6);
+    if (n > 0 && n < static_cast<int>(sizeof b))  // RC13 open-cost split
+        n += std::snprintf(b + n, sizeof b - static_cast<size_t>(n),
+                           " open_resolve_ms=%.3f open_stat_ms=%.3f open_vfs_ms=%.3f open_lists=%llu open_list_ms=%.3f "
+                           "open_fails=%llu open_fail_ms=%.3f open_wr=%llu open_wr_ms=%.3f query_dirs=%llu "
+                           "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f",
+                           s.open_resolve_ns / 1e6, s.open_stat_ns / 1e6, s.open_vfs_ns / 1e6,
+                           (unsigned long long)s.open_lists, s.open_list_ns / 1e6, (unsigned long long)s.open_fails,
+                           s.open_fail_ns / 1e6, (unsigned long long)s.open_writable, s.open_writable_ns / 1e6,
+                           (unsigned long long)s.query_dirs, s.query_dir_ns / 1e6, (unsigned long long)s.query_infos,
+                           s.query_info_ns / 1e6, (unsigned long long)s.query_attrs, s.query_attr_ns / 1e6);
 #if defined(NGB_HAVE_ZSTD)
     if (io_->zpack && n > 0 && n < static_cast<int>(sizeof b)) {
         const ZpackStats z = io_->zpack->stats();
@@ -1249,7 +1320,8 @@ std::string Kernel::io_summary() const {
                       "prefetch_used=%llu prefetch_wasted=%llu inflight_waits=%llu inflight_wait_ms=%.3f "
                       "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
                       "scene_cancelled=%llu zp_reads=%llu zp_req_mb=%.1f zp_phys_mb=%.1f zp_decoded_mb=%.1f "
-                      "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f",
+                      "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f zp_hdr_reads=%llu zp_hdr_ms=%.3f "
+                      "zp_live_hits=%llu",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
@@ -1258,7 +1330,8 @@ std::string Kernel::io_summary() const {
                       (unsigned long long)z.errors, (unsigned long long)z.scene_switches,
                       (unsigned long long)z.scene_queued, (unsigned long long)z.scene_cancelled,
                       (unsigned long long)z.reads, z.bytes_requested / 1048576.0, z.bytes_physical / 1048576.0,
-                      z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6);
+                      z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6,
+                      (unsigned long long)z.header_reads, z.header_ns / 1e6, (unsigned long long)z.live_hits);
         const size_t m = std::strlen(b);
         if (z.req_on && m < sizeof b)
             std::snprintf(b + m, sizeof b - m,

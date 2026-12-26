@@ -443,3 +443,33 @@ TEST(io_stats_split_blocked_time_by_cause) {
     e.k.NtClose(h);
     e.k.NtClose(hs);
 }
+
+// RC13 open-cost split (diagnostic): phases add up to at most the open total, listings are counted only when they reach
+// the VFS (the game tree's folder cache serves repeats), failed opens are counted, and the query calls are timed.
+TEST(io_stats_split_open_cost_by_phase_listing_and_result) {
+    AsyncEnv e;
+    const Kernel::IoStats s0 = e.k.io_stats();
+    const uint32_t h = e.open("D:\\Media\\big.dat", 0);
+    CHECK(h != 0);
+    const Kernel::IoStats s1 = e.k.io_stats();
+    CHECK(s1.opens == s0.opens + 1 && s1.open_fails == s0.open_fails && s1.open_writable == s0.open_writable);
+    CHECK(s1.open_lists >= s0.open_lists + 1);  // the first open in a folder lists it
+    CHECK(s1.open_resolve_ns + s1.open_stat_ns + s1.open_vfs_ns <= s1.open_ns);
+    CHECK(s1.open_list_ns <= s1.open_resolve_ns);
+    const uint32_t h2 = e.open("D:\\Media\\small.dat", 0);
+    CHECK(h2 != 0);
+    const Kernel::IoStats s2 = e.k.io_stats();
+    CHECK(s2.opens == s1.opens + 1 && s2.open_lists == s1.open_lists);  // same folder: served by the cache
+    CHECK(e.open("D:\\Media\\missing.dat", 0) == 0);
+    const Kernel::IoStats s3 = e.k.io_stats();
+    CHECK(s3.opens == s2.opens + 1 && s3.open_fails == s2.open_fails + 1 && s3.open_fail_ns > 0);
+    const uint32_t iosb = e.buf(8), info = e.buf(24);
+    CHECK(e.k.NtQueryInformationFile(h, iosb, info, 24, 5) == st::SUCCESS);  // FileStandardInformation
+    CHECK(e.k.io_stats().query_infos == s3.query_infos + 1);
+    const std::string line = e.k.io_summary();
+    for (const char* f : {" open_resolve_ms=", " open_stat_ms=", " open_vfs_ms=", " open_lists=", " open_list_ms=",
+                          " open_fails=", " open_wr=", " query_dir_ms=", " query_info_ms=", " query_attr_ms="})
+        CHECK(line.find(f) != std::string::npos);
+    e.k.NtClose(h);
+    e.k.NtClose(h2);
+}

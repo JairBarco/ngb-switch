@@ -801,3 +801,25 @@ TEST(kernel_reads_containers_transparently) {
     CHECK(k.NtClose(h) == st::SUCCESS);
     CHECK(e.mem.open_count() == 0);
 }
+
+// RC13 open-cost counters: every header read is counted; an open while the container is still live is a live hit
+// (no header read); a reopen after the last close reads the header again (the cost the keep cache will remove).
+TEST(header_reads_and_live_hits_are_counted) {
+    CountingVfs inner;
+    Diag diag;
+    diag.sink = [](Sev, const std::string&) {};
+    ZpackVfs z(inner, {"sd/game"}, 8, &diag);
+    inner.mem.put_file("sd/game/a.bin", zt::pack(zt::synth(300000, 'a'), 3));
+    IVfs::Fd f1 = 0, f2 = 0, f3 = 0;
+    CHECK(z.open("sd/game/a.bin", false, false, false, f1) == VfsError::Ok);
+    const ZpackStats s1 = z.stats();
+    CHECK(s1.header_reads == 1 && s1.live_hits == 0);
+    CHECK(z.open("sd/game/a.bin", false, false, false, f2) == VfsError::Ok);  // still live: no header read
+    const ZpackStats s2 = z.stats();
+    CHECK(s2.header_reads == 1 && s2.live_hits == 1);
+    CHECK(z.close(f1) == VfsError::Ok && z.close(f2) == VfsError::Ok);
+    const uint64_t reads0 = inner.reads;
+    CHECK(z.open("sd/game/a.bin", false, false, false, f3) == VfsError::Ok);  // after the last close: read again
+    CHECK(z.stats().header_reads == 2 && inner.reads > reads0);
+    CHECK(z.close(f3) == VfsError::Ok);
+}

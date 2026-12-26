@@ -216,6 +216,15 @@ public:
         // File opens (NtCreateFile/IoCreateFile/NtOpenFile: path resolve, stat, open, the zpack container open), host
         // time on the guest thread while guest time stands still; not part of blocked_ns (rc12: rule IO in or out).
         uint64_t opens = 0, open_ns = 0, max_open_ns = 0;
+        // RC13 open-cost split (diagnostic only): open_ns by phase (name + path resolve with its folder listings, the
+        // stat, the backend/zpack open), the folder listings resolve had to read (cache misses on the game tree, every
+        // listing on a writable drive) and their time, and opens that failed or were on a writable drive.
+        uint64_t open_resolve_ns = 0, open_stat_ns = 0, open_vfs_ns = 0;
+        uint64_t open_lists = 0, open_list_ns = 0;
+        uint64_t open_fails = 0, open_fail_ns = 0, open_writable = 0, open_writable_ns = 0;
+        // Host time of the other per-file calls the guest makes around opens (same guest-thread, clock-stands-still
+        // cost): NtQueryDirectoryFile, NtQueryInformationFile, NtQueryFullAttributesFile (a path stat, no handle).
+        uint64_t query_dirs = 0, query_dir_ns = 0, query_infos = 0, query_info_ns = 0, query_attrs = 0, query_attr_ns = 0;
         uint64_t closes = 0, close_ns = 0, max_close_ns = 0;  // host closes of file objects (RC12 5.1)
         bool nonblock_enabled = false;
         bool async_enabled = false, zpack_enabled = false, prefetch_enabled = false;
