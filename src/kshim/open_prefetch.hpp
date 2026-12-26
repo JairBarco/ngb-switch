@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Per-scene open-sequence prefetch (RC13 load lane), opt-in: NGB_IO_PREFETCH=1 and a learned list file. A level or
+// Per-scene open-sequence prefetch (RC13 load lane), opt-in: NGB_IO_OPEN_PREFETCH=1 and a learned list file
+// (NGB_IO_OPEN_PREFETCH_LIST; NGB_IO_OPEN_PREFETCH_AHEAD paths per open; NGB_IO_PREFETCH is the zpack read-ahead). A level or
 // scene load opens the same files in about the same order every time. Offline, learn() turns an IO trace (the host
 // harness's NGB_HOST_IO_TRACE format) into short ordered sequences, cut where the trace pauses. At run time, on_open()
 // finds the file just opened in a learned sequence and returns the next few paths of that sequence, which the caller
@@ -52,7 +53,7 @@ public:
     bool load_text(const std::string& text);
     // Reads `path` (a host file). False when missing or bad: the module stays a no-op.
     bool load_file(const std::string& path);
-    // NGB_IO_PREFETCH: set and not starting with '0'.
+    // NGB_IO_OPEN_PREFETCH: set and not starting with '0' (the IO wiring reads the variable itself; same rule).
     static bool enabled_from_env();
 
     bool active() const { return active_.load(std::memory_order_acquire); }

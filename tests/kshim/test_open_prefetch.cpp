@@ -122,11 +122,14 @@ TEST(never_blocks_under_contention) {
 }
 
 TEST(env_switch) {
-    unsetenv("NGB_IO_PREFETCH");
+    unsetenv("NGB_IO_OPEN_PREFETCH");
     CHECK(!OpenPrefetch::enabled_from_env());
-    setenv("NGB_IO_PREFETCH", "1", 1);
+    setenv("NGB_IO_PREFETCH", "1", 1);   // the zpack read-ahead's switch: not this one
+    CHECK(!OpenPrefetch::enabled_from_env());
+    unsetenv("NGB_IO_PREFETCH");
+    setenv("NGB_IO_OPEN_PREFETCH", "1", 1);
     CHECK(OpenPrefetch::enabled_from_env());
-    setenv("NGB_IO_PREFETCH", "0", 1);
+    setenv("NGB_IO_OPEN_PREFETCH", "0", 1);
     CHECK(!OpenPrefetch::enabled_from_env());
-    unsetenv("NGB_IO_PREFETCH");
+    unsetenv("NGB_IO_OPEN_PREFETCH");
 }

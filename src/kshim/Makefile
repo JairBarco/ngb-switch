@@ -15,7 +15,7 @@ LIB_HDR := $(wildcard *.hpp) sched_iface.h exports.def $(P)/path_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC)) $(BUILD)/obj/path_map.o
 TESTS := test_exports test_mm test_pool test_ob test_file_io test_time_sync test_rtl test_hal_misc test_dispatch test_binding test_io \
          test_io_prefetch test_io_async test_wait_watch test_io_request
-# Per-scene open-sequence prefetch (open_prefetch.cpp, opt-in NGB_IO_PREFETCH): its test and the offline learner.
+# Per-scene open-sequence prefetch (open_prefetch.cpp, opt-in NGB_IO_OPEN_PREFETCH): its test and the offline learner.
 TESTS += test_open_prefetch
 
 # ZpackVfs (ADR 0020) needs libzstd: the host's for tests (Homebrew, /usr/local or the distro's libzstd-dev), the
