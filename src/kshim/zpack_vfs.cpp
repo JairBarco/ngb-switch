@@ -288,6 +288,8 @@ ZpackStats ZpackVfs::stats() const {
     s.bytes_physical = phys_bytes_.load(std::memory_order_relaxed);
     s.bytes_decoded = decoded_bytes_.load(std::memory_order_relaxed);
     s.decode_ns = decode_ns_.load(std::memory_order_relaxed);
+    s.header_reads = header_reads_.load(std::memory_order_relaxed);
+    s.header_ns = header_ns_.load(std::memory_order_relaxed);
     if (req_) {
         s.req_on = true;
         s.req = req_->stats();
@@ -431,6 +433,15 @@ VfsError ZpackVfs::fail(const std::string& path, const std::string& why) {
 // The I/O half of opening a container: header and table of the open inner fd `ifd`, parsed. No ZpackVfs state is
 // touched, so it needs only inner_mu_ (taken here). `is_c` false: a plain file. Returns "" or the reason.
 std::string ZpackVfs::read_header(Fd ifd, bool& is_c, zpack::Header& h) {
+    const int64_t t0 = now_ns();
+    struct Count {  // every return counts (diagnostic: the open-cost split)
+        ZpackVfs& z;
+        int64_t t0;
+        ~Count() {
+            z.header_reads_.fetch_add(1, std::memory_order_relaxed);
+            z.header_ns_.fetch_add(static_cast<uint64_t>(now_ns() - t0), std::memory_order_relaxed);
+        }
+    } count{*this, t0};
     is_c = false;
     std::lock_guard<std::mutex> ig(inner_mu_);
     uint64_t csize = 0;
@@ -489,7 +500,10 @@ VfsError ZpackVfs::load(const std::string& path, Fd ifd, std::shared_ptr<Contain
     c.reset();
     auto live = live_.find(path);
     if (live != live_.end()) {
-        if ((c = live->second.lock())) return VfsError::Ok;
+        if ((c = live->second.lock())) {
+            ++st_.live_hits;
+            return VfsError::Ok;
+        }
         live_.erase(live);
     }
     bool is_c = false;
