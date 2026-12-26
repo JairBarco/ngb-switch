@@ -79,6 +79,7 @@ struct Runtime {
     kshim::KernelConfig cfg;
     kshim::PosixVfs vfs;
     std::unique_ptr<kshim::ArchiveVfs> archive;  // NGBA layout: serves <root>/game from game.zpk.NNN
+    std::unique_ptr<kshim::IVfs> vfs_deco;       // harness decorator over the backend (BootOptions::vfs_wrap)
     std::unique_ptr<sched::Scheduler> sched;
     LiftedCalls calls;
     std::unique_ptr<glue::SchedAdapter> adapter;
@@ -662,7 +663,25 @@ int run(const BootOptions& opt, BootReport& rep) {
     rt->adapter.reset(new glue::SchedAdapter(*rt->sched, rt->calls));
     stage_mark("vfs_dirs");
     kshim::IVfs& game_vfs = rt->archive ? static_cast<kshim::IVfs&>(*rt->archive) : static_cast<kshim::IVfs&>(rt->vfs);
-    rt->kernel.reset(new kshim::Kernel(rt->cfg, game_vfs, *rt->adapter));
+    kshim::IVfs* kernel_vfs = &game_vfs;
+    if (opt.vfs_wrap) {
+        // Harness only. The guest thread is the one that runs the scheduler (this one).
+        const std::thread::id guest_tid = std::this_thread::get_id();
+        VfsHooks h;
+        h.on_guest_thread = [guest_tid] { return std::this_thread::get_id() == guest_tid; };
+        glue::SchedAdapter* ad = rt->adapter.get();
+        h.guest_ns = [ad] { return int64_t(ad->interrupt_time()) * 100; };
+        h.charge_guest = [ad](uint64_t ns) {
+            for (; ns; ) {  // stall_us takes 32 bits of microseconds
+                const uint64_t us = std::min<uint64_t>((ns + 999) / 1000, 0x7fffffffu);
+                ad->stall_us(uint32_t(us));
+                ns -= std::min<uint64_t>(ns, us * 1000);
+            }
+        };
+        rt->vfs_deco = opt.vfs_wrap(game_vfs, h);
+        if (rt->vfs_deco) kernel_vfs = rt->vfs_deco.get();
+    }
+    rt->kernel.reset(new kshim::Kernel(rt->cfg, *kernel_vfs, *rt->adapter));
     kshim::Kernel& k = *rt->kernel;
     // Crash lines name a fault inside the guest window as "guest va ..." (crash_context.hpp).
     platform::crash_context().guest_size.store(rep.guest_space ? (uint64_t(1) << 32) : uint64_t(rt->cfg.window));

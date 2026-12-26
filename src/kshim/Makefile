@@ -15,6 +15,8 @@ LIB_HDR := $(wildcard *.hpp) sched_iface.h exports.def $(P)/path_map.hpp
 LIB_OBJ := $(patsubst %.cpp,$(BUILD)/obj/%.o,$(LIB_SRC)) $(BUILD)/obj/path_map.o
 TESTS := test_exports test_mm test_pool test_ob test_file_io test_time_sync test_rtl test_hal_misc test_dispatch test_binding test_io \
          test_io_prefetch test_io_async test_wait_watch test_io_request
+# Per-scene open-sequence prefetch (open_prefetch.cpp, opt-in NGB_IO_PREFETCH): its test and the offline learner.
+TESTS += test_open_prefetch
 
 # ZpackVfs (ADR 0020) needs libzstd: the host's for tests (Homebrew, /usr/local or the distro's libzstd-dev), the
 # switch-libzstd portlib on the console. Without zstd.h the zpack test and bench are skipped with a message.
@@ -84,3 +86,11 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all test bench clean
+
+$(BUILD)/test_open_prefetch: $(T)/test_open_prefetch.cpp open_prefetch.cpp open_prefetch.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -I. -I$(T) $(T)/test_open_prefetch.cpp open_prefetch.cpp -o $@ -lpthread
+
+$(BUILD)/ngb-open-prefetch-learn: $(T)/open_prefetch_learn.cpp open_prefetch.cpp open_prefetch.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -I. $(T)/open_prefetch_learn.cpp open_prefetch.cpp -o $@
