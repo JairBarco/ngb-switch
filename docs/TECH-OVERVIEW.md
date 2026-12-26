@@ -1,11 +1,11 @@
-# Technical overview (RC13)
+# Technical overview (RC14)
 
-How the RC13 pieces fit together, with the file that owns each. Companion to the player-facing [USER_GUIDE.md](USER_GUIDE.md)
+How the RC13 and RC14 pieces fit together, with the file that owns each. Companion to the player-facing [USER_GUIDE.md](USER_GUIDE.md)
 and to [architecture/OVERVIEW.md](architecture/OVERVIEW.md). Nothing here contains game data, addresses or keys.
 
 Evidence words: **host-tested** means unit tests or the Mac harness; **untested** means never run on a console. Nothing in
 the deko3d renderer has run on a console. Where a status is quoted from
-`docs/research/DEKO3D_PARITY.md` (open PR #491, not on main yet) it is as of that file's date; read the file for the PR numbers.
+`docs/research/DEKO3D_PARITY.md` it is as of that file's date; read the file for the PR numbers.
 
 ## 1. The deko3d renderer
 
@@ -140,7 +140,39 @@ build goes to the console: the candidate build, a few short identity routes, a T
 short stall run and a short soak, ending in a table. It targets about an hour; the full gate (all routes, a long soak, full
 TSan) is for a final release candidate only. The script and its numbers live outside the repo.
 
-## 6. Still console-gated
+## 6. RC14: the load caches (on by default)
+
+What loading costs: the guest opens thousands of files at a scene change, and on the console each open walks the folder through the
+host file system. RC14 turns three caches on by default (evidence: **host-tested** and the Mac slow-storage model; **untested** on a
+console; Mac model: card-route load 193 s to about 112 s, worst file open 1.9 s to 0.2 s). All of them are in
+[src/kshim/file_io.cpp](../src/kshim/file_io.cpp) and the VFS layer under it, and are reported at start.
+
+| Switch | Default | What it does | Where |
+|--------|---------|--------------|-------|
+| `NGB_IO_WR_CACHE` | on | the writable-folder cache: names learned on the cache drives (X: Y: Z: C:) are kept until the next name-changing call | `IoState::wr_cache`, `kernel.hpp` `io_wr_cache` |
+| `NGB_IO_FAST_LIST` | on | name resolution lists folders by name only (`IVfs::list_names`: no stat per entry, no container probe) | `names_only`, `vfs.hpp` |
+| `NGB_IO_HDR_KEEP=N` | 32 | the N most recent zpack containers stay open after their last close (parsed header and block table), so a reopen reads no header | `zpack_vfs.cpp`, `kernel.hpp` `io_hdr_keep` |
+| `NGB_IO_OPEN_PREFETCH=1` | off (opt-in) | warms the next files of a learned open sequence on the I/O worker | `open_prefetch.hpp` |
+
+- **Kill switches:** `NGB_IO_WR_CACHE=0`, `NGB_IO_FAST_LIST=0`, `NGB_IO_HDR_KEEP=0` in `ngb-env.txt`, or the Lab row **Load caches
+  (test)** (Default / Off; Off writes the three zeros, Default removes the lines; restart needed). The row reads Off only when all
+  three are 0.
+- **Boot line:** `IO_CACHES wr_cache=1(config) fast_list=1(config) hdr_keep=32(config) open_prefetch=0(config)` in the diag log; the
+  parenthesis says whether the value came from the build's default (`config`) or from `ngb-env.txt` (`env`).
+- **Log lines for the load work** (log only, no behaviour change): `LOAD_IO` (per-scene open and read cost) and `DEV_WAIT` (the
+  device wait split by pusher phase). Export logs bundles the diag file that carries them.
+- **An open that runs out of host file descriptors** drops the kept containers and retries, so `HDR_KEEP` cannot cause an open to
+  fail for want of an fd.
+
+## 7. Lab test rows (opt-in, restart needed)
+
+Settings > Lab has rows that write `ngb-env.txt` lines so a console visit needs no file editing: Renderer (test override), Ryu A/B,
+Run self-test chain, deko3d forced fallback test, Shadow PCF test, Device hold cap (test), Dyn-res cadence (test), Load caches
+(test), plus the actions Replay check, Probe check, Capture next frame and Export logs. Rows that group several variables are
+declared with `grouped_sets()` in [src/overlay/menu.cpp](../src/overlay/menu.cpp); a row shows its launch value from the
+environment, so a hand edit that only half matches shows Default / Off.
+
+## 8. Still console-gated
 
 Everything below is **untested** until a console visit; the Mac cannot answer it.
 
@@ -153,6 +185,7 @@ Everything below is **untested** until a console visit; the Mac cannot answer it
   zero vertex-buffer binds on raw draws, the GPU timestamp unit, Maxwell 2D-engine linear sampling, MSAA resolve; plus any
   DKSH miscompile, register pressure and scratch needs.
 - **Cheats:** the save block and the kill chord with real input, and the game's reaction to a refused save.
+- **The load caches:** the console load time with and without them (Lab > Load caches (test)), and fd pressure on the SD card.
 - **NGB_PUSHER_FAST CPU gain** and the effect of clocks, PGO and bounds checks on the A57.
 - **The Ryu guard-band hypothesis:** the working hypothesis is that the broken Ryu look comes from large in-front triangles
   (beyond the guard band) reaching the GPU unclipped, which a CPU clip or CPU transform would avoid. It is a hypothesis: the
