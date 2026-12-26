@@ -96,6 +96,22 @@ VfsError PosixVfs::open(const std::string& path, bool write, bool create, bool t
     return VfsError::Ok;
 }
 
+VfsError PosixVfs::open_known(const std::string& path, bool write, bool create, bool truncate, const VfsStat& known,
+                              Fd& fd) {
+    if (known.is_dir) return open(path, write, create, truncate, fd);
+    // open() for an existing regular file: the read-only check, then the host open.
+    if ((write || create || truncate) && ro(path)) return VfsError::ReadOnly;
+    int flags = (write || truncate) ? O_RDWR : O_RDONLY;
+    if (create) flags |= O_CREAT;
+    if (truncate) flags |= O_TRUNC;
+    const int h = ::open(path.c_str(), flags, 0644);
+    if (h < 0) return open(path, write, create, truncate, fd);  // it changed after all: open() answers as before
+    fd = next_++;
+    fds_[fd] = Open{h, write || truncate};
+    ++opens_;
+    return VfsError::Ok;
+}
+
 VfsError PosixVfs::close(Fd fd) {
     auto it = fds_.find(fd);
     if (it == fds_.end()) return VfsError::BadHandle;

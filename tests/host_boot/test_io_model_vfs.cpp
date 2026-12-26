@@ -133,7 +133,7 @@ TEST(stat_and_dir_use_their_own_delay) {
     CHECK(v.stat("r/game/a.bin", st) == VfsError::Ok && st.size == 4'000'000);
     std::vector<VfsEntry> ents;
     CHECK(v.list_dir("r/game", ents) == VfsError::Ok && ents.size() == 1);
-    CHECK(f.slept == 5'000'000);
+    CHECK(f.slept == 7'000'000);  // stat 2 + dir 3 + one entry x (dirent 0 + its stat 2): the backend stats each entry
     CHECK(v.counters().stats == 1 && v.counters().dirs == 1);
 }
 
@@ -198,17 +198,16 @@ TEST(fat_class_open_costs_n_plus_8_ops_like_the_console) {
     Fake f;
     IoModelVfs v(m, spec("on,fdirent=0"), f.hooks(), nullptr, "r/game");
     VfsStat st;
-    for (int i = 0; i < 70; ++i) v.stat("r/cache/Z/f" + std::to_string(i), st);
     std::vector<VfsEntry> ents;
-    v.list_dir("r/cache/Z", ents);
+    v.list_dir("r/cache/Z", ents);                   // fdir 10 + 70 x (fdirent 0 + the backend's fstat 10)
     for (int i = 0; i < 7; ++i) v.stat("r/cache/Z/none", st);
     CHECK(f.slept == 78u * 10'000'000u);
     const uint64_t before = f.slept;
     IVfs::Fd fd = 0;
-    v.open("r/cache/Z/f1", false, false, false, fd);  // fopen = 10
-    CHECK(f.slept - before == 10'000'000u);
+    v.open("r/cache/Z/f1", false, false, false, fd);  // the backend's fstat 10 + fopen 10
+    CHECK(f.slept - before == 20'000'000u);
     v.stat("r/game/a.bin", st);                       // game class: stat free
-    CHECK(f.slept - before == 10'000'000u);
+    CHECK(f.slept - before == 20'000'000u);
 }
 
 TEST(dirent_and_write_costs) {
@@ -216,7 +215,7 @@ TEST(dirent_and_write_costs) {
     m.put_dir("r/cache");
     for (int i = 0; i < 5; ++i) m.put_file("r/cache/f" + std::to_string(i), "y");
     Fake f;
-    IoModelVfs v(m, spec("fdir=10,fdirent=2,fopen=0,fwrite=1,fwbw=1"), f.hooks(), nullptr, "r/game");
+    IoModelVfs v(m, spec("fdir=10,fdirent=2,fopen=0,fstat=0,fwrite=1,fwbw=1"), f.hooks(), nullptr, "r/game");
     std::vector<VfsEntry> ents;
     v.list_dir("r/cache", ents);
     CHECK(f.slept == 20'000'000u);  // 10 + 5 x 2
@@ -228,4 +227,28 @@ TEST(dirent_and_write_costs) {
     CHECK(v.write(fd, 0, blob.data(), uint32_t(blob.size()), put) == VfsError::Ok && put == 500'000);
     CHECK(f.slept - t == 1'000'000u + 500'000'000u);  // 1 ms + 0.5 MB at 1 MB/s
     CHECK(v.counters().writes == 1);
+}
+
+// RC15: open_known (NGB_IO_OPEN_HINT) skips the backend's stat; list_names (NGB_IO_FAST_LIST) skips the per-entry stats.
+TEST(open_hint_and_name_listing_pricing) {
+    MemVfs m;
+    for (int i = 0; i < 5; ++i) m.put_file("r/cache/Z/f" + std::to_string(i), "y");
+    Fake f;
+    IoModelVfs v(m, spec("on"), f.hooks(), nullptr, "r/game");  // FAT: fopen 10, fstat 10, fdir 10, fdirent 1
+    VfsStat st;
+    CHECK(m.stat("r/cache/Z/f1", st) == VfsError::Ok);
+    IVfs::Fd fd = 0;
+    uint64_t t = f.slept;
+    CHECK(v.open("r/cache/Z/f1", false, false, false, fd) == VfsError::Ok && f.slept - t == 20'000'000u);
+    v.close(fd);
+    t = f.slept;
+    CHECK(v.open_known("r/cache/Z/f1", false, false, false, st, fd) == VfsError::Ok && f.slept - t == 10'000'000u);
+    v.close(fd);
+    std::vector<VfsEntry> ents;
+    t = f.slept;
+    CHECK(v.list_dir("r/cache/Z", ents) == VfsError::Ok && f.slept - t == 10'000'000u + 5u * 11'000'000u);
+    std::vector<std::string> names;
+    t = f.slept;
+    CHECK(v.list_names("r/cache/Z", names) == VfsError::Ok && names.size() == 5 && f.slept - t == 15'000'000u);
+    CHECK(v.counters().opens == 2 && v.counters().dirs == 2);
 }

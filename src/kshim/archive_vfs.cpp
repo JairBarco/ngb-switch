@@ -330,6 +330,13 @@ VfsError ArchiveVfs::rename(const std::string& from, const std::string& to) {
     return (rel_of(from, a) || rel_of(to, b)) ? VfsError::ReadOnly : inner_.rename(from, to);
 }
 
+VfsError ArchiveVfs::open_known(const std::string& path, bool write, bool create, bool truncate, const VfsStat& known,
+                                Fd& fd) {
+    std::string rel;
+    if (!rel_of(path, rel)) return inner_.open_known(path, write, create, truncate, known, fd);
+    return open(path, write, create, truncate, fd);  // the archive's own files: open() is in memory already
+}
+
 VfsError ArchiveVfs::list_names(const std::string& path, std::vector<std::string>& out) {
     std::string rel;
     if (!rel_of(path, rel)) return inner_.list_names(path, out);

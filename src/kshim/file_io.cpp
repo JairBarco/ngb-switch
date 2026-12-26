@@ -59,7 +59,8 @@ namespace {
 class CountingBackend final : public IVfs {
 public:
     explicit CountingBackend(IVfs& v) : v_(v) {}
-    std::atomic<uint64_t> stats{0}, opens{0}, reads{0}, writes{0}, lists{0}, list_entries{0}, other{0}, name_lists{0};
+    std::atomic<uint64_t> stats{0}, opens{0}, reads{0}, writes{0}, lists{0}, list_entries{0}, other{0}, name_lists{0},
+        hinted_opens{0};
     // Calls that may add, remove or rename a name (mkdir, remove, rename, an open that may create or truncate), bumped
     // before the call: a cache of names filled under generation g is valid while this still reads g.
     std::atomic<uint64_t> mutations{0};
@@ -90,6 +91,10 @@ public:
         const VfsError e = v_.list_dir(p, o);
         if (e == VfsError::Ok) list_entries.fetch_add(o.size(), std::memory_order_relaxed);
         return e;
+    }
+    VfsError open_known(const std::string& p, bool w, bool c, bool t, const VfsStat& k, Fd& fd) override {
+        if (c || t) bump(mutations), bump(changes);
+        return bump(opens), bump(hinted_opens), v_.open_known(p, w, c, t, k, fd);
     }
     VfsError list_names(const std::string& p, std::vector<std::string>& o) override {
         return bump(lists), bump(name_lists), v_.list_names(p, o);
@@ -657,6 +662,7 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
     if (r.writable) FileOps::recover_shadow_once(*this, r);
     open_timer.t_resolved = steady_ns_io();  // name, links, mapping, case resolve, writable-drive setup
     VfsStat s;
+    const uint64_t stat_gen = io_->be->generation();  // NGB_IO_OPEN_HINT: the stat stays valid while this holds
     const VfsError se = FileOps::stat_cached(*this, r, s);
     open_timer.t_statted = steady_ns_io();
     if (se == VfsError::Ok) {
@@ -672,8 +678,11 @@ NTSTATUS Kernel::create_file(uint32_t handle_va, uint32_t access, uint32_t oa_va
             const bool trunc = disposition == fa::OVERWRITE || disposition == fa::OVERWRITE_IF || disposition == fa::SUPERSEDE;
             if (trunc && !r.writable) return st::ACCESS_DENIED;
             if (trunc && !fs->delete_on_close) fs->shadow_path = r.host_path + kShadowSuffix;
-            const VfsError oe = fs->shadow_path.empty() ? vfs.open(r.host_path, want_write || trunc, false, trunc, fs->fd)
-                                                        : vfs.open(fs->shadow_path, true, true, true, fs->fd);
+            const bool hint = cfg.io_open_hint && io_->be->generation() == stat_gen;  // no name changed since the stat
+            const VfsError oe =
+                !fs->shadow_path.empty() ? vfs.open(fs->shadow_path, true, true, true, fs->fd)
+                : hint ? vfs.open_known(r.host_path, want_write || trunc, false, trunc, s, fs->fd)
+                       : vfs.open(r.host_path, want_write || trunc, false, trunc, fs->fd);
             if (oe != VfsError::Ok) return from_vfs(oe);
             info = disposition == fa::SUPERSEDE ? fa::SUPERSEDED : trunc ? fa::OVERWRITTEN : fa::OPENED;
         }
@@ -1276,6 +1285,9 @@ public:
     VfsError rename(const std::string& a, const std::string& b) override { NGB_LOCKED(v_.rename(a, b)); }
     VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override { NGB_LOCKED(v_.list_dir(p, o)); }
     VfsError list_names(const std::string& p, std::vector<std::string>& o) override { NGB_LOCKED(v_.list_names(p, o)); }
+    VfsError open_known(const std::string& p, bool w, bool c, bool t, const VfsStat& k, Fd& fd) override {
+        NGB_LOCKED(v_.open_known(p, w, c, t, k, fd));
+    }
     uint64_t free_bytes(const std::string& p) override { NGB_LOCKED(v_.free_bytes(p)); }
     uint64_t total_bytes(const std::string& p) override { NGB_LOCKED(v_.total_bytes(p)); }
 #undef NGB_LOCKED
@@ -1314,7 +1326,7 @@ void env_str(const char* name, std::string& out) {
 
 // Which load-cache switches the environment set (the boot line names each one's source).
 struct IoEnvSources {
-    bool wr_cache = false, fast_list = false, hdr_keep = false, open_prefetch = false;
+    bool wr_cache = false, fast_list = false, hdr_keep = false, open_prefetch = false, open_hint = false;
 };
 
 // Host overrides for A/B runs on the harness (the console has no environment; the defaults apply there).
@@ -1337,6 +1349,7 @@ void apply_io_env(KernelConfig& c, IoEnvSources& src) {
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
     src.wr_cache = env_flag("NGB_IO_WR_CACHE", c.io_wr_cache);
     src.fast_list = env_flag("NGB_IO_FAST_LIST", c.io_fast_list);
+    src.open_hint = env_flag("NGB_IO_OPEN_HINT", c.io_open_hint);
     src.open_prefetch = env_flag("NGB_IO_OPEN_PREFETCH", c.io_open_prefetch);
     env_str("NGB_IO_OPEN_PREFETCH_LIST", c.io_open_prefetch_list);
     env_u32("NGB_IO_OPEN_PREFETCH_AHEAD", c.io_open_prefetch_ahead);
@@ -1401,10 +1414,10 @@ IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
     {
         auto from = [](bool env) { return env ? "env" : "config"; };
         char b[256];
-        std::snprintf(b, sizeof b, "IO_CACHES wr_cache=%d(%s) fast_list=%d(%s) hdr_keep=%u(%s) open_prefetch=%d(%s)",
+        std::snprintf(b, sizeof b, "IO_CACHES wr_cache=%d(%s) fast_list=%d(%s) hdr_keep=%u(%s) open_prefetch=%d(%s) open_hint=%d(%s)",
                       cfg.io_wr_cache ? 1 : 0, from(src.wr_cache), cfg.io_fast_list ? 1 : 0, from(src.fast_list),
                       cfg.io_zpack_legacy ? 0u : cfg.io_hdr_keep, from(src.hdr_keep), cfg.io_open_prefetch ? 1 : 0,
-                      from(src.open_prefetch));
+                      from(src.open_prefetch), cfg.io_open_hint ? 1 : 0, from(src.open_hint));
         diag.info(b);
     }
     io_worker = std::make_unique<IoWorker>();
@@ -1570,6 +1583,7 @@ Kernel::IoStats Kernel::io_stats() const {
         s.be_list_entries = be->list_entries.load(std::memory_order_relaxed);
         s.be_other = be->other.load(std::memory_order_relaxed);
         s.be_name_lists = be->name_lists.load(std::memory_order_relaxed);
+        s.be_hinted_opens = be->hinted_opens.load(std::memory_order_relaxed);
     }
     {
         std::lock_guard<std::mutex> d(io_->dir_mu);
@@ -1607,7 +1621,7 @@ std::string Kernel::io_summary() const {
                            "open_fails=%llu open_fail_ms=%.3f open_wr=%llu open_wr_ms=%.3f query_dirs=%llu "
                            "query_dir_ms=%.3f query_infos=%llu query_info_ms=%.3f query_attrs=%llu query_attr_ms=%.3f "
                            "writes=%llu write_mb=%.1f write_ms=%.3f be_stats=%llu be_opens=%llu be_reads=%llu "
-                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu fast_list=%d be_name_lists=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu "
+                           "be_writes=%llu be_lists=%llu be_list_entries=%llu be_other=%llu fast_list=%d be_name_lists=%llu open_hint=%d be_hinted_opens=%llu wr_cache=%d wr_hits=%llu wr_misses=%llu "
                            "wr_dir_hits=%llu wr_dir_misses=%llu wr_stat_hits=%llu wr_stat_misses=%llu",
                            s.open_resolve_ns / 1e6, s.open_stat_ns / 1e6, s.open_vfs_ns / 1e6,
                            (unsigned long long)s.open_lists, s.open_list_ns / 1e6, (unsigned long long)s.open_fails,
@@ -1618,7 +1632,8 @@ std::string Kernel::io_summary() const {
                            (unsigned long long)s.be_stats, (unsigned long long)s.be_opens, (unsigned long long)s.be_reads,
                            (unsigned long long)s.be_writes, (unsigned long long)s.be_lists,
                            (unsigned long long)s.be_list_entries, (unsigned long long)s.be_other, cfg.io_fast_list ? 1 : 0,
-                           (unsigned long long)s.be_name_lists, io_->wr_cache ? 1 : 0,
+                           (unsigned long long)s.be_name_lists, cfg.io_open_hint ? 1 : 0,
+                           (unsigned long long)s.be_hinted_opens, io_->wr_cache ? 1 : 0,
                            (unsigned long long)s.wr_cache_hits, (unsigned long long)s.wr_cache_misses,
                            (unsigned long long)s.wr_dir_hits, (unsigned long long)s.wr_dir_misses,
                            (unsigned long long)s.wr_stat_hits, (unsigned long long)s.wr_stat_misses);

@@ -200,16 +200,19 @@ public:
         end(c, 's', "stat", 0, 0, 0, e == VfsError::Ok ? out.size : 0, e, path);
         return e;
     }
+    // Priced as what the POSIX backend does underneath: open() stats the path, then opens it (open + stat);
+    // open_known() (RC15 NGB_IO_OPEN_HINT) skips that stat (open only).
     VfsError open(const std::string& path, bool write, bool create, bool truncate, Fd& fd) override {
         Call c = begin();
         const VfsError e = in_.open(path, write, create, truncate, fd);
-        uint64_t sz = 0;
-        if (e == VfsError::Ok) {
-            in_.size(fd, sz);
-            std::lock_guard<std::mutex> g(mu_);
-            paths_[fd] = path;
-        }
-        end(c, 'o', "open", 0, 0, 0, sz, e, path);
+        end(c, 'o', "open", 0, 0, 0, opened(e, fd, path), e, path);
+        return e;
+    }
+    VfsError open_known(const std::string& path, bool write, bool create, bool truncate, const VfsStat& known,
+                        Fd& fd) override {
+        Call c = begin();
+        const VfsError e = in_.open_known(path, write, create, truncate, known, fd);
+        end(c, 'k', "open", 0, 0, 0, opened(e, fd, path), e, path);
         return e;
     }
     VfsError close(Fd fd) override {
@@ -248,10 +251,18 @@ public:
     VfsError mkdir(const std::string& p) override { return in_.mkdir(p); }
     VfsError remove(const std::string& p) override { return in_.remove(p); }
     VfsError rename(const std::string& a, const std::string& b) override { return in_.rename(a, b); }
+    // list_dir: the POSIX backend stats every entry (dir + N x (dirent + stat)); list_names (RC14 NGB_IO_FAST_LIST)
+    // reads names only (dir + N x dirent).
     VfsError list_dir(const std::string& path, std::vector<VfsEntry>& out) override {
         Call c = begin();
         const VfsError e = in_.list_dir(path, out);
         end(c, 'd', "dir", 0, 0, 0, e == VfsError::Ok ? out.size() : 0, e, path);
+        return e;
+    }
+    VfsError list_names(const std::string& path, std::vector<std::string>& out) override {
+        Call c = begin();
+        const VfsError e = in_.list_names(path, out);
+        end(c, 'n', "dir", 0, 0, 0, e == VfsError::Ok ? out.size() : 0, e, path);
         return e;
     }
     uint64_t free_bytes(const std::string& p) override { return in_.free_bytes(p); }
@@ -263,6 +274,15 @@ private:
         bool guest;
         int64_t guest_ns;
     };
+    uint64_t opened(VfsError e, Fd fd, const std::string& path) {
+        uint64_t sz = 0;
+        if (e == VfsError::Ok) {
+            in_.size(fd, sz);
+            std::lock_guard<std::mutex> g(mu_);
+            paths_[fd] = path;
+        }
+        return sz;
+    }
     bool is_game(const std::string& p) const {
         return game_prefix_.empty() || (p.compare(0, game_prefix_.size(), game_prefix_) == 0 &&
                                         (p.size() == game_prefix_.size() || p[game_prefix_.size()] == '/'));
@@ -283,11 +303,13 @@ private:
             const IoCosts& k = is_game(path) ? spec_.game : spec_.fat;
             double ms = 0;
             switch (kind) {
-                case 'o': ms = k.open_ms; break;
+                case 'o': ms = k.open_ms + k.stat_ms; break;  // the backend's own stat, then the open
+                case 'k': ms = k.open_ms; break;
                 case 's': ms = k.stat_ms; break;
                 case 'r': ms = k.read_ms + (k.bw_mbs > 0 ? double(moved) / (k.bw_mbs * 1e6) * 1e3 : 0); break;
                 case 'w': ms = k.write_ms + (k.wbw_mbs > 0 ? double(moved) / (k.wbw_mbs * 1e6) * 1e3 : 0); break;
-                default: ms = k.dir_ms + k.dirent_ms * double(got); break;  // 'd': got = entries returned
+                case 'n': ms = k.dir_ms + k.dirent_ms * double(got); break;  // got = entries returned
+                default: ms = k.dir_ms + (k.dirent_ms + k.stat_ms) * double(got); break;  // 'd': a stat per entry
             }
             model_ns = uint64_t(ms * 1e6);
         }
@@ -308,7 +330,7 @@ private:
         c_.wall_delay_ns += sleep_ns;
         c_.guest_delay_ns += charge_ns;
         switch (kind) {
-            case 'o': ++c_.opens; break;
+            case 'o': case 'k': ++c_.opens; break;
             case 'r': ++c_.reads; break;
             case 'w': ++c_.writes; break;
             case 's': ++c_.stats; break;

@@ -869,3 +869,91 @@ TEST(load_cache_defaults_and_their_boot_line) {
     CHECK(l.find("wr_cache=0(env)") != std::string::npos && l.find("fast_list=0(env)") != std::string::npos &&
           l.find("hdr_keep=0(env)") != std::string::npos && l.find("open_prefetch=0(config)") != std::string::npos);
 }
+
+// RC15 NGB_IO_OPEN_HINT: the hinted open changes nothing the guest sees (the WrEnv transcript, cache on), passes the
+// stat on for existing files, and is not used when a name changed between create_file's stat and its open.
+namespace {
+// A backend that counts hinted opens and, when armed, makes a name change through the kernel's own stack (so the
+// backend counter's generation moves) right after the stat of `race_path`: a create between the stat and the open.
+struct RaceVfs final : IVfs {
+    MemVfs mem;
+    IVfs* top = nullptr;  // the kernel's I/O stack (no zpack, no locking in these tests: the counter itself)
+    std::string race_path, race_create;
+    int race_skip = 0;  // stats of race_path to let through first (the interrupted-save check stats it before create_file)
+    uint64_t hinted = 0;
+    VfsError stat(const std::string& p, VfsStat& o) override {
+        const VfsError e = mem.stat(p, o);
+        if (top && p == race_path && race_skip-- <= 0) {
+            race_path.clear();
+            Fd fd = 0;
+            if (top->open(race_create, true, true, false, fd) == VfsError::Ok) top->close(fd);
+        }
+        return e;
+    }
+    VfsError open(const std::string& p, bool w, bool c, bool t, Fd& fd) override { return mem.open(p, w, c, t, fd); }
+    VfsError open_known(const std::string& p, bool w, bool c, bool t, const VfsStat& k, Fd& fd) override {
+        ++hinted;
+        return mem.open_known(p, w, c, t, k, fd);
+    }
+    VfsError close(Fd fd) override { return mem.close(fd); }
+    VfsError read(Fd fd, uint64_t off, void* d, uint32_t n, uint32_t& got) override { return mem.read(fd, off, d, n, got); }
+    VfsError write(Fd fd, uint64_t off, const void* s, uint32_t n, uint32_t& put) override { return mem.write(fd, off, s, n, put); }
+    VfsError size(Fd fd, uint64_t& o) override { return mem.size(fd, o); }
+    VfsError truncate(Fd fd, uint64_t n) override { return mem.truncate(fd, n); }
+    VfsError flush(Fd fd) override { return mem.flush(fd); }
+    VfsError mkdir(const std::string& p) override { return mem.mkdir(p); }
+    VfsError remove(const std::string& p) override { return mem.remove(p); }
+    VfsError rename(const std::string& a, const std::string& b) override { return mem.rename(a, b); }
+    VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override { return mem.list_dir(p, o); }
+    uint64_t free_bytes(const std::string& p) override { return mem.free_bytes(p); }
+    uint64_t total_bytes(const std::string& p) override { return mem.total_bytes(p); }
+};
+}  // namespace
+
+TEST(open_hint_is_invisible_to_the_guest) {
+    KernelConfig on_cfg = WrEnv::cfg(true);
+    on_cfg.io_open_hint = true;
+    WrEnv off(true), on(on_cfg);
+    wr_script(off);
+    wr_script(on);
+    CHECK(!off.t.empty() && off.t == on.t);
+    CHECK(off.k.io_stats().be_hinted_opens == 0 && on.k.io_stats().be_hinted_opens > 0);
+    CHECK(on.k.io_stats().be_opens == off.k.io_stats().be_opens);
+    CHECK(on.k.io_summary().find(" open_hint=1 ") != std::string::npos);
+}
+
+TEST(open_hint_skipped_when_a_name_changes_between_stat_and_open) {
+    RaceVfs vfs;
+    SchedStub sched;
+    KernelConfig c = small_config();
+    c.io_open_hint = true;
+    c.io_wr_cache = false;  // every stat reaches the backend
+    Kernel k(c, vfs, sched);
+    k.diag.sink = [](Sev, const std::string&) {};
+    vfs.mem.put_file("sd/cache/Z/a.afs", "AAAA");
+    vfs.mem.put_file("sd/cache/Z/b.afs", "BBBB");
+    const uint32_t scratch = k.mm.alloc_pages(0x10000, MemKind::System, prot::READWRITE, "t");
+    auto open = [&](const std::string& path) {
+        const uint32_t ph = scratch, iosb = scratch + 8, str = scratch + 0x100, oa = scratch + 0x40;
+        k.mem.write(str + 0x10, path.data(), static_cast<uint32_t>(path.size()));
+        k.mem.wr16(str, static_cast<uint16_t>(path.size()));
+        k.mem.wr16(str + 2, static_cast<uint16_t>(path.size()));
+        k.mem.wr32(str + 4, str + 0x10);
+        k.mem.wr32(oa, 0);
+        k.mem.wr32(oa + 4, str);
+        k.mem.wr32(oa + 8, 0);
+        const NTSTATUS s = k.NtCreateFile(ph, fa::GENERIC_READ | fa::SYNCHRONIZE, oa, iosb, 0, 0, 0, fa::OPEN, 0);
+        if (nt_success(s)) k.NtClose(k.mem.rd32(ph));
+        return s;
+    };
+    CHECK(open("\\??\\Z:\\a.afs") == st::SUCCESS);
+    CHECK(vfs.hinted == 1);                       // plain case: the stat is passed on
+    vfs.top = &k.vfs;
+    vfs.race_path = "sd/cache/Z/b.afs";
+    vfs.race_create = "sd/cache/Z/c.afs";        // a create between b.afs's stat and its open
+    vfs.race_skip = 1;                            // after recover_shadow's stat, on create_file's
+    CHECK(open("\\??\\Z:\\b.afs") == st::SUCCESS);
+    CHECK(vfs.hinted == 1);                       // generation moved: the open re-checks as before
+    std::string got;
+    CHECK(vfs.mem.get_file("sd/cache/Z/c.afs", got));
+}
