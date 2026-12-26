@@ -1357,7 +1357,7 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
             return s == "NGB_GFX_BACKEND" ? "deko3d" : s == "NGB_GFX_DEKO3D_FAIL" ? "1" : nullptr;
         };
         CHECK(experiment_launch_value(experiments()[15], dk) == "One launch");
-        CHECK(experiments().size() == 19 && experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
+        CHECK(experiments().size() == 20 && experiments().size() <= static_cast<std::size_t>(kMaxExperiments));
     }
     {   // Replay / Probe checks: hidden without a hook, run and report PASS / FAIL on the row and in the status
         Menu c = make();
@@ -1415,6 +1415,25 @@ TEST(experiments_page_writes_keys_and_counts_restarts) {
         CHECK(calls.size() == 2 && calls[1].value.empty() && m.experiments_restart_count() == 0);
         auto env = [](const char* v) { return std::function<const char*(const char*)>([v](const char* k) -> const char* { return std::string(k) == "NGB_DYN_RES_CADENCE" ? v : nullptr; }); };
         CHECK(experiment_launch_value(experiments()[18], env("1")) == "1" && experiment_launch_value(experiments()[18], env(nullptr)).empty());
+    }
+    {   // Load caches (test): Default / Off, three keys
+        const auto lc_items = m.items();
+        const ItemView* lc = find_item(lc_items, Field::Exp19);
+        CHECK(lc && lc->label == "Load caches (test) (NGB_IO_WR_CACHE / FAST_LIST / HDR_KEEP)" && lc->value == "Default" && lc->policy == ApplyPolicy::Later);
+        calls.clear();
+        m.set_value(Field::Exp19, 1);   // Off: the three switches written as 0
+        CHECK(calls.size() == 3 && calls[0].key == "NGB_IO_WR_CACHE" && calls[0].value == "0" && calls[1].key == "NGB_IO_FAST_LIST" && calls[1].value == "0" &&
+              calls[2].key == "NGB_IO_HDR_KEEP" && calls[2].value == "0" && m.experiment_value(19) == "Off" && m.experiments_restart_count() == 1);
+        m.set_value(Field::Exp19, 0);   // Default: the lines leave the file
+        CHECK(calls.size() == 6 && calls[3].value.empty() && calls[4].value.empty() && calls[5].value.empty() && m.experiments_restart_count() == 0);
+        auto env = [](bool a, bool b, bool c) {
+            return std::function<const char*(const char*)>([a, b, c](const char* k) -> const char* {
+                const std::string s = k;
+                return s == "NGB_IO_WR_CACHE" ? (a ? "0" : nullptr) : s == "NGB_IO_FAST_LIST" ? (b ? "0" : nullptr) : s == "NGB_IO_HDR_KEEP" ? (c ? "0" : nullptr) : nullptr;
+            });
+        };
+        CHECK(experiment_launch_value(experiments()[19], env(true, true, true)) == "Off" && experiment_launch_value(experiments()[19], env(false, false, false)).empty() &&
+              experiment_launch_value(experiments()[19], env(true, false, true)).empty());   // a partial hand edit is not this row's value
     }
     calls.clear();
     {   // launch values come from the three environment variables
