@@ -447,7 +447,7 @@ TEST(oc4_oled_profiles_climb_cpu_gpu_and_emc_through_the_real_rates_to_the_top) 
     const OverclockStatus st = c.status();
     CHECK(st.target_cpu == 1785000000u && st.clamp_cpu == 0 && st.stock_emc == 1331200000u);
     bool plan = false;
-    for (const std::string& e : c.drain_events()) plan |= e.find("OC_PLAN profile=Max dom=gpu source=rates stock_mhz=307 rungs_above=8 cap_mhz=922 target_mhz=922") == 0;
+    for (const std::string& e : c.drain_events()) plan |= e.find("OC_PLAN profile=Max dom=gpu source=rates stock_mhz=307 floor_mhz=307 rungs_above=8 cap_mhz=922 target_mhz=922") == 0;
     CHECK(plan);
     c.restore();
     CHECK(f.cpu_hz == 1020000000u && f.gpu_hz == 307200000u && f.emc_hz == 1331200000u);   // all three back to stock
@@ -862,4 +862,116 @@ TEST(no_other_clock_manager_no_cap_text) {
     const OverclockStatus st = c.status();
     CHECK(st.ext_name.empty() && st.ext_cap_gpu() == 0);
     CHECK(overclock_status_text(st).find("sys-clk") == std::string::npos);
+}
+
+// ---- RC15: the planner uses the clock an external manager already holds as its floor (diag-009 numbers) ----
+namespace {
+constexpr uint32_t kHandheldOfficialConf = 0x92220007u;   // CPU 1020 / GPU 460.8 / EMC 1600 (rc10.1 official baseline)
+void sysclk_rig(FakeClockBackend& f, uint32_t cpu, uint32_t gpu, bool ext) {
+    f.cpu_hz = cpu; f.gpu_hz = gpu; f.emc_hz = 1600000000u;
+    f.ext_present = ext;
+    f.ext_gpu_hz = gpu;
+    f.rates[0] = {1020000000u, 1224000000u, 1581000000u, 1785000000u, 1963000000u, 2091000000u};
+    f.rates[1] = {460800000u, 614400000u, 768000000u, 921600000u};
+    f.rates[2] = {1331200000u, 1600000000u};
+}
+bool has_event(OverclockController& c, const char* needle) {
+    for (const std::string& e : c.drain_events()) if (e.find(needle) != std::string::npos) return true;
+    return false;
+}
+}  // namespace
+
+TEST(rc15_stock_clocks_plan_as_before_and_floor_is_the_stock) {
+    FakeClockBackend f;
+    sysclk_rig(f, 1020000000u, 460800000u, false);
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficialConf));
+    CHECK(c.select(OverclockProfile::Boosted, OpMode::Handheld));
+    CHECK(f.cpu_hz > 1020000000u);                         // Boosted raises the CPU from stock, as before
+    const std::vector<std::string> ev = c.drain_events();
+    bool cpu_plan = false;
+    for (const std::string& e : ev) cpu_plan |= e.find("OC_PLAN profile=Boosted dom=cpu") != std::string::npos && e.find("floor_mhz=1020") != std::string::npos;
+    CHECK(cpu_plan);
+    const OverclockStatus st = c.status();
+    CHECK(st.ext_floor_cpu == 0 && st.ext_hold_cpu() == 0 && overclock_ext_hold_text(st).empty());
+}
+
+TEST(rc15_sys_clk_higher_than_every_profile_floor_is_never_lowered) {
+    for (OverclockProfile p : {OverclockProfile::Mild, OverclockProfile::Boosted, OverclockProfile::High}) {
+        FakeClockBackend f;
+        sysclk_rig(f, 1785000000u, 614400000u, true);       // the RC12 console reading
+        OverclockController c(f);
+        c.set_baseline(official_baseline(kHandheldOfficialConf));
+        CHECK(c.select(p, OpMode::Handheld));
+        for (const FakeClockBackend::Call& call : f.calls)
+            if (call.d == ClockDomain::Cpu) CHECK(call.hz >= 1785000000u);   // never a set below what sys-clk runs
+        CHECK(f.cpu_hz >= 1785000000u);
+        const OverclockStatus st = c.status();
+        CHECK(st.ext_floor_cpu == 1785000000u && st.ext_hold_cpu() == 1785000000u);
+        CHECK(has_event(c, "dom=cpu source=rates stock_mhz=1020 floor_mhz=1785"));
+    }
+}
+
+TEST(rc15_boosted_with_sys_clk_at_1785_sets_no_cpu_rate_below_it) {
+    FakeClockBackend f;
+    sysclk_rig(f, 1785000000u, 614400000u, true);
+    f.rates[0] = {1020000000u, 1224000000u, 1581000000u, 1785000000u};   // no rung above 1785: the CPU is left alone
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficialConf));
+    CHECK(c.select(OverclockProfile::Boosted, OpMode::Handheld));
+    bool cpu_set = false;
+    for (const FakeClockBackend::Call& call : f.calls) cpu_set |= call.d == ClockDomain::Cpu;
+    CHECK(!cpu_set && f.cpu_hz == 1785000000u);
+    CHECK(c.status().target_cpu == 0);
+}
+
+TEST(rc15_sys_clk_below_the_profile_target_still_gets_a_raise_above_its_floor) {
+    FakeClockBackend f;
+    sysclk_rig(f, 1224000000u, 460800000u, true);       // sys-clk at a mid rung, under what Boosted wants
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficialConf));
+    CHECK(c.select(OverclockProfile::Boosted, OpMode::Handheld));
+    CHECK(c.status().ext_floor_cpu == 1224000000u);
+    CHECK(f.cpu_hz > 1224000000u);                      // a rung above the floor, never one between stock and the floor
+    for (const FakeClockBackend::Call& call : f.calls)
+        if (call.d == ClockDomain::Cpu) CHECK(call.hz > 1224000000u);
+}
+
+TEST(rc15_no_reading_leaves_the_floor_empty_and_does_not_crash) {
+    FakeClockBackend f;
+    sysclk_rig(f, 1785000000u, 614400000u, true);
+    f.fail_get = true;                                  // cannot read the clocks at all
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficialConf));
+    (void)c.select(OverclockProfile::Boosted, OpMode::Handheld);
+    CHECK(c.status().ext_floor_cpu == 0 && c.status().ext_floor_gpu == 0);
+}
+
+TEST(rc15_a_lower_profile_may_lower_our_own_earlier_raise_but_not_the_manager_floor) {
+    FakeClockBackend f;
+    sysclk_rig(f, 1785000000u, 614400000u, true);
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficialConf));
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    const uint32_t high_cpu = f.cpu_hz;
+    CHECK(high_cpu > 1785000000u);                      // High raised above the manager's rate
+    CHECK(c.select(OverclockProfile::Mild, OpMode::Handheld));
+    CHECK(f.cpu_hz >= 1785000000u && f.cpu_hz <= high_cpu);   // Mild is lower than High but never under the floor
+    CHECK(c.status().ext_floor_cpu == 1785000000u);         // our own raise did not become the floor
+}
+
+TEST(rc15_gpu_capped_by_sys_clk_and_cpu_held_are_both_in_the_info_note) {
+    FakeClockBackend f;
+    sysclk_rig(f, 1785000000u, 614400000u, true);
+    OverclockController c(f);
+    c.set_baseline(official_baseline(kHandheldOfficialConf));
+    CHECK(c.select(OverclockProfile::High, OpMode::Handheld));
+    f.ext_tick(); c.advance(1000); c.verify(OpMode::Handheld);
+    f.ext_tick(); c.advance(1000); c.verify(OpMode::Handheld);
+    f.ext_tick();
+    const OverclockStatus st = c.status();
+    CHECK(st.ext_cap_gpu() == 614400000u);
+    const std::string t = overclock_ext_hold_text(st);
+    CHECK(t.find("GPU 614 MHz") == 0 && t.find("CPU 1785 MHz") != std::string::npos);
+    CHECK(overclock_ext_hold_text(OverclockStatus()).empty());   // no manager, profile off: no note
 }

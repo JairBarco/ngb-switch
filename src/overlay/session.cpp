@@ -237,6 +237,7 @@ void Session::refresh_oc_status(const char* event) {
     if (!oc_) return;
     const ngb::platform::OverclockStatus st = oc_->status();
     ctl_->menu.set_overclock_status(ngb::platform::overclock_status_text(st));
+    ctl_->menu.set_ext_clocks(st.ext_name, ngb::platform::overclock_ext_hold_text(st));
     if (!event || !on_overclock_event) return;
     auto mhz = [](std::uint32_t hz) { return std::to_string((hz + 500000u) / 1000000u); };
     on_overclock_event(std::string(event) + " profile=" + ngb::settings::to_string(st.profile) + " mode=" + (mode_ == OperationMode::Docked ? "docked" : "handheld") +
@@ -267,6 +268,7 @@ void Session::clocks_to_stock(const char* where, bool full) {
     for (const std::string& e : oc_->drain_events()) if (on_overclock_event) on_overclock_event(e);   // OC_RESTORE
     ctl_->menu.overclock_released();
     ctl_->menu.set_overclock_status(ngb::platform::overclock_status_text(oc_->status()));
+    ctl_->menu.set_ext_clocks(oc_->status().ext_name, ngb::platform::overclock_ext_hold_text(oc_->status()));
     sync_marker();
 }
 

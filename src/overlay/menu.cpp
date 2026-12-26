@@ -885,6 +885,7 @@ std::vector<ItemView> Menu::items(Page p) const {
         row(tr(L, Str::InfoClocks), !oc_status_.empty() ? oc_status_
                                     : oc_active_ == OverclockProfile::Off ? std::string(tr(L, Str::InfoStock))
                                                                           : tr_fmt(L, Str::InfoOverclockOn, {to_string(oc_active_)}));
+        if (!ext_held_.empty()) row(tr(L, Str::InfoClockMgr), tr_fmt(L, Str::InfoClockMgrHeld, {ext_who_, ext_held_}));
         row(tr(L, Str::InfoAudioOut), tr(L, Str::InfoStereo));
         row(tr(L, Str::InfoPending), std::to_string(pending_count()));
         row(tr(L, Str::InfoUnsaved), tr(L, dirty() ? Str::On : Str::Off));
