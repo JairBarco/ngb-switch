@@ -1301,17 +1301,24 @@ bool env_flag(const char* name, bool& out) {
     out = !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F');
     return true;
 }
-void env_u32(const char* name, uint32_t& out) {
+bool env_u32(const char* name, uint32_t& out) {
     const char* v = std::getenv(name);
-    if (v && *v) out = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+    if (!v || !*v) return false;
+    out = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+    return true;
 }
 void env_str(const char* name, std::string& out) {
     const char* v = std::getenv(name);
     if (v) out = v;
 }
 
+// Which load-cache switches the environment set (the boot line names each one's source).
+struct IoEnvSources {
+    bool wr_cache = false, fast_list = false, hdr_keep = false, open_prefetch = false;
+};
+
 // Host overrides for A/B runs on the harness (the console has no environment; the defaults apply there).
-void apply_io_env(KernelConfig& c) {
+void apply_io_env(KernelConfig& c, IoEnvSources& src) {
     env_flag("NGB_IO_ASYNC", c.io_async);
     env_flag("NGB_IO_ZPACK", c.io_zpack);
     env_flag("NGB_IO_PREFETCH", c.io_prefetch);
@@ -1328,12 +1335,12 @@ void apply_io_env(KernelConfig& c) {
     env_flag("NGB_IO_REQ", c.io_request_states);
     env_u32("NGB_IO_CACHE_MB", c.io_cache_mb);
     env_u32("NGB_IO_HOT_MB", c.io_hot_mb);
-    env_flag("NGB_IO_WR_CACHE", c.io_wr_cache);
-    env_flag("NGB_IO_FAST_LIST", c.io_fast_list);
-    env_flag("NGB_IO_OPEN_PREFETCH", c.io_open_prefetch);
+    src.wr_cache = env_flag("NGB_IO_WR_CACHE", c.io_wr_cache);
+    src.fast_list = env_flag("NGB_IO_FAST_LIST", c.io_fast_list);
+    src.open_prefetch = env_flag("NGB_IO_OPEN_PREFETCH", c.io_open_prefetch);
     env_str("NGB_IO_OPEN_PREFETCH_LIST", c.io_open_prefetch_list);
     env_u32("NGB_IO_OPEN_PREFETCH_AHEAD", c.io_open_prefetch_ahead);
-    env_u32("NGB_IO_HDR_KEEP", c.io_hdr_keep);
+    src.hdr_keep = env_u32("NGB_IO_HDR_KEEP", c.io_hdr_keep);
     env_u32("NGB_IO_READAHEAD", c.io_readahead_blocks);
     env_str("NGB_IO_PREFETCH_LIST", c.io_prefetch_list);
     env_str("NGB_IO_TRACE", c.io_trace);
@@ -1388,9 +1395,18 @@ IVfs& Kernel::io_setup(IVfs& host_backend, ISched& s) {
     io_->be = counter.get();
     io_backend_counter = std::move(counter);
     IVfs& backend = *io_backend_counter;
-    apply_io_env(cfg);
+    IoEnvSources src;
+    apply_io_env(cfg, src);
     io_->wr_cache = cfg.io_wr_cache;  // after the env: NGB_IO_WR_CACHE may set it
-    if (io_->wr_cache) diag.info("io: cache-drive name cache on (NGB_IO_WR_CACHE)");
+    {
+        auto from = [](bool env) { return env ? "env" : "config"; };
+        char b[256];
+        std::snprintf(b, sizeof b, "IO_CACHES wr_cache=%d(%s) fast_list=%d(%s) hdr_keep=%u(%s) open_prefetch=%d(%s)",
+                      cfg.io_wr_cache ? 1 : 0, from(src.wr_cache), cfg.io_fast_list ? 1 : 0, from(src.fast_list),
+                      cfg.io_zpack_legacy ? 0u : cfg.io_hdr_keep, from(src.hdr_keep), cfg.io_open_prefetch ? 1 : 0,
+                      from(src.open_prefetch));
+        diag.info(b);
+    }
     io_worker = std::make_unique<IoWorker>();
     std::string root = cfg.roots.root;
     while (!root.empty() && root.back() == '/') root.pop_back();
@@ -1616,7 +1632,7 @@ std::string Kernel::io_summary() const {
                       "pattern_hits=%llu evictions=%llu errors=%llu scene_switches=%llu scene_queued=%llu "
                       "scene_cancelled=%llu zp_reads=%llu zp_req_mb=%.1f zp_phys_mb=%.1f zp_decoded_mb=%.1f "
                       "zp_decode_ms=%.1f zp_read_ms=%.1f zp_read_max_ms=%.2f zp_hdr_reads=%llu zp_hdr_ms=%.3f "
-                      "zp_live_hits=%llu zp_kept=%llu hdr_keep=%llu zp_warms=%llu",
+                      "zp_live_hits=%llu zp_kept=%llu hdr_keep=%llu zp_warms=%llu zp_keep_drops=%llu",
                       (unsigned long long)z.cache_hits, (unsigned long long)z.cache_misses,
                       look ? double(z.cache_hits) / double(look) : 0.0, (unsigned long long)z.demand_decodes,
                       (unsigned long long)z.prefetch_decodes, (unsigned long long)z.prefetch_used,
@@ -1628,7 +1644,7 @@ std::string Kernel::io_summary() const {
                       z.bytes_decoded / 1048576.0, z.decode_ns / 1e6, z.read_ns / 1e6, z.max_read_ns / 1e6,
                       (unsigned long long)z.header_reads, z.header_ns / 1e6, (unsigned long long)z.live_hits,
                       (unsigned long long)z.kept, (unsigned long long)io_->zpack->options().keep_headers,
-                      (unsigned long long)z.warm_requests);
+                      (unsigned long long)z.warm_requests, (unsigned long long)z.keep_drops);
         if (io_->opf) {
             const OpenPrefetch::Stats o = io_->opf->stats();
             const size_t m2 = std::strlen(b);

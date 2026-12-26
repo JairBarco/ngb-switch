@@ -689,6 +689,7 @@ struct WrEnv : FileEnv {
     static KernelConfig cfg(bool cache) {
         KernelConfig c = small_config();
         c.io_wr_cache = cache;
+        c.io_fast_list = false;  // one switch at a time (both are on by default since RC14)
         return c;
     }
     std::string t;  // transcript
@@ -840,4 +841,31 @@ TEST(fast_list_is_invisible_to_the_guest) {
     CHECK(off.k.io_stats().be_name_lists == 0 && on.k.io_stats().be_name_lists > 0);
     CHECK(on.k.io_stats().be_list_entries < off.k.io_stats().be_list_entries);
     CHECK(on.k.io_summary().find(" fast_list=1 ") != std::string::npos);
+}
+
+// RC14 defaults: the cache-drive cache and name-only listings on, the zpack keep cache at 32, the open-sequence
+// prefetch off; NGB_IO_*=0 turns each off; one boot line names every switch's state and source.
+TEST(load_cache_defaults_and_their_boot_line) {
+    const KernelConfig d;
+    CHECK(d.io_wr_cache && d.io_fast_list && d.io_hdr_keep == 32 && !d.io_open_prefetch);
+    auto line = [](Kernel& k) {
+        for (const auto& m : k.diag.recent())
+            if (m.msg.find("IO_CACHES ") != std::string::npos) return m.msg;
+        return std::string();
+    };
+    {
+        FileEnv e;
+        CHECK(e.k.io_summary().find(" wr_cache=1 ") != std::string::npos && e.k.io_summary().find(" fast_list=1 ") != std::string::npos);
+    }
+    ::setenv("NGB_IO_WR_CACHE", "0", 1);
+    ::setenv("NGB_IO_FAST_LIST", "0", 1);
+    ::setenv("NGB_IO_HDR_KEEP", "0", 1);
+    FileEnv off;
+    ::unsetenv("NGB_IO_WR_CACHE");
+    ::unsetenv("NGB_IO_FAST_LIST");
+    ::unsetenv("NGB_IO_HDR_KEEP");
+    CHECK(off.k.io_summary().find(" wr_cache=0 ") != std::string::npos && off.k.io_summary().find(" fast_list=0 ") != std::string::npos);
+    const std::string l = line(off.k);
+    CHECK(l.find("wr_cache=0(env)") != std::string::npos && l.find("fast_list=0(env)") != std::string::npos &&
+          l.find("hdr_keep=0(env)") != std::string::npos && l.find("open_prefetch=0(config)") != std::string::npos);
 }

@@ -936,3 +936,57 @@ TEST(warm_prepares_a_container_without_changing_its_bytes) {
     nw.warm("sd/game/w.bin", 1);
     CHECK(nw.stats().warm_requests == 0 && nw.stats().header_reads == 0);
 }
+
+namespace {
+// A backend that runs out of handles: opens fail with VfsError::Io (EMFILE on the POSIX backend) past `limit` open fds.
+struct LimitedVfs final : IVfs {
+    MemVfs mem;
+    size_t limit = 4, open_now = 0;
+    VfsError stat(const std::string& p, VfsStat& o) override { return mem.stat(p, o); }
+    VfsError open(const std::string& p, bool w, bool c, bool t, Fd& fd) override {
+        if (open_now >= limit) return VfsError::Io;
+        const VfsError e = mem.open(p, w, c, t, fd);
+        if (e == VfsError::Ok) ++open_now;
+        return e;
+    }
+    VfsError close(Fd fd) override {
+        const VfsError e = mem.close(fd);
+        if (e == VfsError::Ok) --open_now;
+        return e;
+    }
+    VfsError read(Fd fd, uint64_t off, void* d, uint32_t n, uint32_t& got) override { return mem.read(fd, off, d, n, got); }
+    VfsError write(Fd fd, uint64_t off, const void* s, uint32_t n, uint32_t& put) override { return mem.write(fd, off, s, n, put); }
+    VfsError size(Fd fd, uint64_t& o) override { return mem.size(fd, o); }
+    VfsError truncate(Fd fd, uint64_t n) override { return mem.truncate(fd, n); }
+    VfsError flush(Fd fd) override { return mem.flush(fd); }
+    VfsError mkdir(const std::string& p) override { return mem.mkdir(p); }
+    VfsError remove(const std::string& p) override { return mem.remove(p); }
+    VfsError rename(const std::string& a, const std::string& b) override { return mem.rename(a, b); }
+    VfsError list_dir(const std::string& p, std::vector<VfsEntry>& o) override { return mem.list_dir(p, o); }
+    uint64_t free_bytes(const std::string& p) override { return mem.free_bytes(p); }
+    uint64_t total_bytes(const std::string& p) override { return mem.total_bytes(p); }
+};
+}  // namespace
+
+// RC14 (NGB_IO_HDR_KEEP on by default): when the backend runs out of handles, the keep cache gives its fds back and
+// the open is retried, so keeping containers can never make an open fail that would have worked without it.
+TEST(header_keep_gives_handles_back_when_the_backend_runs_out) {
+    LimitedVfs inner;
+    std::vector<std::string> warns;
+    Diag diag;
+    diag.sink = [&](Sev s, const std::string& m) { if (s == Sev::Warn) warns.push_back(m); };
+    ZpackOptions o;
+    o.readahead_base = o.readahead_max = 0;
+    o.pattern_lookahead = 0;
+    o.keep_headers = 8;
+    ZpackVfs z(inner, {"sd/game"}, o, &diag);
+    std::vector<std::string> data;
+    for (int i = 0; i < 6; ++i) {
+        data.push_back(zt::synth(150000 + 100 * i, static_cast<char>('k' + i)));
+        inner.mem.put_file("sd/game/k" + std::to_string(i) + ".bin", zt::pack(data[i], 3));
+    }
+    for (int round = 0; round < 2; ++round)
+        for (int i = 0; i < 6; ++i) CHECK(read_all(z, "sd/game/k" + std::to_string(i) + ".bin") == data[i]);
+    CHECK(z.stats().keep_drops >= 1 && !warns.empty());
+    CHECK(inner.open_now <= inner.limit);
+}
